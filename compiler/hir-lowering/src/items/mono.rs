@@ -80,7 +80,7 @@ impl Lowerer {
             }
 
             let impls = self.born_impls(base, &mangled, chain);
-            self.register_instance_methods(base, &mangled, &subst, &const_subst, impls)?;
+            self.register_instance_methods(base, &mangled, &subst, &const_subst, &impls)?;
             self.mono_struct_pending.push(crate::MonoStruct {
                 chain,
                 base: base.to_string(),
@@ -132,9 +132,10 @@ impl Lowerer {
 
     /// Which impls a new instance registers now. A larger instance of a template, born
     /// while one of its instances registers or emits, is a level of a chain like
-    /// `wrap(self) -> W<W<I>>`: it leaves its inherent methods for
-    /// [`Self::ensure_inherent_methods`], so the chain stops at the levels the program
-    /// calls. A growing chain is longer by name at every level.
+    /// `wrap(self) -> W<W<I>>`: it leaves the impls [`Self::is_deferrable`] names for
+    /// [`Self::ensure_deferred_impls`], so the chain stops at the levels the program
+    /// uses. It still takes their conformances, which the bounds of the next level
+    /// read. A growing chain is longer by name at every level.
     fn born_impls(&mut self, base: &str, mangled: &str, chain: crate::Chain) -> ImplSet {
         let nested = self
             .instance_stack
@@ -143,30 +144,146 @@ impl Lowerer {
         if !nested {
             return ImplSet::All;
         }
-        self.deferred_inherent.insert(mangled.to_string(), chain);
-        ImplSet::Traits
+        let deferred = crate::Deferred {
+            chain,
+            taken: std::collections::HashSet::new(),
+        };
+        self.deferred_impls.insert(mangled.to_string(), deferred);
+        let conformances: Vec<String> = self
+            .generic_impls
+            .get(base)
+            .into_iter()
+            .flatten()
+            .filter(|imp| self.is_deferrable(imp))
+            .filter_map(|imp| Some(imp.trait_name.as_ref()?.name.clone()))
+            .collect();
+        for trait_name in conformances {
+            self.trait_impls.insert((trait_name, mangled.to_string()));
+        }
+        ImplSet::Eager
     }
 
-    /// Register and queue the inherent methods the instance `mangled` left waiting, now
-    /// that a call needs one.
-    pub(crate) fn ensure_inherent_methods(&mut self, mangled: &str) -> Result<(), LoweringError> {
-        let Some(chain) = self.deferred_inherent.remove(mangled) else {
+    /// Whether `which` registers and emits `imp`.
+    fn covers(&self, which: &ImplSet, imp: &ImplDef) -> bool {
+        match which {
+            ImplSet::All => true,
+            ImplSet::Eager => !self.is_deferrable(imp),
+            ImplSet::Method(_) => {
+                self.is_deferrable(imp)
+                    && imp
+                        .methods
+                        .iter()
+                        .any(|m| which.covers_method(&m.name.name))
+            }
+            ImplSet::Rest(_) => self.is_deferrable(imp),
+        }
+    }
+
+    /// Whether a nested level leaves `imp` waiting for a use: an inherent block, or a
+    /// trait impl whose signatures build a larger instance. Every other trait impl is
+    /// registered at once, since a destructor or an operator is reached without a call.
+    /// Mirrors the checker.
+    fn is_deferrable(&self, imp: &ImplDef) -> bool {
+        if imp.trait_name.is_none() {
+            return true;
+        }
+        let signatures = imp.methods.iter().flat_map(|m| {
+            let params = m.params.iter().map(|p| &p.ty);
+            params.chain(&m.return_type)
+        });
+        let assoc = imp.assoc_types.iter().chain(&imp.inherited_assoc);
+        signatures
+            .chain(assoc.map(|(_, ty)| ty))
+            .any(|ty| self.grows(ty))
+    }
+
+    /// Whether `ty` applies a generic struct, or a generic type with impls, to an
+    /// argument built from something else (`W<W<I>>`, `W<(I, I)>`, `Wrapper<Self>`).
+    /// A struct counts without impls, since its fields may name a larger instance;
+    /// `Option<(I, I)>` does not.
+    fn grows(&self, ty: &ast_types::Type) -> bool {
+        use ast_types::{GenericArg, Type as Ast};
+        match ty {
+            Ast::Generic { name, args, .. } => args.iter().any(|arg| {
+                let GenericArg::Type(arg) = arg else {
+                    return false;
+                };
+                let built = !matches!(arg, Ast::Named(id) if id.name != "Self");
+                let reaches = self.generic_impls.contains_key(&name.name)
+                    || self.generic_structs.contains_key(&name.name);
+                (built && reaches) || self.grows(arg)
+            }),
+            Ast::Reference { inner, .. } => self.grows(inner),
+            Ast::Array { element, .. } | Ast::Slice { element, .. } => self.grows(element),
+            Ast::Tuple { elements, .. } => elements.iter().any(|t| self.grows(t)),
+            Ast::Function { params, ret, .. } => {
+                params.iter().any(|t| self.grows(t)) || self.grows(ret)
+            }
+            Ast::Named(_) | Ast::ImplTrait { .. } | Ast::DynTrait { .. } | Ast::Tensor { .. } => {
+                false
+            }
+        }
+    }
+
+    /// Register and queue every impl the instance `ty` names left waiting, now that a
+    /// value of it is used.
+    pub(crate) fn ensure_deferred_impls(&mut self, ty: &HirType) -> Result<(), LoweringError> {
+        if self.deferred_impls.is_empty() {
+            return Ok(());
+        }
+        let (HirType::Struct(mangled) | HirType::Enum(mangled)) = ty.referent() else {
             return Ok(());
         };
-        let mangled = mangled.to_string();
+        let Some(deferred) = self.deferred_impls.remove(mangled) else {
+            return Ok(());
+        };
+        self.queue_deferred(
+            mangled.clone(),
+            deferred.chain,
+            ImplSet::Rest(deferred.taken),
+        )
+    }
+
+    /// Register and queue the one deferred method `method` of the instance `ty` names,
+    /// for a call or a path. Only that method: its siblings may build the next level,
+    /// whose own bodies would ask again without end.
+    pub(crate) fn ensure_deferred_method(
+        &mut self,
+        ty: &HirType,
+        method: &str,
+    ) -> Result<(), LoweringError> {
+        let (HirType::Struct(mangled) | HirType::Enum(mangled)) = ty.referent() else {
+            return Ok(());
+        };
+        let Some(deferred) = self.deferred_impls.get_mut(mangled) else {
+            return Ok(());
+        };
+        if !deferred.taken.insert(method.to_string()) {
+            return Ok(());
+        }
+        let chain = deferred.chain;
+        self.queue_deferred(mangled.clone(), chain, ImplSet::Method(method.to_string()))
+    }
+
+    fn queue_deferred(
+        &mut self,
+        mangled: String,
+        chain: crate::Chain,
+        impls: ImplSet,
+    ) -> Result<(), LoweringError> {
         let (base, args) = match self.instance_args(&mangled) {
             Some((base, args)) => (base.to_string(), args.to_vec()),
             None => return Err(LoweringError::UnresolvedType { name: mangled }),
         };
         let (subst, const_subst) = split_mono_args(&self.template_generics(&base), &args);
-        self.register_instance_methods(&base, &mangled, &subst, &const_subst, ImplSet::Inherent)?;
-        self.mono_inherent_pending.push(crate::MonoStruct {
+        self.register_instance_methods(&base, &mangled, &subst, &const_subst, &impls)?;
+        self.mono_deferred_pending.push(crate::MonoStruct {
             chain,
             base,
             mangled,
             subst,
             const_subst,
-            impls: ImplSet::Inherent,
+            impls,
         });
         Ok(())
     }
@@ -179,7 +296,7 @@ impl Lowerer {
         mangled: &str,
         subst: &std::collections::HashMap<String, HirType>,
         const_subst: &std::collections::HashMap<String, u64>,
-        which: ImplSet,
+        which: &ImplSet,
     ) -> Result<(), LoweringError> {
         self.instance_stack
             .push((base.to_string(), mangled.to_string()));
@@ -195,18 +312,24 @@ impl Lowerer {
         mangled: &str,
         subst: &std::collections::HashMap<String, HirType>,
         const_subst: &std::collections::HashMap<String, u64>,
-        which: ImplSet,
+        which: &ImplSet,
     ) -> Result<(), LoweringError> {
         let impls = self.generic_impls.get(base).cloned().unwrap_or_default();
         let base_generics = self.template_generics(base);
         let self_ty = self.impl_target_type(mangled)?;
-        for imp in impls.iter().filter(|imp| which.covers(imp)) {
+        for imp in &impls {
+            if !self.covers(which, imp) {
+                continue;
+            }
             let impl_subst = self.build_impl_subst(imp, &base_generics, subst);
             let impl_subst = self.with_impl_assoc(imp, impl_subst)?;
             let saved_ty = std::mem::replace(&mut self.type_subst, impl_subst.clone());
             self.record_trait_assoc(imp, mangled);
             self.type_subst = saved_ty;
             for method in &imp.methods {
+                if !which.covers_method(&method.name.name) {
+                    continue;
+                }
                 if method.self_param == Some(ast_types::SelfParam::RefMut) {
                     self.mut_self_method_names.insert(method.name.name.clone());
                 }
@@ -296,7 +419,7 @@ impl Lowerer {
         );
         for (mangled, base, args) in existing {
             let (subst, const_subst) = split_mono_args(&self.template_generics(&base), &args);
-            self.register_instance_methods(&base, &mangled, &subst, &const_subst, ImplSet::All)?;
+            self.register_instance_methods(&base, &mangled, &subst, &const_subst, &ImplSet::All)?;
         }
         Ok(())
     }
@@ -339,7 +462,7 @@ impl Lowerer {
             &template.generics,
             &ms.subst,
             &ms.const_subst,
-            ms.impls,
+            &ms.impls,
         )
     }
 
@@ -353,7 +476,7 @@ impl Lowerer {
         generics: &[ast_types::GenericParam],
         subst: &std::collections::HashMap<String, HirType>,
         const_subst: &std::collections::HashMap<String, u64>,
-        which: ImplSet,
+        which: &ImplSet,
     ) -> Result<(), LoweringError> {
         // A body building a larger instance of its own template is a level of a chain
         // too, so the instance is on the stack while its bodies lower.
@@ -372,11 +495,14 @@ impl Lowerer {
         generics: &[ast_types::GenericParam],
         subst: &std::collections::HashMap<String, HirType>,
         const_subst: &std::collections::HashMap<String, u64>,
-        which: ImplSet,
+        which: &ImplSet,
     ) -> Result<(), LoweringError> {
         let impls = self.generic_impls.get(base).cloned().unwrap_or_default();
         let self_type = self.impl_target_type(mangled)?;
-        for imp in impls.iter().filter(|imp| which.covers(imp)) {
+        for imp in &impls {
+            if !self.covers(which, imp) {
+                continue;
+            }
             let impl_subst = self.build_impl_subst(imp, generics, subst);
             // The checker refuses every call that would reach a method of an impl whose
             // bounds this instance misses, so the impl is not emitted for it: its bodies
@@ -389,8 +515,12 @@ impl Lowerer {
             let bodies: Vec<_> = imp
                 .methods
                 .iter()
-                .filter(|m| m.generics.is_empty())
+                .filter(|m| m.generics.is_empty() && which.covers_method(&m.name.name))
                 .collect();
+            // A deferred set may leave an impl with nothing new to emit.
+            if bodies.is_empty() && matches!(which, ImplSet::Method(_) | ImplSet::Rest(_)) {
+                continue;
+            }
             let params: Vec<_> = imp.generics.iter().collect();
             self.param_receivers =
                 self.declared_receivers(&params, &impl_subst, |pass, subst| {
@@ -556,7 +686,7 @@ impl Lowerer {
             self.enum_instance_args
                 .insert(mangled.clone(), args.to_vec());
             let impls = self.born_impls(base, &mangled, chain);
-            self.register_instance_methods(base, &mangled, &subst, &const_subst, impls)?;
+            self.register_instance_methods(base, &mangled, &subst, &const_subst, &impls)?;
             self.mono_enum_pending.push(crate::MonoEnum {
                 chain,
                 base: base.to_string(),
@@ -607,7 +737,7 @@ impl Lowerer {
             &template.generics,
             &me.subst,
             &me.const_subst,
-            me.impls,
+            &me.impls,
         )
     }
 

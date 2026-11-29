@@ -836,11 +836,10 @@ func main() -> i32 {
     assert!(errors.is_empty(), "got {errors:?}");
 }
 
-/// A trait impl registers in full at every level, since lowering uses some without a call
-/// (a drop, an operator, a protocol): a trait method nesting its own type in itself is
-/// still cut at the depth cap rather than allocating without end (BUG-175).
+/// BUG-175: a trait impl registered in full at every level, so a trait method returning
+/// its own type nested in itself ran to the depth cap.
 #[test]
-fn a_self_nesting_trait_method_stops_with_a_diagnostic() {
+fn regression_bug_175_a_self_nesting_trait_method_signature_checks() {
     let errors = semantic_errors(
         r#"
 trait Wrap {
@@ -855,14 +854,9 @@ impl<I> Wrap for W<I> {
 
 func main() -> i32 {
     val w = W { inner: 3 }
-    w.wrap().inner.inner
+    w.wrap().wrap().inner.inner.inner
 }
 "#,
     );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, TypeError::InstantiationTooDeep { .. })),
-        "expected the instance chain to be cut with a diagnostic; got {errors:?}"
-    );
+    assert!(errors.is_empty(), "got {errors:?}");
 }

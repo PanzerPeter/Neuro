@@ -11,6 +11,16 @@ means.
 
 ## [Unreleased]
 
+## [5.58.15] - 2026-11-29
+
+### Fixed
+
+- A trait method whose signature names its own type nested in itself compiles (BUG-175), such
+  as `func wrap(self) -> W<W<I>>` in `impl<I> Wrap for W<I>`, or a default method returning
+  `Wrapper<Self>`. A trait method on such a type can also call a helper method on `self`,
+  which used to run to the 128-instance cap even when the nesting method was inherent. Rarer
+  shapes that still fail are filed as BUG-177.
+
 ## [5.58.14] - 2026-11-28
 
 ### Fixed

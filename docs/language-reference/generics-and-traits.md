@@ -56,7 +56,7 @@ func main() -> i32 {
 
 A generic that calls itself with a type built from its own parameter (`grow((x, 1))` inside `grow<T>`) would need a new instance at every level. The compiler stops once the chain passes 128 instances deep: ``instantiating 'grow' nests generic instances more than 128 deep``.
 
-A method whose signature names its own type nested in itself, such as `func wrap(self) -> W<W<I>>` in `impl<I> W<I>`, is not such a chain: each level gets its methods when the program first calls one on it. A trait method of that shape still hits the 128-instance cap.
+A method whose signature names its own type nested in itself is not such a chain, whether it is `func wrap(self) -> W<W<I>>` in `impl<I> W<I>`, the same method in a trait impl, or a trait default method returning `Wrapper<Self>`. A deeper level gets those methods when the program first uses it.
 
 ### Ownership through a type parameter
 

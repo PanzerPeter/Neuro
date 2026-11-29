@@ -941,7 +941,13 @@ impl Lowerer {
         } else {
             self.instantiate_generic_struct(base, &instance_args)?
         };
-        self.ensure_inherent_methods(&instance)?;
+        // A path names the instance with no value of its type, so only this reaches it.
+        let named = if self.is_generic_enum(base) {
+            HirType::Enum(instance.clone())
+        } else {
+            HirType::Struct(instance.clone())
+        };
+        self.ensure_deferred_method(&named, member)?;
         Ok(instance)
     }
 
@@ -1222,10 +1228,8 @@ impl Lowerer {
         span: shared_types::Span,
     ) -> Result<HirExpr, LoweringError> {
         let object = self.lower_expr(object, None)?;
-        if let HirType::Struct(name) | HirType::Enum(name) = object.ty.referent() {
-            let name = name.clone();
-            self.ensure_inherent_methods(&name)?;
-        }
+        // Inside an instance's own bodies this call is the only thing that reaches them.
+        self.ensure_deferred_method(&object.ty, method)?;
         if crate::safetensors::is_safetensors_method(&object.ty, method) {
             let object = super::coercion::auto_deref(object);
             return self.lower_safetensors_method(object, method, args, expected, span);

@@ -78,6 +78,12 @@ impl Lowerer {
         expected: Option<&HirType>,
     ) -> Result<HirExpr, LoweringError> {
         let lowered = self.lower_expr_uncoerced(expr, expected)?;
+        // A value in ordinary code is a use of its type's deferred impls, as in the
+        // checker. An instance's own bodies are left out: they build the next level of
+        // the chain, so there only a call asks.
+        if self.instance_stack.is_empty() {
+            self.ensure_deferred_impls(&lowered.ty)?;
+        }
         let coerced = apply_unsizing_coercion(lowered, expected);
         if let HirExprKind::DynCoerce { value } = &coerced.kind
             && let HirType::Reference { inner, .. } = &coerced.ty

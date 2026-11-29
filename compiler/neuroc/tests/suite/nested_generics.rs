@@ -418,3 +418,240 @@ func main() -> i32 {
         0
     );
 }
+
+/// BUG-175: a trait impl registered at every level of an instance, so a trait method
+/// returning `W<W<I>>` built the next level without end.
+#[test]
+fn regression_a_trait_method_returning_its_own_type_nested_in_itself_compiles() {
+    let source = r#"
+trait Wrap {
+    func wrap(self) -> W<Self>
+}
+
+struct W<I> { inner: I }
+
+impl<I> Wrap for W<I> {
+    func wrap(self) -> W<W<I>> { W { inner: self } }
+}
+
+func main() -> i32 {
+    val w = W { inner: 3 }
+    w.wrap().inner.inner
+}
+"#;
+    assert_eq!(run("trait_self_nesting.nr", source), 3);
+}
+
+#[test]
+fn regression_a_default_method_returning_a_wrapper_of_self_compiles() {
+    let source = r#"
+trait Boxing {
+    func boxed(self) -> W<Self> { W { inner: self } }
+}
+
+struct W<I> { inner: I }
+
+impl<I> Boxing for W<I> {}
+
+func main() -> i32 {
+    val w = W { inner: 5 }
+    w.boxed().boxed().inner.inner.inner
+}
+"#;
+    assert_eq!(run("default_self_nesting.nr", source), 5);
+}
+
+#[test]
+fn a_self_nesting_trait_method_agrees_across_equivalent_forms() {
+    let source = r#"
+trait Wrap {
+    func wrap(self) -> W<Self>
+    func depth(&self) -> i32
+}
+
+trait Peek {
+    func peek(&self) -> i32
+}
+
+struct W<I> { inner: I }
+
+impl<I> Wrap for W<I> {
+    func wrap(self) -> W<W<I>> { W { inner: self } }
+    func depth(&self) -> i32 { 1 }
+}
+
+impl<I> Peek for W<I> {
+    func peek(&self) -> i32 { 10 }
+}
+
+func twice<T>(w: W<T>) -> W<W<W<T>>> { w.wrap().wrap() }
+
+func bounded<T: Wrap>(t: T) -> i32 { t.wrap().depth() }
+
+func look(p: &dyn Peek) -> i32 { p.peek() }
+
+func annotated(w: W<W<W<i32>>>) -> i32 { w.depth() + w.inner.inner.inner }
+
+func main() -> i32 {
+    val a = W { inner: 1 }.wrap().inner.inner
+    val bound = W { inner: 2 }.wrap()
+    val b = bound.inner.inner
+    val c = if a == 1 { twice(W { inner: 3 }).inner.inner.inner } else { 0 }
+    val d = bounded(W { inner: 4 }.wrap())
+    val f = |x: i32| -> i32 { W { inner: x }.wrap().wrap().inner.inner.inner }
+    val e = f(5)
+    val deep = W { inner: 0 }.wrap().wrap()
+    val g = look(&deep) + deep.peek() + deep.depth()
+    val h = annotated(W { inner: 6 }.wrap().wrap())
+    val path = W::wrap(W { inner: 7 }).inner.inner
+    a + b * 2 + c * 3 + d * 4 + e * 5 + g + h + path - 20
+}
+"#;
+    // 1 + 4 + 9 + 4 + 25 + 21 + 7 + 7 - 20
+    assert_eq!(run("trait_self_nesting_forms.nr", source), 58);
+}
+
+#[test]
+fn a_self_nesting_trait_method_keeps_operators_iteration_and_destructors() {
+    let source = r#"
+trait Wrap {
+    func wrap(self) -> D<Self>
+}
+
+struct D<I> { inner: I, n: i32 }
+
+impl<I> Wrap for D<I> {
+    func wrap(self) -> D<D<I>> { D { inner: self, n: 2 } }
+}
+
+impl<I> Drop for D<I> {
+    func drop(&mut self) {
+        println("drop {self.n}")
+    }
+}
+
+impl<I> Add for D<I> {
+    type Output = i32
+    func add(self, other: D<I>) -> i32 { self.n + other.n }
+}
+
+struct C<I> { inner: I, left: i32 }
+
+trait Nest {
+    func nest(self) -> C<Self>
+}
+
+impl<I> Nest for C<I> {
+    func nest(self) -> C<C<I>> { C { inner: self, left: 3 } }
+}
+
+impl<I> Iterator for C<I> {
+    type Item = i32
+    func next(&mut self) -> Option<i32> {
+        if self.left == 0 {
+            Option::None
+        } else {
+            self.left -= 1
+            Option::Some(self.left)
+        }
+    }
+}
+
+func main() -> i32 {
+    mut total = 0
+    for i in 0..3 {
+        total += D { inner: i, n: 1 }.wrap() + D { inner: i, n: 1 }.wrap()
+    }
+    mut seen = 0
+    val c = C { inner: "x {total}", left: 1 }.nest().nest()
+    for x in c {
+        seen += x
+    }
+    println("{total} {seen}")
+    0
+}
+"#;
+    let drops = "drop 2\ndrop 1\ndrop 2\ndrop 1\n".repeat(3);
+    assert_eq!(
+        crate::compile_harness::stdout_of("trait_self_nesting_drop.nr", source),
+        format!("{drops}12 3\n")
+    );
+    assert_eq!(
+        CompileTest::new().run_leak_checked("trait_self_nesting_leaks.nr", source),
+        0
+    );
+}
+
+/// BUG-175: a deferred level registered every method at once, so a trait method calling
+/// a helper on `self` built the next level, whose copy asked again without end.
+#[test]
+fn regression_a_trait_method_calling_a_helper_on_a_self_nesting_type_compiles() {
+    let source = r#"
+trait Wrap {
+    func wrap(self) -> W<Self>
+    func two(&self) -> i32
+    func three(&self) -> i32 { self.two() + 1 }
+}
+
+trait Show {
+    func show(&self) -> i32
+}
+
+struct W<I> { inner: I }
+
+impl<I> Wrap for W<I> {
+    func wrap(self) -> W<W<I>> { W { inner: self } }
+    func two(&self) -> i32 { 2 }
+}
+
+impl<I> W<I> {
+    func probe(self) -> i32 {
+        val next = self.wrap()
+        next.two() + next.three()
+    }
+    func pick<U>(&self, u: U) -> U { u }
+    func use_pick(self) -> i32 { self.wrap().pick(5) }
+}
+
+impl<I> Show for W<I> {
+    func show(&self) -> i32 { self.three() * 10 }
+}
+
+func generic<S: Wrap>(s: &S) -> i32 { s.three() }
+
+func main() -> i32 {
+    val a = W { inner: 1 }.wrap().probe()
+    val b = W { inner: 1 }.wrap()
+    val c = W { inner: 1 }.wrap().use_pick()
+    val d = b.show()
+    val e = generic(&b)
+    a + c + d + e + b.wrap().two() * 100
+}
+"#;
+    // 5 + 5 + 30 + 3 + 200
+    assert_eq!(run("trait_self_nesting_helpers.nr", source), 243);
+}
+
+/// The signature need not repeat the type: a struct it names with `Self` may hold the
+/// next level in a field.
+#[test]
+fn regression_a_trait_method_growing_through_a_struct_field_compiles() {
+    let source = r#"
+trait Hold {
+    func hold(self) -> X<Self>
+}
+
+struct W<I> { inner: I }
+
+struct X<I> { items: Vec<W<W<I>>> }
+
+impl<I> Hold for W<I> {
+    func hold(self) -> X<W<I>> { X { items: Vec::new() } }
+}
+
+func main() -> i32 {
+    W { inner: 1 }.hold().items.len() as i32 + 7
+}
+"#;
+    assert_eq!(run("trait_growth_through_field.nr", source), 7);
+}

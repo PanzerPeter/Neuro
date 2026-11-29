@@ -338,7 +338,7 @@ impl Lowerer {
                 defer_instance_error(outcome, &mut instance_errors)?;
                 continue;
             }
-            if let Some(ms) = self.mono_inherent_pending.pop() {
+            if let Some(ms) = self.mono_deferred_pending.pop() {
                 self.mono_chain = ms.chain;
                 let generics = self.template_generics(&ms.base);
                 let outcome = self
@@ -348,7 +348,7 @@ impl Lowerer {
                         &generics,
                         &ms.subst,
                         &ms.const_subst,
-                        ms.impls,
+                        &ms.impls,
                     )
                     .map_err(|error| {
                         error.in_instance(ms.chain, || {

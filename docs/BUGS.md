@@ -5,6 +5,50 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-177: some uses inside a self-nesting type's own methods still do not compile
+
+- **Status**: open, confirmed
+- **Area**: `hir-lowering` (`items/mono.rs`)
+- **Severity**: minor. A well-typed program of a rare shape fails to compile
+
+**Minimal repro**
+
+```neuro
+struct W<I> { inner: I }
+
+impl<I> W<I> {
+    func wrap(self) -> W<W<I>> { W { inner: self } }
+}
+
+trait Show {
+    func show(self) -> i32
+}
+
+impl<I> Show for W<I> {
+    func show(self) -> i32 {
+        val deeper = self.wrap()
+        1
+    }
+}
+
+func main() -> i32 { W { inner: 3 }.wrap().show() }
+```
+
+Expected: exit code 1. Observed: `instantiating 'W' nests generic instances more than 128
+deep`. A trait method whose signature names no larger instance is compiled at every level the
+program builds. Here its body calls `wrap`, which builds the next level, where the same method is
+compiled again.
+
+A related shape fails differently. If an operator or iterator impl names a larger instance
+(`type Output = W<W<I>>`) and a method of `W` uses it on a deeper level, lowering reports
+`no operator-trait impl providing it` or `unresolved call target`.
+
+**Workaround**: call `wrap` from code outside the trait impl. Apply a growing operator in a free
+function that takes both values.
+
+**Fix sketch**: compile a nested level's trait method bodies only when a call, a drop, an
+operator, a protocol or a vtable reaches them.
+
 ## BUG-176: a borrowing method called by path takes its receiver by value
 
 - **Status**: open, confirmed
@@ -41,44 +85,6 @@ Generic types (`W::peek(w)`) behave the same.
 **Fix sketch**: give the path form's first parameter the `self` kind's type in the checker, and
 pass the borrow through in lowering (the backend already takes `&self` by value and `&mut self`
 by pointer). `V::peek(w)` is then refused, as the spec's desugaring says.
-
-## BUG-175: a trait method returning its own type nested in itself does not compile
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (`instantiate_impls_for`); `hir-lowering` (`register_instance_methods`)
-- **Severity**: major. A well-typed program fails to compile
-
-**Minimal repro**
-
-```neuro
-trait Wrap {
-    func wrap(self) -> W<Self>
-}
-
-struct W<I> { inner: I }
-
-impl<I> Wrap for W<I> {
-    func wrap(self) -> W<W<I>> { W { inner: self } }
-}
-
-func main() -> i32 {
-    val w = W { inner: 3 }
-    w.wrap().inner.inner
-}
-```
-
-Expected: exit code 3. Observed: `instantiating 'W' nests generic instances more than 128 deep`.
-An inherent method of this shape compiles: a level of the chain registers its inherent methods
-when a use reaches it. Trait impls still register in full at every level, because lowering uses
-some of them without a call to hook (a destructor, an operator, the iteration protocol, a `dyn`
-vtable), so `wrap` on each level builds the next one. A trait's default method returning
-`Wrapper<Self>` does the same, which is why the prelude's iterator adapters are not default
-methods on `Iterator`.
-
-**Workaround**: declare the method in an inherent `impl<I> W<I>` instead.
-
-**Fix sketch**: defer a nested level's trait impls too, and register them from each implicit use
-in lowering (drop glue, operator and protocol lowering, `dyn` coercion) as well as from calls.
 
 ## BUG-173: a device traversal whose function comes through a local panics
 

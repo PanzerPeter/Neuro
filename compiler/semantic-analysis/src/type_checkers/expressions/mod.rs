@@ -43,9 +43,9 @@ impl TypeChecker {
     /// - `expected`: Optional expected type for contextual type inference
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Option<Type> {
         let ty = self.check_expr_in_chain(expr, expected);
-        // A value of an instance whose inherent methods were deferred is a use of them.
+        // A value of an instance with deferred impls is a use of them.
         if let Some(ty) = &ty {
-            self.ensure_inherent_impls(ty);
+            self.ensure_deferred_impls(ty);
         }
         ty
     }

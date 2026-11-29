@@ -382,16 +382,16 @@ struct Lowerer {
     struct_instances: HashMap<String, (String, Vec<MonoArg>)>,
     /// Generic-struct instances discovered but whose HIR items are not yet emitted.
     mono_struct_pending: Vec<MonoStruct>,
-    /// Struct and enum instances whose deferred inherent methods a use registered, and
-    /// whose bodies are not yet emitted.
-    mono_inherent_pending: Vec<MonoStruct>,
+    /// Struct and enum instances whose deferred impls a use registered, and whose bodies
+    /// are not yet emitted.
+    mono_deferred_pending: Vec<MonoStruct>,
     /// The instances whose method signatures are being registered or whose method bodies
     /// are being emitted, innermost last, as `(template, instance)`.
     instance_stack: Vec<(String, String)>,
-    /// Instances whose inherent methods wait for a call, with the chain that built them.
-    /// A larger instance of a template born under one of its instances in
-    /// [`Self::instance_stack`] lands here, which closes a `-> W<W<I>>` chain.
-    deferred_inherent: HashMap<String, Chain>,
+    /// Instances whose deferrable impls wait for a use. A larger instance of a template
+    /// born under one of its instances in [`Self::instance_stack`] lands here, which
+    /// closes a `-> W<W<I>>` chain.
+    deferred_impls: HashMap<String, Deferred>,
     /// Generic methods keyed `Type__method`, a generic impl's under each instance's name,
     /// with what the body lowers under besides the method's own parameters.
     generic_methods: HashMap<String, Rc<GenericMethod>>,
@@ -526,7 +526,7 @@ enum MonoArg {
 /// mangled instance name, the concrete type arguments (in declaration order), and the
 /// type-parameter substitution. Emission produces one `HirItem::Struct` plus one
 /// `HirItem::Impl` per matching generic impl in `impls`. On
-/// [`Lowerer::mono_inherent_pending`] it is a struct or enum instance whose inherent impls
+/// [`Lowerer::mono_deferred_pending`] it is a struct or enum instance whose deferred impls
 /// alone are emitted.
 #[derive(Clone)]
 struct MonoStruct {
@@ -539,23 +539,34 @@ struct MonoStruct {
 }
 
 /// Which of a generic type's impls one registration or emission of an instance covers.
-/// A level of a self-nesting chain takes its trait impls when built and its inherent
-/// ones when a call first needs them.
-#[derive(Clone, Copy)]
+/// A level of a self-nesting chain takes its eager impls when built and its deferred
+/// ones (`Lowerer::is_deferrable`) as uses need them.
+#[derive(Clone)]
 enum ImplSet {
     All,
-    Traits,
-    Inherent,
+    Eager,
+    /// One deferred method, which a call or a path names.
+    Method(String),
+    /// Every deferred method except those already asked for by name.
+    Rest(std::collections::HashSet<String>),
 }
 
 impl ImplSet {
-    fn covers(self, imp: &ast_types::ImplDef) -> bool {
+    fn covers_method(&self, name: &str) -> bool {
         match self {
-            Self::All => true,
-            Self::Traits => imp.trait_name.is_some(),
-            Self::Inherent => imp.trait_name.is_none(),
+            Self::All | Self::Eager => true,
+            Self::Method(wanted) => wanted == name,
+            Self::Rest(taken) => !taken.contains(name),
         }
     }
+}
+
+/// What a level of a self-nesting chain still owes: the chain that built it, and the
+/// deferred methods already registered by name.
+#[derive(Clone)]
+struct Deferred {
+    chain: Chain,
+    taken: std::collections::HashSet<String>,
 }
 
 /// A generic method's template: the type whose impl declares it (an instance's name for a
@@ -657,9 +668,9 @@ impl Lowerer {
             generic_impls: HashMap::new(),
             struct_instances: HashMap::new(),
             mono_struct_pending: Vec::new(),
-            mono_inherent_pending: Vec::new(),
+            mono_deferred_pending: Vec::new(),
             instance_stack: Vec::new(),
-            deferred_inherent: HashMap::new(),
+            deferred_impls: HashMap::new(),
             generic_methods: HashMap::new(),
             mono_method_pending: Vec::new(),
             type_subst: HashMap::new(),

@@ -483,11 +483,18 @@ requested it, and the origin, the call in ordinary code the chain of requests st
 `MAX_INSTANCE_DEPTH` the request is `InstantiationTooDeep`.
 
 An instance born while a smaller instance of the same template registers its signatures or emits
-its bodies (`instance_stack`) is one level of a chain like `wrap(self) -> W<W<I>>`. It registers
-and emits its trait impls (`ImplSet::Traits`) and parks its inherent ones in `deferred_inherent`.
-A method call, a method reference or a `Type::f` path on it reaches `ensure_inherent_methods`,
-which registers them and queues their bodies on `mono_inherent_pending`. The chain stops at the
-levels the program calls, as the checker's does.
+its bodies (`instance_stack`) is one level of a chain like `wrap(self) -> W<W<I>>`. It records
+every trait conformance, registers and emits its eager impls (`ImplSet::Eager`) and parks the
+deferrable ones in `deferred_impls`: inherent impls, and trait impls whose method signatures or
+associated types apply a generic struct (or a type with generic impls) to an argument built from
+something else (`is_deferrable`, mirroring the checker). Destructors, operators and protocols
+that do not grow the type stay eager, since the backend and lowering reach them without a call.
+A method call, a method reference or a `Type::f` path registers only the deferred method it
+names (`ensure_deferred_method`): registering its siblings would build the next level, whose
+eager bodies would ask again without end. Any value of the instance in a body outside every
+instance impl registers the rest (`ensure_deferred_impls`, from `lower_expr`). Both queue bodies
+on `mono_deferred_pending`. Inside an instance's own bodies only the named method is reached, so
+an implicit use of a deferred operator or protocol there is not resolved.
 
 **Per-instance shape checks.** The checker types a shape-generic reshape, flatten or
 reduction symbolically and leaves the counts to the instance, where they are first concrete. So

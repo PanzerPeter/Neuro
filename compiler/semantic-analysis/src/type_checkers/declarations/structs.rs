@@ -557,7 +557,7 @@ impl TypeChecker {
             self.instantiate_impls_for(base, &mangled, args, span);
         } else if self.registering_instances.is_empty() {
             // A path naming the instance outside any registration is a use of it.
-            self.ensure_inherent_impls(&Type::Struct(mangled.clone()));
+            self.ensure_deferred_impls(&Type::Struct(mangled.clone()));
         }
 
         Type::Struct(mangled)
@@ -595,9 +595,11 @@ impl TypeChecker {
     /// method signature, which turns the receiver's template type into the instance.
     ///
     /// An instance born while a smaller instance of the same template registers is a
-    /// level of a chain like `wrap(self) -> W<W<I>>`: it takes its trait impls now and
-    /// leaves its inherent methods to [`Self::ensure_inherent_impls`], so the chain stops
-    /// at the levels the program uses. A growing chain is longer by name at every level.
+    /// level of a chain like `wrap(self) -> W<W<I>>`: it leaves the impls
+    /// [`Self::is_deferrable`] names to [`Self::ensure_deferred_impls`], so the chain
+    /// stops at the levels the program uses. It still takes their conformances, which
+    /// the bounds of the next level read. A growing chain is longer by name at every
+    /// level.
     pub(crate) fn instantiate_impls_for(
         &mut self,
         base: &str,
@@ -613,28 +615,75 @@ impl TypeChecker {
             .iter()
             .any(|(b, m)| b == base && mangled.len() > m.len());
         let impls = if nested {
-            self.deferred_inherent
+            self.deferred_impls
                 .insert(mangled.to_string(), (base.to_string(), args.to_vec(), span));
-            impls
-                .into_iter()
-                .filter(|i| i.trait_name.is_some())
-                .collect()
+            let (deferred, now): (Vec<_>, Vec<_>) =
+                impls.into_iter().partition(|i| self.is_deferrable(i));
+            for imp in &deferred {
+                let impl_subst = instance_impl_subst(imp, args);
+                self.record_conformance(imp, base, mangled, &impl_subst);
+            }
+            now
         } else {
             impls
         };
         self.register_nested(&impls, base, mangled, args, span);
     }
 
-    /// Register the inherent methods `ty`'s instance left waiting, now that a use names
-    /// its type.
-    pub(crate) fn ensure_inherent_impls(&mut self, ty: &Type) {
-        if self.deferred_inherent.is_empty() {
+    /// Whether a nested level leaves `imp` waiting for a use: an inherent block, or a
+    /// trait impl whose signatures build a larger instance. Every other trait impl is
+    /// registered at once, since a destructor or an operator is reached without a call.
+    fn is_deferrable(&self, imp: &ImplDef) -> bool {
+        if imp.trait_name.is_none() {
+            return true;
+        }
+        let signatures = imp.methods.iter().flat_map(|m| {
+            let params = m.params.iter().map(|p| &p.ty);
+            params.chain(&m.return_type)
+        });
+        let assoc = imp.assoc_types.iter().chain(&imp.inherited_assoc);
+        signatures
+            .chain(assoc.map(|(_, ty)| ty))
+            .any(|ty| self.grows(ty))
+    }
+
+    /// Whether `ty` applies a generic struct, or a generic type with impls, to an
+    /// argument built from something else (`W<W<I>>`, `W<(I, I)>`, `Wrapper<Self>`).
+    /// A struct counts without impls, since its fields may name a larger instance;
+    /// `Option<(I, I)>` does not.
+    fn grows(&self, ty: &ast_types::Type) -> bool {
+        use ast_types::{GenericArg, Type as Ast};
+        match ty {
+            Ast::Generic { name, args, .. } => args.iter().any(|arg| {
+                let GenericArg::Type(arg) = arg else {
+                    return false;
+                };
+                let built = !matches!(arg, Ast::Named(id) if id.name != "Self");
+                let reaches = self.generic_impls.contains_key(&name.name)
+                    || self.generic_structs.contains_key(&name.name);
+                (built && reaches) || self.grows(arg)
+            }),
+            Ast::Reference { inner, .. } => self.grows(inner),
+            Ast::Array { element, .. } | Ast::Slice { element, .. } => self.grows(element),
+            Ast::Tuple { elements, .. } => elements.iter().any(|t| self.grows(t)),
+            Ast::Function { params, ret, .. } => {
+                params.iter().any(|t| self.grows(t)) || self.grows(ret)
+            }
+            Ast::Named(_) | Ast::ImplTrait { .. } | Ast::DynTrait { .. } | Ast::Tensor { .. } => {
+                false
+            }
+        }
+    }
+
+    /// Register the impls `ty`'s instance left waiting, now that a use names its type.
+    pub(crate) fn ensure_deferred_impls(&mut self, ty: &Type) {
+        if self.deferred_impls.is_empty() {
             return;
         }
         let (Type::Struct(name) | Type::Enum(name)) = ty.referent() else {
             return;
         };
-        let Some((base, args, span)) = self.deferred_inherent.remove(name) else {
+        let Some((base, args, span)) = self.deferred_impls.remove(name) else {
             return;
         };
         let name = name.clone();
@@ -643,7 +692,7 @@ impl TypeChecker {
             .get(&base)
             .into_iter()
             .flatten()
-            .filter(|i| i.trait_name.is_none())
+            .filter(|i| self.is_deferrable(i))
             .cloned()
             .collect();
         self.register_nested(&impls, &base, &name, &args, span);
@@ -683,14 +732,7 @@ impl TypeChecker {
         span: Span,
     ) {
         for imp in impls {
-            let mut impl_subst: HashMap<String, Type> = HashMap::new();
-            for (ta, arg) in imp.type_args.iter().zip(args.iter()) {
-                if let ast_types::Type::Named(id) = ta
-                    && imp.generics.iter().any(|g| g.name.name == id.name)
-                {
-                    impl_subst.insert(id.name.clone(), arg.clone());
-                }
-            }
+            let impl_subst = instance_impl_subst(imp, args);
             for method in &imp.methods {
                 let base_key = format!("{}__{}", base, method.name.name);
                 let inst_key = format!("{}__{}", mangled, method.name.name);
@@ -730,35 +772,61 @@ impl TypeChecker {
                 }
             }
 
-            // The instance implements whatever the template's impl did, with the
-            // template's associated bindings substituted. Without this a generic
-            // iterator adapter would satisfy `Iterator` under its base name only, and
-            // no `for` head over an instance of it could find its `Item`.
+            if !self.record_conformance(imp, base, mangled, &impl_subst) {
+                continue;
+            }
             let Some(trait_ident) = &imp.trait_name else {
                 continue;
             };
-            // `impl<T: Show> Show for Cell<T>` makes `Cell<N>` a `Show` only when `N` is
-            // one. An argument still naming a type parameter is undecided here and keeps
-            // the conformance; its own bound is checked where it is used.
-            if !self.instance_meets_impl_bounds(base, &imp.methods, &impl_subst) {
-                continue;
-            }
-            let trait_name = trait_ident.name.clone();
-            if let Some(bindings) = self
-                .impl_assoc
-                .get(&(trait_name.clone(), base.to_string()))
-                .cloned()
-            {
+            let key = (trait_ident.name.clone(), base.to_string());
+            if let Some(bindings) = self.impl_assoc.get(&key).cloned() {
                 let concrete: HashMap<String, Type> = bindings
                     .iter()
                     .map(|(n, t)| (n.clone(), self.substitute_generic(t, &impl_subst, span)))
                     .collect();
                 self.impl_assoc
-                    .insert((trait_name.clone(), mangled.to_string()), concrete);
+                    .insert((key.0, mangled.to_string()), concrete);
             }
-            self.trait_impls.insert((trait_name, mangled.to_string()));
         }
     }
+
+    /// Record that `mangled` implements the trait `imp` implements for its template,
+    /// when its arguments meet the impl's bounds. Without this a generic iterator
+    /// adapter would satisfy `Iterator` under its base name only, and no `for` head
+    /// over an instance of it could find its `Item`.
+    fn record_conformance(
+        &mut self,
+        imp: &ImplDef,
+        base: &str,
+        mangled: &str,
+        impl_subst: &HashMap<String, Type>,
+    ) -> bool {
+        let Some(trait_ident) = &imp.trait_name else {
+            return false;
+        };
+        // `impl<T: Show> Show for Cell<T>` makes `Cell<N>` a `Show` only when `N` is
+        // one. An argument still naming a type parameter is undecided here and keeps
+        // the conformance; its own bound is checked where it is used.
+        let met = self.instance_meets_impl_bounds(base, &imp.methods, impl_subst);
+        if met {
+            self.trait_impls
+                .insert((trait_ident.name.clone(), mangled.to_string()));
+        }
+        met
+    }
+}
+
+/// The impl's type parameters bound to the instance's arguments, positionally.
+fn instance_impl_subst(imp: &ImplDef, args: &[Type]) -> HashMap<String, Type> {
+    let mut subst = HashMap::new();
+    for (ta, arg) in imp.type_args.iter().zip(args) {
+        if let ast_types::Type::Named(id) = ta
+            && imp.generics.iter().any(|g| g.name.name == id.name)
+        {
+            subst.insert(id.name.clone(), arg.clone());
+        }
+    }
+    subst
 }
 
 /// The kind of argument a generic parameter takes, as a diagnostic names it.

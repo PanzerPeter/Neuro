@@ -250,7 +250,7 @@ impl TypeChecker {
             let ty = Type::Enum(mangled);
             // A path naming the instance outside any registration is a use of it.
             if self.registering_instances.is_empty() {
-                self.ensure_inherent_impls(&ty);
+                self.ensure_deferred_impls(&ty);
             }
             return ty;
         }

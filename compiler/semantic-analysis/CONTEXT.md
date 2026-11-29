@@ -2105,8 +2105,11 @@ Each closed a path where a program type-checked and then aborted codegen with an
   shape is refused rather than wrapped to an empty tensor (BUG-147). Registering an instance's
   method signatures instantiates the types they name, so `wrap(self) -> W<W<I>>` would build a
   new level forever. `instantiate_impls_for` keeps a stack of the instances registering
-  (`registering_instances`); an instance born under a smaller one of the same template registers
-  its trait impls and parks its inherent ones in `deferred_inherent` until `check_expr`, or a path
-  naming the type, reaches `ensure_inherent_impls` (BUG-152). Trait impls stay eager, so a trait
-  method nesting its own type still stops at 128 nested instances (`InstantiationTooDeep`), the
-  depth lowering enforces.
+  (`registering_instances`); an instance born under a smaller one of the same template records
+  every trait conformance, registers its eager impls and parks the deferrable ones in
+  `deferred_impls` until `check_expr`, or a type annotation naming it, reaches
+  `ensure_deferred_impls`. Deferrable (`is_deferrable`) is an inherent impl, or a trait impl
+  whose method signatures or associated types apply a generic struct (or a type with generic
+  impls) to an argument built from something else; lowering mirrors the test. A chain the test
+  does not see still stops at 128 nested instances (`InstantiationTooDeep`), the depth lowering
+  enforces.

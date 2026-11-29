@@ -312,10 +312,12 @@ export trait IntoIterator {
 // The adapters `.map(f)`, `.filter(p)` and `.enumerate()` build over any `Iterator`.
 //
 // The compiler builds these literals itself when an iterator has no method of that name, so
-// the fields stay private. They are not default methods on `Iterator`: a default method
-// returning `Filter<Self, ...>` would be registered for `Filter<Self, ...>` too, and that
-// registration has no end. Each type carries its element type `A` as a parameter, because a
-// field cannot name the associated type `I::Item`.
+// the fields stay private. They are not default methods on `Iterator`: one returning
+// `Filter<Self, ...>` would make the whole `Iterator` impl of `Filter` name a larger
+// instance of itself, so a nested adapter would get its `next` only on use, and an
+// implicit use inside the adapter's own methods would miss it. Each type carries its
+// element type `A` as a parameter, because a field cannot name the associated type
+// `I::Item`.
 //
 // The function is `mut`, so a closure that writes what it captured can drive the adapter.
 // It is called through `&mut self` and never through a shared borrow.
