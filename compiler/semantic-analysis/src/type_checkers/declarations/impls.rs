@@ -95,7 +95,8 @@ impl TypeChecker {
                 });
             }
 
-            // Build the full parameter type list: implicit `self` first for instance methods.
+            // Build the full parameter type list: implicit `self` first for instance methods,
+            // typed as a call by path passes it.
             self.check_method_generic_names(method);
             let saved_scope = self.enter_method_generics(&method.generics, &method.lifetimes);
             // A trait impl's method answers to the trait's declaration, which names no dynamic
@@ -106,8 +107,8 @@ impl TypeChecker {
                 (NameSlot::Top, NameSlot::Return)
             };
             let mut param_types: Vec<Type> = Vec::new();
-            if method.self_param.is_some() {
-                param_types.push(self_ty.clone());
+            if let Some(mode) = &method.self_param {
+                param_types.push(receiver_param(mode, &self_ty));
             }
             for param in &method.params {
                 if let Some(ty) = self.resolve_type_naming(&param.ty, param_slot) {
@@ -873,5 +874,18 @@ fn operator_signature_mismatch(
             Some(format!("an in-place update returns nothing, found {ret}"))
         }
         _ => None,
+    }
+}
+
+/// The type of a receiver parameter: `&self` is `self: &Self` and `&mut self` is
+/// `self: &mut Self`. A method call takes the borrow itself and skips this parameter, so
+/// only a call by path, or the method used as a value, passes it.
+fn receiver_param(mode: &SelfParam, self_ty: &Type) -> Type {
+    match mode {
+        SelfParam::Owned => self_ty.clone(),
+        SelfParam::Ref | SelfParam::RefMut => Type::Reference {
+            inner: Box::new(self_ty.clone()),
+            mutable: matches!(mode, SelfParam::RefMut),
+        },
     }
 }

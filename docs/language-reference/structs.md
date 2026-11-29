@@ -277,6 +277,34 @@ func main() -> i32 {
 }
 ```
 
+### Calling a Method by Path
+
+A method can also be called through its type, with the receiver as the first argument. It is
+passed as the `self` form reads: `&self` takes a `&Self`, `&mut self` a `&mut Self` and `self`
+the value. The same signature applies when the method is used as a function value.
+
+```neuro
+struct Counter {
+    value: i32
+}
+
+impl Counter {
+    func get(&self) -> i32 { self.value }
+    func add(&mut self, n: i32) { self.value += n }
+    func doubled(&self) -> i32 { Counter::get(self) * 2 }
+}
+
+func main() -> i32 {
+    mut c = Counter { value: 10 }
+    Counter::add(&mut c, 11)
+    val read = Counter::get
+    return read(&c) + c.doubled() - 21  // 42
+}
+```
+
+Inside a `&self` or `&mut self` method, `self` passed where a reference is expected borrows the
+receiver, as `Counter::get(self)` does above.
+
 ### `Self`
 
 Inside an `impl` block, `Self` names the type being extended. It goes wherever that type's

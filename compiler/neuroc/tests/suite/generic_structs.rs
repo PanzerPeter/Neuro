@@ -472,7 +472,7 @@ func main() -> i32 {
     val a = W::get(W { inner: 6 })
     val b = W::get::<i32>(W { inner: 7 })
     val w = W { inner: 3 }
-    val c = W::rank(w)
+    val c = W::rank(&w)
     val (x, y) = W::pair(W { inner: 2 }, 5)
     val t = if a > 0 { W::get(W { inner: 4 }) } else { 0 }
     val f = |v: W<i32>| W::get(v)

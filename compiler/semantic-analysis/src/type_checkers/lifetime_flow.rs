@@ -35,6 +35,9 @@ pub(crate) struct LifetimeFlow {
     /// For each `&mut` parameter (`self` for a `&mut self` receiver) whose referent's type
     /// names every lifetime it has: the parameters whose borrows a store into it may take.
     stores: HashMap<String, HashSet<String>>,
+    /// The same summary for a method called by path, where the receiver is the first
+    /// argument.
+    by_path: Option<Box<LifetimeFlow>>,
 }
 
 impl LifetimeFlow {
@@ -194,11 +197,18 @@ impl TypeChecker {
         {
             stores.insert(RECEIVER.to_string(), reaching(&self_names, RECEIVER));
         }
-        Some(LifetimeFlow {
+        let mut flow = LifetimeFlow {
             params: params.iter().map(|p| p.name.name.clone()).collect(),
             result,
             stores,
-        })
+            by_path: None,
+        };
+        if receiver.is_some() {
+            let mut path = flow.clone();
+            path.params.insert(0, RECEIVER.to_string());
+            flow.by_path = Some(Box::new(path));
+        }
+        Some(flow)
     }
 
     fn lifetime_view(&self, ty: &AstType, self_names: &HashSet<String>) -> LifetimeView {
@@ -312,7 +322,11 @@ impl TypeChecker {
         {
             return None;
         }
-        self.lifetime_flows.get(&self.callee_key(callee)?)
+        let flow = self.lifetime_flows.get(&self.callee_key(callee)?)?;
+        match callee {
+            Expr::Path { .. } => Some(flow.by_path.as_deref().unwrap_or(flow)),
+            _ => Some(flow),
+        }
     }
 
     /// The parameter of the function being checked whose borrows `place` stands for: its

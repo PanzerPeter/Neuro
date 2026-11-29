@@ -11,6 +11,24 @@ means.
 
 ## [Unreleased]
 
+## [5.58.16] - 2026-11-29
+
+### Fixed
+
+- A `&self` or `&mut self` method called by path takes its receiver as a borrow (BUG-176), so
+  `V::peek(&v)` and `V::put(&mut v, 9)` compile and the write reaches `v`. The method used as a
+  function value, its turbofish instance and a composition of it take the same signature:
+  `V::peek` is a `(&V) -> i32`. Passing the receiver by value (`V::peek(v)`) is now refused;
+  before, `V::put(v, 9)` was accepted, moved `v` and lost the write. Inside a borrowing method,
+  `self` passed to a reference parameter borrows the receiver (`Self::peek(self)`).
+- A method of a newtype over a tensor no longer panics with "this tensor lives on a GPU" when
+  called on a CPU value.
+- `V::pick::<i32>` on a method with its own type parameters, used as a function value, compiles
+  instead of failing LLVM verification, and so does a path call that coerces an argument to
+  `&dyn Trait` or a slice.
+- A method called by path applies its lifetime annotations to the right arguments. Before, they
+  were shifted by one, so a write to a borrowed argument was accepted.
+
 ## [5.58.15] - 2026-11-29
 
 ### Fixed

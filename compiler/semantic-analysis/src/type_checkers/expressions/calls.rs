@@ -27,6 +27,7 @@ use crate::type_checkers::{BoundInfo, GenericFnSig};
 use crate::types::{CollectionKind, FunctionMode, Type};
 use ast_types::{Expr, GenericArg, SelfParam};
 use shared_types::{Identifier, Span};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// `S.rank()`: how many axes the shape a shape parameter stands for has.
@@ -278,6 +279,7 @@ impl TypeChecker {
         visible_params: &[Type],
         span: Span,
     ) -> Vec<Type> {
+        let args = &*self.borrow_self_args(args, visible_params);
         if args.len() != visible_params.len() {
             self.record_error(TypeError::ArgumentCountMismatch {
                 expected: visible_params.len(),
@@ -318,6 +320,34 @@ impl TypeChecker {
         self.check_reborrow_exclusivity(receiver, args, visible_params);
         self.hold_argument_stores(receiver, args, visible_params, span);
         found_types
+    }
+
+    /// `args` with each bare `self` a reference parameter takes written as the reborrow it
+    /// is: in a method that borrows its receiver, `self` is `self: &Self`. Lowering writes
+    /// the same borrow.
+    fn borrow_self_args<'a>(
+        &mut self,
+        args: &'a [ast_types::Expr],
+        params: &[Type],
+    ) -> Cow<'a, [ast_types::Expr]> {
+        let mut args = Cow::Borrowed(args);
+        if self.self_is_owned {
+            return args;
+        }
+        for (i, param) in params.iter().enumerate().take(args.len()) {
+            if let Type::Reference { mutable, .. } = param
+                && matches!(&args[i], Expr::Identifier(ident) if ident.name == "self")
+            {
+                let arg = &mut args.to_mut()[i];
+                self.self_reborrows.insert(arg.span(), *mutable);
+                *arg = Expr::Reference {
+                    span: arg.span(),
+                    operand: Box::new(arg.clone()),
+                    mutable: *mutable,
+                };
+            }
+        }
+        args
     }
 
     /// The result of a call to a callee whose parameters may name dynamic extents: each
@@ -801,6 +831,7 @@ impl TypeChecker {
         span: shared_types::Span,
     ) -> Type {
         let args = &*self.borrow_kernel_inputs(func_name, args);
+        let args = &*self.borrow_self_args(args, &sig.params);
 
         if args.len() != sig.params.len() {
             self.record_error(TypeError::ArgumentCountMismatch {

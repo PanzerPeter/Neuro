@@ -64,22 +64,21 @@ impl<'ctx> CodegenContext<'ctx> {
             // A by-value argument moves an owned place into the callee, which now owns
             // it; clearing the flag prevents a double drop here. A borrow (`&x`) is not
             // an identifier place, so it is left untouched.
-            // `M::get` named as a function takes its receiver as a plain argument, and
-            // only borrows it, so the value stays with whoever had it.
-            let lent_self = index == 0
-                && self.shared_pointer_self.contains(func_name)
-                && !val.is_pointer_value();
-            if !lent_self {
-                self.mark_moved_for_drop(arg)?;
-            }
+            self.mark_moved_for_drop(arg)?;
             passed.push(val);
-            if lent_self {
-                let slot = self.entry_alloca(val.get_type(), "self.arg")?;
-                self.builder.build_store(slot, val)?;
-                self.hold_unbound_temporary(arg, slot)?;
-                arg_values.push(BasicMetadataValueEnum::from(slot));
-                continue;
-            }
+            // A call by path passes `&self` as a borrow. A callee that takes its receiver
+            // by value (a newtype erased to a scalar, a `Vec` or a tensor) reads through
+            // it, and owns nothing.
+            let val = match (index, val, function.get_nth_param(0)) {
+                (0, BasicValueEnum::PointerValue(ptr), Some(param))
+                    if self.value_self.contains(func_name)
+                        && matches!(arg.ty, HirType::Reference { .. }) =>
+                {
+                    self.builder
+                        .build_load(param.get_type(), ptr, "deref.self")?
+                }
+                _ => val,
+            };
             arg_values.push(BasicMetadataValueEnum::from(val));
         }
 
@@ -176,11 +175,12 @@ impl<'ctx> CodegenContext<'ctx> {
             .get(mangled_name)
             .ok_or_else(|| CodegenError::UndefinedFunction(mangled_name.to_string()))?;
 
-        let self_by_pointer = function
-            .get_type()
-            .get_param_types()
-            .first()
-            .is_some_and(|t| t.is_pointer_type());
+        let self_by_pointer = !self.value_self.contains(mangled_name)
+            && function
+                .get_type()
+                .get_param_types()
+                .first()
+                .is_some_and(|t| t.is_pointer_type());
 
         let struct_name = mangled_name.split("__").next().unwrap_or(mangled_name);
         let self_arg: BasicValueEnum<'ctx> = if self.shared_pointer_self.contains(mangled_name) {
@@ -205,8 +205,9 @@ impl<'ctx> CodegenContext<'ctx> {
             // `&self` / `self`: pass the value, dereferencing a borrow of it. The callee's
             // own first parameter is the value's type, which also covers a newtype, whose
             // name is not an LLVM type of its own.
+            let borrowed = matches!(receiver.ty, HirType::Reference { .. });
             match self.codegen_expr(receiver)? {
-                BasicValueEnum::PointerValue(ptr) => {
+                BasicValueEnum::PointerValue(ptr) if borrowed => {
                     let self_ty = function
                         .get_type()
                         .get_param_types()
@@ -359,6 +360,9 @@ impl<'ctx> CodegenContext<'ctx> {
         }
         let self_by_pointer =
             shared_by_pointer || matches!(method.self_param, Some(HirSelfParam::RefMut));
+        if method.self_param.is_some() && !self_by_pointer {
+            let _ = self.value_self.insert(mangled.clone());
+        }
 
         let mut llvm_param_types = Vec::new();
         for (i, param_ty) in param_types.iter().enumerate() {

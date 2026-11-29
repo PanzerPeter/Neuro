@@ -469,8 +469,10 @@ order is irrelevant. `unify_ast_hir` also binds through an instance: `Option<U>`
 position. An associated function or method of a generic type called by path (`Cell::new(42)`,
 `Cell::get(c)`, `generic_assoc_fn`) infers the type's instance the same way, plus any turbofish,
 and calls that instance's function (`lower_generic_assoc_call`). A method's receiver is its first
-argument, unified against the type applied to its own parameters (`Cell<T>`), as the checker types
-a method called by path. `lower_generic_args`, shared by all three, lowers a closure literal
+argument, unified against the type applied to its own parameters (`Cell<T>`) behind the borrow
+its `self` form takes, as the checker types a method called by path. Every method signature in
+`functions` leads with that passed type (`receiver_param`). A bare `self` that a reference
+parameter takes is lowered as `&self` / `&mut self` (`borrow_self_arg`), as the checker reads it. `lower_generic_args`, shared by all three, lowers a closure literal
 for a function-typed parameter after the other arguments, as the checker types it, with a hint of
 what they bound (`generic_closure_hint`; `mentions_any` leaves a position naming an unbound
 parameter open), and keeps the arguments in their own order. An argument is lowered against its

@@ -5,6 +5,174 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-182: a reference a method returns through a reference is not held
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (`type_checkers/statements/mod.rs`, `hold_carried_borrows`)
+- **Severity**: critical. A program with no `unsafe` reads freed memory
+
+**Minimal repro**
+
+```neuro
+struct V { items: Vec<i64> }
+
+impl V {
+    func first(&self) -> &i64 { &self.items[0] }
+}
+
+func grow(v: &mut V) -> i64 {
+    val r = v.first()
+    for i in 0..64 { v.items.push(7) }
+    *r
+}
+
+func main() -> i32 {
+    mut v = V { items: Vec::new() }
+    v.items.push(5)
+    mut wall: Vec<i64> = Vec::new()
+    wall.push(1)
+    grow(&mut v) as i32 + wall.len() as i32
+}
+```
+
+Expected: refused, as `val r = &v.items[0]` is, since `r` borrows from `v` while the loop grows
+it. Observed: compiles, and the pushes move the buffer `r` points into (exit code 9 here, where
+the element and the length give 6). A local reference (`val p = &mut v`, then `p.first()`) and
+the path forms `V::first(v)` and `view(v)`, for a free function returning a reference, are
+accepted too. On an owned binding or on `self` the same code is refused.
+
+**Workaround**: copy the value out (`val r = *v.first()`) before writing to the referent.
+
+**Fix sketch**: when a call's result borrows through an argument or receiver that is itself a
+reference binding, hold a borrow of that binding on the result, as `hold_carried_borrows` does
+for an owned one. Root cause not confirmed.
+
+## BUG-181: a bare `self` outside a call argument is typed as the value
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (`type_checkers/declarations/impls.rs`, `enter_method_body`)
+- **Severity**: minor. A well-typed program fails to compile
+
+**Minimal repro**
+
+```neuro
+struct V { n: i32 }
+
+impl V {
+    func me(&self) -> &V { self }
+}
+
+func main() -> i32 {
+    val v = V { n: 3 }
+    v.me().n
+}
+```
+
+Expected: exit code 3, since `&self` is `self: &Self`. Observed: `return type mismatch: expected
+&V, found V`. A binding (`val r: &V = self`) and a struct field (`H { r: self }`) are refused the
+same way. Only an argument that a reference parameter takes is read as the borrow.
+
+**Workaround**: write `&self`.
+
+**Fix sketch**: type `self` as the reference in a borrowing method's body, or reborrow it wherever
+a reference is expected, with the holder walk counting each such borrow.
+
+## BUG-180: `.backward()` is refused on a `@grad` method called by path
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (`type_checkers/backward.rs`, `grad_call_selection`);
+  `hir-lowering` (receiver position of the derivative call)
+- **Severity**: minor. A well-typed program fails to compile
+
+**Minimal repro**
+
+```neuro
+struct Obj { k: f32 }
+
+impl Obj {
+    @grad
+    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+        return Tensor::scalar((w * w).sum() * self.k)
+    }
+}
+
+func main() -> i32 {
+    val o = Obj { k: 1.0 }
+    mut w: Tensor<f32, [2]> = [1.0, 2.0]
+    val l = Obj::loss(&o, &mut w)
+    l.backward()
+    val g = w.grad()
+    g[1] as i32
+}
+```
+
+Expected: exit code 4, which `o.loss(&mut w)` gives. Observed: `.backward()` needs `l` to be a
+`val` bound directly to the result of a `@grad` function call.
+
+**Workaround**: call it as a method.
+
+**Fix sketch**: give `grad_call_selection` a path-callee arm, and offset the parameter positions
+by the receiver in lowering.
+
+## BUG-179: a temporary newtype that is only borrowed leaks
+
+- **Status**: open, confirmed
+- **Area**: `llvm-backend` (statement temporaries, `codegen/drops/`)
+- **Severity**: moderate. Memory is leaked on every evaluation
+
+**Minimal repro**
+
+```neuro
+newtype Row = Tensor<f32, [3]>
+
+func seen(r: &Row) -> i32 { 1 }
+
+func main() -> i32 {
+    mut n = 0
+    for _ in 0..3 { n += seen(&Row([1.0, 1.0, 1.0])) }
+    n
+}
+```
+
+Expected: exit code 3 and no leak. Observed: exit code 3, and LeakSanitizer reports the three
+tensors. A method on a temporary leaks the same way, over a tensor (`mk().total()`) and over a
+string (`Name("abcd".clone()).size()`).
+
+**Workaround**: bind the value to a `val` before borrowing it.
+
+**Fix sketch**: give a newtype construction or newtype-returning call that is only borrowed a
+statement-owned slot, as its inner type's temporary gets. Root cause not confirmed.
+
+## BUG-178: reading `.0` of a newtype over an owning type frees it twice
+
+- **Status**: open, confirmed
+- **Area**: `llvm-backend` (`NewtypeAccess` in the place and ownership walks, `codegen/drops/`,
+  `codegen/structs.rs`)
+- **Severity**: critical. A program with no `unsafe` aborts or silently loses a write
+
+**Minimal repro**
+
+```neuro
+newtype Bag = Vec<i32>
+
+func main() -> i32 {
+    mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    val b = Bag(v)
+    b.0.len() as i32
+}
+```
+
+Expected: exit code 1. Observed: `free(): double free detected`. A newtype over a struct holding
+a `Vec` does the same (`w.0.v.len()`). A write through `.0` goes to a copy: after
+`self.0.push(v)` in a `&mut self` method the vector is still empty.
+
+**Workaround**: use a struct with one field instead of a newtype.
+
+**Fix sketch**: treat `.0` on a newtype as a projection of its operand's place everywhere a field
+or tuple element is one. Several walks match `FieldAccess` and `TupleIndex` and have no
+`NewtypeAccess` arm. Root cause not confirmed.
+
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 
 - **Status**: open, confirmed
@@ -48,43 +216,6 @@ function that takes both values.
 
 **Fix sketch**: compile a nested level's trait method bodies only when a call, a drop, an
 operator, a protocol or a vtable reaches them.
-
-## BUG-176: a borrowing method called by path takes its receiver by value
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (path-call signature of a method); `hir-lowering` (`lower_assoc_call`,
-  `lower_generic_assoc_call`)
-- **Severity**: major. A well-typed program fails to compile
-
-**Minimal repro**
-
-```neuro
-struct V { inner: i32 }
-
-impl V {
-    func peek(&self) -> i32 { self.inner }
-    func put(&mut self, v: i32) { self.inner = v }
-}
-
-func main() -> i32 {
-    val w = V { inner: 3 }
-    mut m = V { inner: 1 }
-    V::put(&mut m, 9)
-    V::peek(&w) + m.inner
-}
-```
-
-Expected: exit code 12, since `&self` is `self: &Self` and `&mut self` is `self: &mut Self`, so
-the path form takes `&V` and `&mut V` as its first argument. Observed: `type mismatch: expected V,
-found &mut V` and `expected V, found &V`. The checker types the receiver of every method called
-by path as `Self`, so `V::put(m, 9)` is accepted instead: it moves `m` and the write is lost.
-Generic types (`W::peek(w)`) behave the same.
-
-**Workaround**: call it as a method, `w.peek()` and `m.put(9)`.
-
-**Fix sketch**: give the path form's first parameter the `self` kind's type in the checker, and
-pass the borrow through in lowering (the backend already takes `&self` by value and `&mut self`
-by pointer). `V::peek(w)` is then refused, as the spec's desugaring says.
 
 ## BUG-173: a device traversal whose function comes through a local panics
 

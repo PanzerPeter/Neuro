@@ -112,7 +112,9 @@ impl Lowerer {
             Pending::Method(def, method, self_ty, params) => {
                 let type_name = &def.type_name.name;
                 let mangled = format!("{}__{}", type_name, method.name.name);
-                let params = self_ty.into_iter().chain(params).collect();
+                let receiver = method.self_param.as_ref().zip(self_ty.as_ref());
+                let receiver = receiver.map(|(mode, ty)| super::register::receiver_param(mode, ty));
+                let params = receiver.into_iter().chain(params).collect();
                 self.functions.insert(mangled.clone(), (params, ret));
                 self.impl_methods
                     .entry(type_name.clone())

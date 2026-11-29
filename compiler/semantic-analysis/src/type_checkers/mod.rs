@@ -269,6 +269,9 @@ pub(crate) struct TypeChecker {
     /// receiver owns its value, so its fields may be moved out; every other receiver
     /// is a borrow whose fields belong to the caller.
     self_is_owned: bool,
+    /// The bare `self` arguments read as reborrows, by span, with whether each is
+    /// exclusive: the walk that finds what a call's result holds reads the written call.
+    self_reborrows: HashMap<shared_types::Span, bool>,
     /// Currently active loops, innermost last. Stack depth doubles as the
     /// loop-nesting count used to reject `break` / `continue` outside any loop;
     /// each entry carries its label and value-break typing state.
@@ -632,6 +635,7 @@ impl TypeChecker {
             call_flows: Vec::new(),
             backward_losses: HashSet::new(),
             self_is_owned: false,
+            self_reborrows: HashMap::new(),
             loop_stack: Vec::new(),
             pool_stack: Vec::new(),
             jump_pool_floor: 0,

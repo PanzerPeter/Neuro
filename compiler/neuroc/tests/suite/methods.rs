@@ -1,6 +1,6 @@
 // Method and impl block tests (Phase 2)
 // Covers AC1–AC6: &self methods, associated functions, call syntax, error cases.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, assert_check_error, assert_exit};
 
 // ── AC1/AC2: &self method, compiles and returns correct value ───────────────
 
@@ -607,7 +607,7 @@ func main() -> i32 {
     acc += through_dyn(&m) + through_dyn(&e)
     acc += through_bound(&m) + through_bound(&e)
     val f = M::get
-    acc += f(make(5))
+    acc += f(&make(5))
     val g = |x: &M| x.get()
     acc += g(&m)
     val arr = [make(1), make(2)]
@@ -623,4 +623,260 @@ func main() -> i32 {
     let test = CompileTest::new();
     // 11 + 3 + 12 + 18 + 10 + 2 + 3 + 9 + 5.
     assert_eq!(test.run_leak_checked("shared_receiver.nr", source), 73);
+}
+
+#[test]
+fn regression_bug_176_a_borrowing_method_called_by_path_takes_a_borrow() {
+    let source = r#"
+trait Area {
+    func area(&self) -> i32
+    func double(&self) -> i32 { self.area() * 2 }
+    func grow(&mut self, by: i32)
+}
+struct Sq { s: i32 }
+impl Area for Sq {
+    func area(&self) -> i32 { self.s * self.s }
+    func grow(&mut self, by: i32) { self.s += by }
+}
+struct H { name: string, tags: Vec<i32> }
+impl H {
+    func count(&self) -> i32 { self.tags.len() as i32 }
+    func push(&mut self, t: i32) { self.tags.push(t) }
+    func mix<T: Copy>(&self, a: &dyn Area, xs: &[i32], x: T) -> i32 {
+        a.area() + xs[0] + self.count()
+    }
+}
+struct W<I> { inner: I }
+impl<I: Copy> W<I> {
+    func get(&self) -> I { self.inner }
+    func set(&mut self, v: I) { self.inner = v }
+    func echo<U: Copy>(&self, u: U) -> U { u }
+}
+newtype Meters = i32
+impl Meters { func get(&self) -> i32 { self.0 } }
+newtype Row = Tensor<f32, [3]>
+impl Row { func total(&self) -> f32 { self.0.sum() } }
+enum E { A(i32), B }
+impl E {
+    func value(&self) -> i32 {
+        match self {
+            E::A(v) => v,
+            E::B => 0
+        }
+    }
+}
+
+func make() -> H { H { name: "made".clone(), tags: Vec::new() } }
+func apply(f: (&H) -> i32, h: &H) -> i32 { f(h) }
+func through(h: &mut H) -> i32 {
+    H::push(h, 7)
+    H::count(h)
+}
+
+func main() -> i32 {
+    mut n = 0
+    for i in 0..3 {
+        mut h = H { name: "h".clone(), tags: Vec::new() }
+        H::push(&mut h, i)
+        n += H::count(&h)
+        val bound = {
+            val r = &h
+            H::count(r)
+        }
+        n += bound
+        n += through(&mut h)
+        n += match H::count(&h) {
+            2 => H::count(&h),
+            _ => 100
+        }
+        val count = H::count
+        n += count(&h) + apply(H::count, &h)
+        val push = H::push
+        push(&mut h, 9)
+        n += h.count() + (&h |> H::count) + H::count(&make())
+
+        mut q = Sq { s: 2 }
+        Sq::grow(&mut q, 1)
+        n += Sq::area(&q) + Sq::double(&q)
+        n += H::mix(&h, &q, &[5], 1)
+        val mix = H::mix::<i64>
+        n += mix(&h, &q, &[1], 2)
+        n += H::mix::<bool>(&h, &q, &[2], true)
+
+        mut w = W { inner: 3 }
+        W::set(&mut w, 11)
+        n += W::get(&w) + W::get::<i32>(&w)
+        val get = W::get::<i32>
+        val echo = W::echo::<i32, i32>
+        n += get(&w) + echo(&w, 4)
+
+        val m = Meters(5)
+        val metres = Meters::get
+        n += Meters::get(&m) + metres(&m) + m.get()
+
+        val row = Row([1.0, 2.0, 3.0])
+        val total = Row::total
+        n += (Row::total(&row) + total(&row) + row.total()) as i32
+
+        val e = E::A(5)
+        val doubled = E::value >> |x: i32| x * 2
+        n += E::value(&e) + doubled(&e)
+    }
+    n - 400
+}
+"#;
+    let test = CompileTest::new();
+    // Each pass: 1 + 1 + 2 + 2 + 4 + 6 + 27 + 17 + 13 + 14 + 22 + 15 + 15 + 18 + 15 = 172.
+    assert_eq!(test.run_leak_checked("path_receiver.nr", source), 116);
+}
+
+#[test]
+fn regression_bug_176_a_path_receiver_keeps_the_borrow_rules() {
+    let prelude = "struct V { n: i32 }
+impl V {
+    func peek(&self) -> i32 { self.n }
+    func put(&mut self, v: i32) { self.n = v }
+    func view(&self) -> &i32 { &self.n }
+    func pick<'a>(&self, a: &'a i32, b: &i32) -> &'a i32 { a }
+}
+";
+    for (body, expected) in [
+        ("val v = V { n: 1 }\n V::peek(v)", "expected &V, found V"),
+        (
+            "mut v = V { n: 1 }\n V::put(&v, 2)\n 0",
+            "expected &mut V, found &V",
+        ),
+        (
+            "val v = V { n: 1 }\n V::put(&mut v, 2)\n 0",
+            "cannot mutably borrow 'v'",
+        ),
+        (
+            "mut v = V { n: 1 }\n val r = V::view(&v)\n V::put(&mut v, 2)\n *r",
+            "already borrowed",
+        ),
+        (
+            "val v = V { n: 1 }\n mut x = 1\n val y = 2\n val r = V::pick(&v, &x, &y)\n x = 5\n *r",
+            "cannot assign to 'x' while it is borrowed",
+        ),
+    ] {
+        let source = format!("{prelude}func main() -> i32 {{\n {body}\n}}\n");
+        assert_check_error("path_receiver_refused.nr", &source, expected);
+    }
+
+    // The result borrows from `x` alone, so `y` stays free to write.
+    let source = format!(
+        "{prelude}func main() -> i32 {{
+    val v = V {{ n: 1 }}
+    val x = 1
+    mut y = 2
+    val r = V::pick(&v, &x, &y)
+    y = 5
+    *r + y
+}}
+"
+    );
+    assert_exit("path_receiver_lifetimes.nr", &source, 6);
+}
+
+#[test]
+fn regression_bug_176_a_borrowed_self_forwards_as_a_borrow() {
+    let source = r#"
+trait Area {
+    func area(&self) -> i32
+    func double(&self) -> i32 { Self::area(self) * 2 }
+}
+struct Sq { s: i32, name: string }
+impl Area for Sq { func area(&self) -> i32 { self.s * self.s } }
+func dynamic(a: &dyn Area) -> i32 { a.area() }
+func bounded<T: Area>(a: &T) -> i32 { a.area() }
+impl Sq {
+    func side(&self, o: &Sq) -> i32 { o.s }
+    func pick<U: Copy>(&self, u: U) -> i32 { self.s }
+    func bump(&mut self) { self.s += 1 }
+    func view(&self) -> &i32 { &self.s }
+    func shown(&self) -> &i32 { Self::view(self) }
+    func all(&self) -> i32 {
+        val f = Self::area
+        val g = |k: i32| Self::area(self) + k
+        Self::double(self) + dynamic(self) + bounded(self) + self.side(self)
+            + Self::side(self, self) + Self::pick(self, 1) + Self::pick::<bool>(self, true)
+            + f(self) + (self |> Self::area) + g(0) + *Self::view(self)
+    }
+    func grow(&mut self) -> i32 {
+        Self::bump(self)
+        val before = { val r = Self::view(self)
+            *r }
+        self.bump()
+        before + bounded(self) + Self::area(self)
+    }
+}
+struct W<I> { inner: I }
+impl<I: Copy> W<I> {
+    func get(&self) -> I { self.inner }
+    func set(&mut self, v: I) { self.inner = v }
+    func echo<U: Copy>(&self, u: U) -> U { u }
+    func read(&self) -> I { Self::get(self) }
+    func more(&self) -> i32 { Self::echo(self, 4) }
+    func put(&mut self, v: I) { Self::set(self, v) }
+}
+newtype Row = Tensor<f32, [3]>
+impl Row {
+    func total(&self) -> f32 { self.0.sum() }
+    func twice(&self) -> f32 { Self::total(self) * 2.0 }
+}
+
+func main() -> i32 {
+    mut n = 0
+    for _ in 0..3 {
+        mut q = Sq { s: 2, name: "q".clone() }
+        n += q.all() + *q.shown()
+        n += q.grow()
+        mut w = W { inner: 3 }
+        w.put(5)
+        n += w.read() + w.more()
+        val r = Row([1.0, 2.0, 3.0])
+        n += r.twice() as i32
+    }
+    n - 250
+}
+"#;
+    let test = CompileTest::new();
+    // Each pass: (8 + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 2) + 2 + (3 + 16 + 16) + 9 + 12 = 96.
+    assert_eq!(test.run_leak_checked("forwarded_self.nr", source), 38);
+}
+
+#[test]
+fn regression_bug_176_a_forwarded_self_keeps_the_borrow_rules() {
+    let prelude = "struct V { n: i32 }
+impl V {
+    func view(&self) -> &i32 { &self.n }
+    func put(&mut self) { self.n = 1 }
+    func mix(&mut self, other: &V) -> i32 { other.n }
+";
+    let held = "cannot assign to 'self' while it is borrowed";
+    for (method, expected) in [
+        (
+            "func go(&mut self) -> i32 { val r = Self::view(self)\n self.n = 9\n *r }",
+            held,
+        ),
+        (
+            "func go(&mut self) -> i32 { val r = self |> Self::view\n self.n = 9\n *r }",
+            held,
+        ),
+        (
+            "func go(&mut self) -> i32 { val f = Self::view\n val r = f(self)\n self.n = 9\n *r }",
+            held,
+        ),
+        (
+            "func go(&mut self) -> i32 { Self::mix(self, self) }",
+            "already mutably borrowed",
+        ),
+        (
+            "func go(&self) { Self::put(self) }",
+            "cannot mutably borrow 'self'",
+        ),
+    ] {
+        let source = format!("{prelude}    {method}\n}}\nfunc main() -> i32 {{ 0 }}\n");
+        assert_check_error("forwarded_self_refused.nr", &source, expected);
+    }
 }

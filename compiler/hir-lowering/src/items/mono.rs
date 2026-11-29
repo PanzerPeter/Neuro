@@ -354,8 +354,8 @@ impl Lowerer {
                 let saved_ty = std::mem::replace(&mut self.type_subst, impl_subst.clone());
                 let saved_c = std::mem::replace(&mut self.const_subst, const_subst.clone());
                 let mut params = Vec::new();
-                if method.self_param.is_some() {
-                    params.push(self_ty.clone());
+                if let Some(mode) = &method.self_param {
+                    params.push(super::register::receiver_param(mode, &self_ty));
                 }
                 for param in &method.params {
                     params.push(self.resolve_type(&param.ty)?);

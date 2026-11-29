@@ -508,8 +508,8 @@ impl Lowerer {
         method: &MethodDef,
     ) -> Result<(Vec<HirType>, HirType), LoweringError> {
         let mut params = Vec::new();
-        if method.self_param.is_some() {
-            params.push(self_ty.clone());
+        if let Some(mode) = &method.self_param {
+            params.push(receiver_param(mode, self_ty));
         }
         for param in &method.params {
             params.push(self.resolve_type(&param.ty)?);
@@ -624,5 +624,18 @@ impl Lowerer {
             }
         }
         Ok(out)
+    }
+}
+
+/// The type of a receiver parameter, mirroring the checker: `&self` is `self: &Self` and
+/// `&mut self` is `self: &mut Self`. A method call skips this parameter; a call by path
+/// passes it.
+pub(super) fn receiver_param(mode: &SelfParam, self_ty: &HirType) -> HirType {
+    match mode {
+        SelfParam::Owned => self_ty.clone(),
+        SelfParam::Ref | SelfParam::RefMut => HirType::Reference {
+            inner: Box::new(self_ty.clone()),
+            mutable: matches!(mode, SelfParam::RefMut),
+        },
     }
 }

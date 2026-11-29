@@ -542,9 +542,11 @@ declared name equals an instance's, and LLVM prints such a symbol quoted (`@"ide
   into `self` outlives the call. It also seeds `type_env["self"]` so a `self.field = …` write
   resolves the struct. `shared_pointer_self` names the `&self` methods; `shared_self_address`
   lends a place where it stands, passes a borrow as it is, and spills anything else to a slot the
-  statement owns (`hold_unbound_temporary`). A `&self` on a newtype over a scalar has no place to
-  lend and stays by value. `M::get` used as a function takes its receiver as an argument, which
-  `codegen_call` spills and does not move.
+  statement owns (`hold_unbound_temporary`). A `&self` on a newtype stays by value. `value_self`
+  names every method whose receiver is passed by value, since a newtype over a tensor makes that
+  value a pointer and the LLVM parameter type cannot say which it is. A call by path (`M::get(&m)`,
+  or `M::get` used as a function) passes a borrow, which `codegen_call` loads through for a
+  `value_self` method.
 - Associated functions (no `self_param`) lower identically without the implicit first param;
   `TypeName::func(args)` becomes `codegen_call("StructName__funcName", args)`.
 

@@ -375,6 +375,9 @@ pub(crate) struct CodegenContext<'ctx> {
     pub(crate) borrowed_self: bool,
     /// The methods, by mangled name, whose `&self` receiver is passed by address.
     pub(crate) shared_pointer_self: HashSet<String>,
+    /// The methods whose receiver, `self` or `&self`, is passed by value. A newtype over a
+    /// tensor makes that value a pointer, so the parameter's LLVM type cannot say this.
+    pub(crate) value_self: HashSet<String>,
     /// The drop flags of the temporaries the current statements hold to their end,
     /// innermost statement last.
     pub(crate) statement_temporaries: Vec<PointerValue<'ctx>>,
@@ -497,6 +500,7 @@ impl<'ctx> CodegenContext<'ctx> {
             drop_scopes: Vec::new(),
             borrowed_self: false,
             shared_pointer_self: HashSet::new(),
+            value_self: HashSet::new(),
             statement_temporaries: Vec::new(),
             derivative_homes: Vec::new(),
             name_scopes: Vec::new(),

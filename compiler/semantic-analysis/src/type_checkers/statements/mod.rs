@@ -260,7 +260,10 @@ fn tail_borrow_targets<'a>(
                 carried.live.push(root);
             }
         }
-        Expr::Identifier(id) => follow_binding(checker, &id.name, blocks, followed, carried),
+        Expr::Identifier(id) => match checker.self_reborrows.get(&id.span) {
+            Some(exclusive) => carried.places.push((id.name.clone(), *exclusive)),
+            None => follow_binding(checker, &id.name, blocks, followed, carried),
+        },
         // A loop yields what its `break`s carry, which were resolved as each was checked.
         Expr::Loop { span, .. } => carried.loops.push(*span),
         // A value read out of a borrow holds what the borrowee holds.

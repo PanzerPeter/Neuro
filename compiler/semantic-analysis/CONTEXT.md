@@ -377,12 +377,21 @@ be a `mut` place, or a sub-place whose nearest reference is `&mut` (`nearest_ref
 a field store follows, so `p.c.inc()` works on `p: &mut P`), and must not already be borrowed (the same
 coexistence rule as a `&mut place` borrow), registering a transient exclusive borrow that clears
 at statement end. A `&T` receiver or a non-`mut` binding is `CannotBorrowMutably`; a live borrow is
-`CannotMutablyBorrowWhileBorrowed`. No method declares type parameters, so a turbofish on a
-method call is `TurbofishCountMismatch` with `expected: 0`, except `.to_checked::<T>()` on a
-float and `.parse::<T>()` on a string, the two methods that read their turbofish.
+`CannotMutablyBorrowWhileBorrowed`. A turbofish on a method that declares no parameters of its
+own is `TurbofishCountMismatch` with `expected: 0`, except on `.to_checked::<T>()`,
+`.parse::<T>()` and `.as_shape::<S>()`, which read it.
 
 **Associated calls** (`TypeName::func(args)`) are recognised when `func` is an `Expr::Path`; the
-mangled `TypeName__funcName` is looked up directly in `functions`.
+mangled `TypeName__funcName` is looked up directly in `functions`. A method's signature there
+leads with the receiver as a call by path passes it (`receiver_param`: `Self`, `&Self` or
+`&mut Self`), so `T::m(&x)`, the method as a function value, its turbofish instance and a
+composition of it are typed alike; a method call skips that parameter.
+
+**A bare `self` argument.** A borrowing method binds `self` at the value type, so
+`borrow_self_args` writes a bare `self` that a reference parameter takes as `&self` /
+`&mut self`, in both argument funnels (`check_receiver_call_args`, `check_generic_call_with`).
+It records the span in `self_reborrows`, which the holder walk (`tail_borrow_targets`) reads to
+count the argument as a borrow of `self`. In any other position `self` stays the value.
 
 **Consuming `self`** on a move-tracked receiver is recorded in `consuming_self_methods` at
 registration, keyed by the mangled name (a `Copy` receiver is duplicated by value, so calling one
@@ -825,7 +834,8 @@ lifetime it has, and for each `&mut` parameter (or `&mut self`) whose referent's
 every lifetime it has, the parameters a store into it may take. A parameter is in a set when its
 type names one of those lifetimes or is not `lifetime_closed` (it may carry a borrow it names no
 lifetime for: a holder declaring none, a function value, a trait object, `Self` outside its
-`impl`'s lifetimes). Call sites narrow by it: the holder walk (`tail_borrow_targets`, which takes
+`impl`'s lifetimes). A method's flow keeps a second form (`by_path`) with `self` as the first
+parameter, which `callee_flow` picks for a path callee. Call sites narrow by it: the holder walk (`tail_borrow_targets`, which takes
 the checker for this), the escape walk's `Expr::Call` arm, `hold_returned_borrows` and
 `hold_argument_stores` (through `call_flows`, pushed by `check_call_expr` and read only by the
 call whose span it carries). The narrowing is sound because each body is held to its own flow:

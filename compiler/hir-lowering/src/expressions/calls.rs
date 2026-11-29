@@ -6,6 +6,7 @@
 use ast_types::{BinaryOp, Expr};
 use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirFieldInit, HirStmt, HirTensorAxis, HirType};
 use shared_types::Literal;
+use std::borrow::Cow;
 
 use super::grid::PARTITION_METHOD;
 use super::{
@@ -220,7 +221,9 @@ impl Lowerer {
                 // the method's parameters type.
                 let lowered_args = match args.split_first() {
                     Some((receiver, rest)) if self.generic_method_takes_self(&key) => {
-                        let receiver = self.lower_expr(receiver, None)?;
+                        let mutable = self.generic_method_borrows_self(&key);
+                        let receiver =
+                            self.lower_expr(&borrow_self_arg(receiver, mutable), None)?;
                         let rest = self.lower_generic_method_args(&key, type_args, rest)?;
                         std::iter::once(receiver).chain(rest).collect()
                     }
@@ -697,11 +700,15 @@ impl Lowerer {
             .collect();
         let mut lowered: Vec<Option<HirExpr>> = (0..args.len()).map(|_| None).collect();
         for i in order {
-            let arg = &args[i];
             let Some(param) = params.get(i) else {
-                lowered[i] = Some(self.lower_expr(arg, None)?);
+                lowered[i] = Some(self.lower_expr(&args[i], None)?);
                 continue;
             };
+            let mutable = match param {
+                ast_types::Type::Reference { mutable, .. } => Some(*mutable),
+                _ => None,
+            };
+            let arg = &*borrow_self_arg(&args[i], mutable);
             let larg = match param {
                 ast_types::Type::Function { .. } => {
                     let hint = self.generic_closure_hint(param, gnames, cnames, subst, const_subst);
@@ -821,7 +828,8 @@ impl Lowerer {
     /// Lower `Cell::new(42)` or `Cell::get(c)` on a generic type: the arguments (and any
     /// turbofish) infer the instance, mirroring the checker, and the call goes to that
     /// instance's function. A method's receiver is its first argument, taken as `base`
-    /// applied to its own parameters, as the checker types a method called by path.
+    /// applied to its own parameters, behind the borrow its `self` form takes, as the
+    /// checker types a method called by path.
     fn lower_generic_assoc_call(
         &mut self,
         base: &str,
@@ -834,16 +842,27 @@ impl Lowerer {
         let (params, own_generics): (Vec<ast_types::Type>, Vec<ast_types::GenericParam>) = self
             .generic_assoc_fn(base, member)
             .map(|m| {
-                let receiver = m.self_param.as_ref().map(|_| ast_types::Type::Generic {
-                    name: shared_types::Identifier::new(base.to_string(), span),
-                    args: generics
-                        .iter()
-                        .map(|g| {
-                            ast_types::GenericArg::Type(ast_types::Type::Named(g.name.clone()))
-                        })
-                        .collect(),
-                    lifetimes: Vec::new(),
-                    span,
+                let receiver = m.self_param.as_ref().map(|mode| {
+                    let owned = ast_types::Type::Generic {
+                        name: shared_types::Identifier::new(base.to_string(), span),
+                        args: generics
+                            .iter()
+                            .map(|g| {
+                                ast_types::GenericArg::Type(ast_types::Type::Named(g.name.clone()))
+                            })
+                            .collect(),
+                        lifetimes: Vec::new(),
+                        span,
+                    };
+                    match mode {
+                        ast_types::SelfParam::Owned => owned,
+                        _ => ast_types::Type::Reference {
+                            inner: Box::new(owned),
+                            mutable: matches!(mode, ast_types::SelfParam::RefMut),
+                            lifetime: None,
+                            span,
+                        },
+                    }
                 });
                 let params = receiver
                     .into_iter()
@@ -977,9 +996,10 @@ impl Lowerer {
         };
         let key = format!("{instance}__{member}");
         if self.generic_methods.contains_key(&key) {
-            return Ok(self
+            let name = self
                 .instantiate_generic_method(&key, own_args, &[], span)?
-                .1);
+                .0;
+            return Ok(self.assoc_signature(&instance, &name)?.0);
         }
         Ok(self.assoc_signature(&instance, member)?.0)
     }
@@ -1000,7 +1020,9 @@ impl Lowerer {
         let own = lowered_args
             .get(usize::from(self.generic_method_takes_self(&key))..)
             .unwrap_or_default();
-        let (name, params, ret) = self.instantiate_generic_method(&key, type_args, own, span)?;
+        let (name, _, ret) = self.instantiate_generic_method(&key, type_args, own, span)?;
+        // A call by path passes the receiver, so it coerces against the whole signature.
+        let (params, _) = self.assoc_signature(type_name, &name)?;
         let lowered_args = coerce_to_params(lowered_args, &params);
         let callee = HirExpr::new(
             HirExprKind::Path {
@@ -1047,6 +1069,16 @@ impl Lowerer {
         self.generic_methods
             .get(key)
             .is_some_and(|t| t.def.self_param.is_some())
+    }
+
+    /// The mutability of the borrow the generic method template `key` takes its receiver
+    /// by, `None` when it takes none.
+    fn generic_method_borrows_self(&self, key: &str) -> Option<bool> {
+        match self.generic_methods.get(key)?.def.self_param.as_ref()? {
+            ast_types::SelfParam::Owned => None,
+            ast_types::SelfParam::Ref => Some(false),
+            ast_types::SelfParam::RefMut => Some(true),
+        }
     }
 
     /// The key of `method` on `receiver` when that method is generic.
@@ -1810,9 +1842,29 @@ impl Lowerer {
     ) -> Result<Vec<HirExpr>, LoweringError> {
         let mut out = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
-            out.push(self.lower_expr(arg, params.get(i))?);
+            let mutable = match params.get(i) {
+                Some(HirType::Reference { mutable, .. }) => Some(*mutable),
+                _ => None,
+            };
+            out.push(self.lower_expr(&borrow_self_arg(arg, mutable), params.get(i))?);
         }
         Ok(out)
+    }
+}
+
+/// A bare `self` that a reference parameter takes, `mutable` as the parameter is, written
+/// as the reborrow the checker reads it as; any other argument unchanged. The checker
+/// refuses one in a method that consumes its receiver, so `self` here is a borrow.
+fn borrow_self_arg(arg: &Expr, mutable: Option<bool>) -> Cow<'_, Expr> {
+    match (arg, mutable) {
+        (Expr::Identifier(ident), Some(mutable)) if ident.name == "self" => {
+            Cow::Owned(Expr::Reference {
+                operand: Box::new(arg.clone()),
+                mutable,
+                span: arg.span(),
+            })
+        }
+        _ => Cow::Borrowed(arg),
     }
 }
 
