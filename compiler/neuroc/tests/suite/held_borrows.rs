@@ -387,3 +387,159 @@ func main() -> i32 {
         .expect("compile/run failed");
     assert_eq!(exit, 9 + 7 + 6 + 1 + 11);
 }
+
+/// A reference a call returns through a reference binding borrows what that binding points
+/// at, so the binding cannot be written through while the result lives. Only the
+/// `&self` method on an owned binding or on `self` was held; through a `&mut` parameter or
+/// a local `&mut` binding, and for a call by path or a free function, the pushes moved the
+/// buffer the result pointed into. A `&mut self` call or a bare `&mut` argument through
+/// the binding was not checked against any held borrow of it, a direct `&v.items[0]`
+/// included.
+#[test]
+fn regression_bug_182_a_reference_returned_through_a_reference_is_held() {
+    let source = |body: &str| {
+        format!(
+            r#"
+struct V {{ items: Vec<i64> }}
+struct O {{ inner: V }}
+impl V {{
+    func first(&self) -> &i64 {{ &self.items[0] }}
+    func first_mut(&mut self) -> &mut i64 {{ &mut self.items[0] }}
+    func grow(&mut self) {{ self.items.push(7) }}
+}}
+func view(v: &V) -> &i64 {{ &v.items[0] }}
+func view_mut(v: &mut V) -> &mut i64 {{ &mut v.items[0] }}
+func touch(v: &mut V) {{ v.items.push(7) }}
+{body}
+func main() -> i32 {{ 0 }}
+"#
+        )
+    };
+    for (name, body, place) in [
+        (
+            "method",
+            "func f(v: &mut V) -> i64 {\n    val r = v.first()\n    v.items.push(7)\n    *r\n}",
+            "v",
+        ),
+        (
+            "method_mut_call",
+            "func f(v: &mut V) -> i64 {\n    val r = v.first()\n    v.grow()\n    *r\n}",
+            "v",
+        ),
+        (
+            "passed_on",
+            "func f(v: &mut V) -> i64 {\n    val r = v.first()\n    touch(v)\n    *r\n}",
+            "v",
+        ),
+        (
+            "field_receiver",
+            "func f(o: &mut O) -> i64 {\n    val r = o.inner.first()\n    o.inner.items.push(7)\n    *r\n}",
+            "o",
+        ),
+        (
+            "local_reference",
+            "func f() -> i64 {\n    mut v = V { items: Vec::new() }\n    v.items.push(1)\n    val p = &mut v\n    val r = p.first()\n    p.items.push(7)\n    *r\n}",
+            "p",
+        ),
+        (
+            "by_path",
+            "func f(v: &mut V) -> i64 {\n    val r = V::first(v)\n    v.items.push(7)\n    *r\n}",
+            "v",
+        ),
+        (
+            "free_function",
+            "func f(v: &mut V) -> i64 {\n    val r = view(v)\n    v.items.push(7)\n    *r\n}",
+            "v",
+        ),
+        (
+            "by_path_mut",
+            "func f(v: &mut V) -> i64 {\n    val r = V::first_mut(v)\n    v.items.push(7)\n    *r\n}",
+            "v",
+        ),
+        (
+            "free_function_mut",
+            "func f(v: &mut V) -> i64 {\n    val r = view_mut(v)\n    v.items.push(7)\n    *r\n}",
+            "v",
+        ),
+        (
+            "block_tail",
+            "func f(v: &mut V) -> i64 {\n    val r = { view(v) }\n    v.items.push(7)\n    *r\n}",
+            "v",
+        ),
+        (
+            "in_a_value",
+            "func f(v: &mut V) -> i64 {\n    val r = Some(view(v))\n    v.items.push(7)\n    match r { Some(x) => *x, None => 0 }\n}",
+            "v",
+        ),
+        // A direct borrow through the reference was not checked against these writes either.
+        (
+            "direct_passed_on",
+            "func f(v: &mut V) -> i64 {\n    val r = &v.items[0]\n    touch(v)\n    *r\n}",
+            "v",
+        ),
+        (
+            "direct_method_mut_call",
+            "func f(v: &mut V) -> i64 {\n    val r = &v.items[0]\n    v.grow()\n    *r\n}",
+            "v",
+        ),
+        (
+            "direct_builtin",
+            "func f(v: &mut Vec<i64>) -> i64 {\n    val r = &v[0]\n    v.push(7)\n    *r\n}",
+            "v",
+        ),
+    ] {
+        assert_check_error(
+            &format!("bug_182_{name}.nr"),
+            &source(body),
+            &format!("'{place}'"),
+        );
+    }
+
+    // Reading through the binding, a second shared result, a result that ends with its
+    // block, and returning the result all stay legal.
+    let test = CompileTest::new();
+    let program = source(
+        r#"
+func both(v: &mut V) -> i64 {
+    val r = v.first()
+    val q = V::first(v)
+    val s = view(v)
+    *r + *q + *s + v.items.len() as i64
+}
+func scoped(v: &mut V) -> i64 {
+    val x = {
+        val r = view(v)
+        *r
+    }
+    v.items.push(7)
+    x + v.items.len() as i64
+}
+func back(v: &mut V) -> &i64 {
+    val r = v.first()
+    r
+}
+func back_by_path(v: &mut V) -> &i64 { V::first(v) }
+func shared(v: &V) -> i64 {
+    val p = v
+    val r = p.first()
+    *r + *view(v)
+}
+func run() -> i64 {
+    mut v = V { items: Vec::new() }
+    v.items.push(5)
+    val a = both(&mut v)
+    val b = scoped(&mut v)
+    val c = *back(&mut v)
+    val d = *back_by_path(&mut v)
+    a + b + c + d + shared(&v)
+}
+"#,
+    )
+    .replace(
+        "func main() -> i32 { 0 }",
+        "func main() -> i32 { run() as i32 }",
+    );
+    let exit = test.run_leak_checked("bug_182_legal.nr", &program);
+    // both: 5 + 5 + 5 + 1; scoped: 5 + 2; back: 5 + 5; shared: 5 + 5
+    assert_eq!(exit, 16 + 7 + 10 + 10);
+}

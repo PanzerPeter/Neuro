@@ -11,6 +11,25 @@ means.
 
 ## [Unreleased]
 
+## [5.58.17] - 2026-11-29
+
+### Fixed
+
+- `.0` of a newtype over an owning type now names the newtype's own storage (BUG-178). Reading
+  it, as in `b.0.len()` with `newtype Bag = Vec<i32>`, used to free the buffer twice. A write
+  through it (`b.0.push(x)`, `self.0.push(x)` in a `&mut self` method, `fill(&mut b.0)`) used to
+  land in a copy and is now kept. Moving the inner value out with `val v = b.0` leaves `b` moved:
+  using `b` again is refused, and so is the same read through a `&Bag` or out of a `Vec<Bag>`
+  slot. Before, all three compiled and freed the buffer twice.
+- A reference a call returns through a reference binding keeps that binding borrowed
+  (BUG-182). With `v: &mut V`, `val r = v.first()`, `V::first(v)` and `view(v)` used to hold
+  nothing, so `v.items.push(7)` could move the buffer `r` points into. That write is now
+  refused while `r` lives, as it already was after `val r = &v.items[0]`. A `&mut` result (`V::first_mut(v)`)
+  borrows `v` exclusively.
+- A `&mut self` call or a bare `&mut` argument through a `&mut` binding is refused while a live
+  binding holds a shared borrow through it. `val r = &v[0]` followed by `v.push(7)`, `v.grow()`
+  or `touch(v)` used to compile and free what `r` reads.
+
 ## [5.58.16] - 2026-11-29
 
 ### Fixed

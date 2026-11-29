@@ -786,7 +786,7 @@ impl TypeChecker {
     /// or a trait method dispatched through a `dyn` or a type parameter. `None` for a
     /// callee with no signature to read: a builtin, or a trait method whose registered
     /// parameters are placeholders for `Self`.
-    fn declared_params(&self, func: &Expr) -> Option<&[Type]> {
+    pub(crate) fn declared_params(&self, func: &Expr) -> Option<&[Type]> {
         if let Some(key) = self.retention_key(func) {
             let Some(Type::Function { params, .. }) = self.functions.get(&key) else {
                 return None;

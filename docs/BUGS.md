@@ -5,48 +5,6 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-182: a reference a method returns through a reference is not held
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (`type_checkers/statements/mod.rs`, `hold_carried_borrows`)
-- **Severity**: critical. A program with no `unsafe` reads freed memory
-
-**Minimal repro**
-
-```neuro
-struct V { items: Vec<i64> }
-
-impl V {
-    func first(&self) -> &i64 { &self.items[0] }
-}
-
-func grow(v: &mut V) -> i64 {
-    val r = v.first()
-    for i in 0..64 { v.items.push(7) }
-    *r
-}
-
-func main() -> i32 {
-    mut v = V { items: Vec::new() }
-    v.items.push(5)
-    mut wall: Vec<i64> = Vec::new()
-    wall.push(1)
-    grow(&mut v) as i32 + wall.len() as i32
-}
-```
-
-Expected: refused, as `val r = &v.items[0]` is, since `r` borrows from `v` while the loop grows
-it. Observed: compiles, and the pushes move the buffer `r` points into (exit code 9 here, where
-the element and the length give 6). A local reference (`val p = &mut v`, then `p.first()`) and
-the path forms `V::first(v)` and `view(v)`, for a free function returning a reference, are
-accepted too. On an owned binding or on `self` the same code is refused.
-
-**Workaround**: copy the value out (`val r = *v.first()`) before writing to the referent.
-
-**Fix sketch**: when a call's result borrows through an argument or receiver that is itself a
-reference binding, hold a borrow of that binding on the result, as `hold_carried_borrows` does
-for an owned one. Root cause not confirmed.
-
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed
@@ -142,36 +100,6 @@ string (`Name("abcd".clone()).size()`).
 
 **Fix sketch**: give a newtype construction or newtype-returning call that is only borrowed a
 statement-owned slot, as its inner type's temporary gets. Root cause not confirmed.
-
-## BUG-178: reading `.0` of a newtype over an owning type frees it twice
-
-- **Status**: open, confirmed
-- **Area**: `llvm-backend` (`NewtypeAccess` in the place and ownership walks, `codegen/drops/`,
-  `codegen/structs.rs`)
-- **Severity**: critical. A program with no `unsafe` aborts or silently loses a write
-
-**Minimal repro**
-
-```neuro
-newtype Bag = Vec<i32>
-
-func main() -> i32 {
-    mut v: Vec<i32> = Vec::new()
-    v.push(1)
-    val b = Bag(v)
-    b.0.len() as i32
-}
-```
-
-Expected: exit code 1. Observed: `free(): double free detected`. A newtype over a struct holding
-a `Vec` does the same (`w.0.v.len()`). A write through `.0` goes to a copy: after
-`self.0.push(v)` in a `&mut self` method the vector is still empty.
-
-**Workaround**: use a struct with one field instead of a newtype.
-
-**Fix sketch**: treat `.0` on a newtype as a projection of its operand's place everywhere a field
-or tuple element is one. Several walks match `FieldAccess` and `TupleIndex` and have no
-`NewtypeAccess` arm. Root cause not confirmed.
 
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 

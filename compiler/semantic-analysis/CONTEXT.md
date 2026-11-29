@@ -377,7 +377,10 @@ be a `mut` place, or a sub-place whose nearest reference is `&mut` (`nearest_ref
 a field store follows, so `p.c.inc()` works on `p: &mut P`), and must not already be borrowed (the same
 coexistence rule as a `&mut place` borrow), registering a transient exclusive borrow that clears
 at statement end. A `&T` receiver or a non-`mut` binding is `CannotBorrowMutably`; a live borrow is
-`CannotMutablyBorrowWhileBorrowed`. A turbofish on a method that declares no parameters of its
+`CannotMutablyBorrowWhileBorrowed`. A `&mut` binding as the receiver itself (`v.grow()`,
+`v.push(7)` on `v: &mut Vec<T>`) is a reborrow: no transient is taken, but a shared borrow a live
+binding holds through it (`val r = &v[0]`) is `CannotMutablyBorrowWhileBorrowed`
+(`refuse_frozen_reborrow`). A turbofish on a method that declares no parameters of its
 own is `TurbofishCountMismatch` with `expected: 0`, except on `.to_checked::<T>()`,
 `.parse::<T>()` and `.as_shape::<S>()`, which read it.
 
@@ -646,8 +649,8 @@ owners to one buffer. It reports `UseOfMovedValue` only when *this* expression i
 invalidated the operand; a move that predates it is already reported where the operand is read.
 
 A place is more than a bare identifier. `place_origin` resolves a field path (`l.w`,
-`o.inner.w`), an array index (`a[0]`) and a tuple element (`t.1`) to the type it denotes and to
-whether reaching it crossed a reference. A place reached
+`o.inner.w`), an array index (`a[0]`), a tuple element (`t.1`) and a newtype's `.0`
+(`tuple_element_type`) to the type it denotes and to whether reaching it crossed a reference. A place reached
 through a borrow owns nothing to give away and is `CannotMoveOutOfBorrow` instead of a move;
 that covers a dereferenced borrow (`val x = *r`) and `self.field` in a **borrowing** method.
 A part of a value whose type implements `Drop` cannot be moved out either
@@ -851,7 +854,9 @@ never see it. `check_reborrow_exclusivity` (in `expressions/calls.rs`, run by ev
 holds it to the same rule per call: the same binding named twice by one call's receiver and
 arguments is `CannotMutablyBorrowWhileBorrowed` unless both parameters are `&`. It is per call
 rather than per statement because two calls in one expression do not overlap. At a `&`
-parameter the reborrow is shared (`shared_reborrow`), the one `&mut T` → `&T` weakening.
+parameter the reborrow is shared (`shared_reborrow`), the one `&mut T` → `&T` weakening. At a
+`&mut` parameter it is refused while a live binding holds a shared borrow through the binding
+(`refuse_frozen_reborrow`); a held exclusive one is already refused where the name is read.
 
 **Borrowee access** (`check_borrowee_read` in `expressions/places.rs`, `reject_move_of_borrowee`
 in `moves.rs`, the target check in `check_binding_store`). The rules above govern borrows against
@@ -878,7 +883,13 @@ whole scope, so code reads back through the borrow or confines it to a block. Pe
 come from a direct `&place` / `&mut place` initializer, a `.slice` view, a value holding borrows
 (above), and a call that returns a reference: its arguments go through `hold_carried_borrows`,
 and `hold_returned_borrows` takes the receiver, shared or exclusive as the method takes it,
-since under elision a body may return any of its reference inputs.
+since under elision a body may return any of its reference inputs. A receiver that is a
+reference binding is held as a reborrow (`hold_reborrow_at`): exclusive for a `&mut self`
+method, shared for a `&self` one through a `&mut` binding, and nothing through a `&` one, which
+nothing writes through. A `&mut` binding passed bare as an argument the result may keep
+(`view(v)`, `V::first(v)`) is reborrowed the same way (`call_reborrows`, in both the holder
+walk and `carried_by`), exclusive when the parameter is `&mut` or the callee declares no
+parameter types (`declared_params`).
 
 **Returned-reference outlives** (lifetime elision; `declarations/` + `statements/returns.rs`). A
 function or method whose declared return type is a `Type::Reference` must not return a reference

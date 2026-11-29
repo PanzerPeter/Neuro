@@ -103,6 +103,9 @@ struct Carried {
     /// receiver holds (`live`), and a borrow of the receiver itself when the method's
     /// signature says so, which only a reader with the signatures can tell.
     receivers: Vec<(String, Expr)>,
+    /// Each `&mut` binding handed bare to a call whose result may keep it, and whether
+    /// the parameter took it as `&mut`: the result reborrows what the binding points at.
+    reborrows: Vec<(String, bool)>,
 }
 
 impl Carried {
@@ -135,6 +138,7 @@ fn carried_by(checker: &TypeChecker, value: &Expr, ty: &Type) -> Carried {
                     );
                 }
             }
+            call_reborrows(checker, func, args, &mut carried);
         }
         value => tail_borrow_targets(
             checker,
@@ -245,6 +249,7 @@ fn tail_borrow_targets<'a>(
                     tail_borrow_targets(checker, arg, blocks, followed, carried);
                 }
             }
+            call_reborrows(checker, func, args, carried);
             if flow.is_some_and(|flow| !flow.result_takes(RECEIVER)) {
                 return;
             }
@@ -280,6 +285,34 @@ fn tail_borrow_targets<'a>(
             }
         }
         _ => {}
+    }
+}
+
+/// Record each `&mut` binding passed bare to the call `func(args)` whose result may keep
+/// it (`view(v)`, `V::first(v)`). The binding's own borrows reach the result through
+/// `live`; what it points at is reborrowed, exclusively when the parameter is `&mut` or
+/// the callee declares no parameter types to say otherwise.
+fn call_reborrows(checker: &TypeChecker, func: &Expr, args: &[Expr], carried: &mut Carried) {
+    let flow = checker.callee_flow(func);
+    let params = checker.declared_params(func);
+    for (index, arg) in args.iter().enumerate() {
+        if flow.is_some_and(|flow| !flow.result_takes_argument(index)) {
+            continue;
+        }
+        let Expr::Identifier(id) = peel_parens(arg) else {
+            continue;
+        };
+        let is_mut_reference = checker
+            .symbols
+            .lookup(&id.name)
+            .is_some_and(|info| matches!(info.ty, Type::Reference { mutable: true, .. }));
+        if !is_mut_reference {
+            continue;
+        }
+        let exclusive = params
+            .and_then(|params| params.get(index))
+            .is_none_or(|param| matches!(param, Type::Reference { mutable: true, .. }));
+        carried.reborrows.push((id.name.clone(), exclusive));
     }
 }
 
@@ -389,6 +422,10 @@ impl TypeChecker {
         let from_loops = self.loop_borrows(&carried.loops);
         for (place, exclusive) in carried.places.into_iter().chain(from_loops) {
             self.symbols.attach_borrow(holder, &place, exclusive);
+        }
+        for (reference, exclusive) in carried.reborrows {
+            self.symbols
+                .hold_reborrow_at(holder, &reference, "", exclusive);
         }
         for span in carried.closures {
             let borrows = self.borrowing_closures.get(&span).cloned();
@@ -624,15 +661,18 @@ impl TypeChecker {
             return;
         }
         let mutable = self.mut_self_methods.contains(&key);
-        let root_is_reference = matches!(
-            self.symbols.lookup(&root).map(|symbol| &symbol.ty),
-            Some(Type::Reference { .. })
-        );
-        match (mutable, root_is_reference) {
-            (true, true) => self.symbols.hold_reborrow(holder, &root),
-            (_, false) => self.symbols.attach_borrow_at(holder, &root, &path, mutable),
-            // A shared borrow of a reference binding borrows nothing the frame owns.
-            (false, true) => {}
+        let root_reference = match self.symbols.lookup(&root).map(|symbol| &symbol.ty) {
+            Some(Type::Reference { mutable, .. }) => Some(*mutable),
+            _ => None,
+        };
+        match (mutable, root_reference) {
+            (true, Some(_)) => self.symbols.hold_reborrow(holder, &root),
+            (_, None) => self.symbols.attach_borrow_at(holder, &root, &path, mutable),
+            // A shared result through a `&mut` binding freezes writes through it while
+            // the result lives, as `&v.items[0]` does.
+            (false, Some(true)) => self.symbols.hold_reborrow_at(holder, &root, &path, false),
+            // Nothing writes through a `&` binding, so its result freezes nothing more.
+            (false, Some(false)) => {}
         }
     }
 

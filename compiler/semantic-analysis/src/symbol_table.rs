@@ -572,8 +572,23 @@ impl SymbolTable {
     /// that took no transient count to promote: a `&mut` binding passed bare to a call
     /// is checked per call. Released when `holder` dies or runs its `.backward()`.
     pub(crate) fn hold_reborrow(&mut self, holder: &str, place: &str) {
+        self.hold_reborrow_at(holder, place, "", true);
+    }
+
+    /// [`hold_reborrow`] of the sub-place `path` of the reference binding `place`, shared
+    /// or exclusive: what a call's result keeps of a reference it was handed bare, or of
+    /// a receiver reached through one.
+    ///
+    /// [`hold_reborrow`]: SymbolTable::hold_reborrow
+    pub(crate) fn hold_reborrow_at(
+        &mut self,
+        holder: &str,
+        place: &str,
+        path: &str,
+        exclusive: bool,
+    ) {
         if let Some(info) = self.lookup_mut(place) {
-            let count = info.counts_at("").persistent(true);
+            let count = info.counts_at(path).persistent(exclusive);
             *count = count.saturating_add(1);
         }
         let Some(scope) = self.defining_depth(place) else {
@@ -582,9 +597,9 @@ impl SymbolTable {
         if let Some(info) = self.lookup_mut(holder) {
             info.borrows.push(BorrowProvenance {
                 place: place.to_string(),
-                path: String::new(),
+                path: path.to_string(),
                 scope,
-                exclusive: true,
+                exclusive,
             });
         }
     }

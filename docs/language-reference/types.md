@@ -441,7 +441,9 @@ func main() -> i32 {
 }
 ```
 
-`.0` also reads through a borrow, so `m.0` works on `m: &Meters`. It is read-only: assigning to it is an error even on a `mut` binding. Replace the whole value instead, with `m = Meters(5)`.
+`.0` also reads through a borrow, so `m.0` works on `m: &Meters`. Assigning to it is an error even on a `mut` binding. Replace the whole value instead, with `m = Meters(5)`.
+
+For a newtype over an owning type, `.0` is the newtype's own storage. On a `mut b` with `newtype Bag = Vec<i32>`, `b.0.push(4)` and `&mut b.0` change `b` itself, and inside `impl Bag` a `&mut self` method can call `self.0.push(x)`. Reading `.0` by value moves the inner value out, the same as reading a tuple element: after `val v = b.0`, `b` can no longer be used.
 
 ### Distinctness
 

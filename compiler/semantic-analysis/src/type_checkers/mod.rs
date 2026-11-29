@@ -1067,6 +1067,16 @@ impl TypeChecker {
         self.newtype_defs.get(name)
     }
 
+    /// The type of position `index` of a tuple, or of a newtype, whose `.0` is its inner
+    /// value: the one sub-place a newtype has.
+    pub(crate) fn tuple_element_type(&self, ty: &Type, index: usize) -> Option<Type> {
+        match ty {
+            Type::Tuple(elements) => elements.get(index).cloned(),
+            Type::Newtype(name) if index == 0 => self.lookup_newtype_inner(name).cloned(),
+            _ => None,
+        }
+    }
+
     /// Whether `name` is a declared (non-generic) struct.
     pub(crate) fn is_declared_struct(&self, name: &str) -> bool {
         self.struct_defs.contains_key(name)

@@ -46,9 +46,9 @@ pub(crate) fn is_fresh_value(expr: &HirExpr) -> bool {
         // A block's tail is moved out to its reader.
         | HirExprKind::Block { .. }
         | HirExprKind::Unsafe { .. } => true,
-        HirExprKind::FieldAccess { object, .. } | HirExprKind::TupleIndex { object, .. } => {
-            is_fresh_value(object)
-        }
+        HirExprKind::FieldAccess { object, .. }
+        | HirExprKind::TupleIndex { object, .. }
+        | HirExprKind::NewtypeAccess { object } => is_fresh_value(object),
         // An element of a fresh array, not of a `Vec` or a slice, which only lend theirs.
         HirExprKind::Index { object, .. } => {
             matches!(object.ty, HirType::Array { .. }) && is_fresh_value(object)

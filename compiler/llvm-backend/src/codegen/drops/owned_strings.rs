@@ -32,6 +32,7 @@ pub(crate) fn builds_its_own_buffer(expr: &HirExpr) -> bool {
         // the rest, so the reader is its last owner.
         HirExprKind::FieldAccess { .. }
         | HirExprKind::TupleIndex { .. }
+        | HirExprKind::NewtypeAccess { .. }
         | HirExprKind::Index { .. } => return is_fresh_value(expr),
         _ => {}
     }
@@ -73,6 +74,7 @@ pub(crate) fn is_fresh_string(expr: &HirExpr) -> bool {
         HirExprKind::NewtypeConstruct { value, .. } => is_fresh_string(value),
         HirExprKind::FieldAccess { .. }
         | HirExprKind::TupleIndex { .. }
+        | HirExprKind::NewtypeAccess { .. }
         | HirExprKind::Index { .. } => is_fresh_value(expr),
         _ => false,
     }

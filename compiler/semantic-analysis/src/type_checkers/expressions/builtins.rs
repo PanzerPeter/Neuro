@@ -721,6 +721,8 @@ impl TypeChecker {
             if !mutable {
                 let name = Self::place_root_name(object).unwrap_or_else(|| "value".to_string());
                 self.record_error(TypeError::CannotBorrowMutably { name, span });
+            } else if let Some(name) = Self::place_root_name(object) {
+                self.refuse_frozen_reborrow(&name, &Self::borrow_path(object), span);
             }
             return;
         }

@@ -304,12 +304,8 @@ impl TypeChecker {
             }
             Expr::TupleIndex { object, index, .. } => {
                 let (object_ty, behind_borrow) = self.slot_place_type(object)?;
-                match object_ty.referent() {
-                    Type::Tuple(elements) => {
-                        elements.get(*index).map(|ty| (ty.clone(), behind_borrow))
-                    }
-                    _ => None,
-                }
+                self.tuple_element_type(object_ty.referent(), *index)
+                    .map(|ty| (ty, behind_borrow))
             }
             _ => None,
         }
@@ -428,12 +424,8 @@ impl TypeChecker {
             Expr::TupleIndex { object, index, .. } => {
                 let (object_ty, behind_borrow) = self.place_origin(object)?;
                 let behind_borrow = behind_borrow || matches!(object_ty, Type::Reference { .. });
-                match object_ty.referent() {
-                    Type::Tuple(elements) => {
-                        elements.get(*index).map(|ty| (ty.clone(), behind_borrow))
-                    }
-                    _ => None,
-                }
+                self.tuple_element_type(object_ty.referent(), *index)
+                    .map(|ty| (ty, behind_borrow))
             }
             _ => None,
         }

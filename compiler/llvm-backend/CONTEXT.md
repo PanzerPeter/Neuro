@@ -750,7 +750,10 @@ than assuming the prelude's declaration order.
 - **Newtypes**. Transparent at runtime: `Type::from_hir` erases `HirType::Newtype { inner, .. }`
   to `from_hir(inner)`, so codegen never sees a newtype. `NewtypeConstruct` and `NewtypeAccess`
   both codegen their inner expression unchanged. No backend `Type` variant, type mapping, or item
-  handling.
+  handling. As a place, `x.0` is `x` itself: the place and drop walks (`held_place_ptr`,
+  `moved_place`, `place_shape`, `is_fresh_value`, `reads_through_collection_slot`) pass through
+  `NewtypeAccess` without adding a path segment, so a read, a `&mut` receiver and a move through
+  `.0` reach the newtype's own storage and flags.
 
 ## Reference and Primitive Lowering
 `map_type` lowers a reference to an opaque `ptr`, with three exceptions: an immutable `&string`
@@ -1477,7 +1480,7 @@ stored to a slot, registered in a throwaway scope, and that scope's drops are em
 bare tensor is left to its statement and receiver consumers, which release it through its handle.
 A block or `unsafe` block is fresh too, since its tail is moved out to its reader, so a block
 statement's unread value is released at the statement's end.
-A field, tuple element or array element read off a fresh value is fresh itself (`is_fresh_value`),
+A field, tuple element, newtype `.0` or array element read off a fresh value is fresh itself (`is_fresh_value`),
 so `make().inner.name` and `[a(), b()][i].name` destroy each level around the part the reader
 takes. An element of a `Vec` or a slice is not: the collection only lends it.
 
@@ -1556,7 +1559,8 @@ release and re-own through a borrow, then store and mark the value moved. The po
 segment of the drop path, a field name or the element's index.
 
 What IS shared is resolving the HOLDER, and that is `held_place_ptr` (`codegen/structs.rs`): a
-binding, a struct field at any depth, an array element, a tuple element, a dereference, or an
+binding, a struct field at any depth, an array element, a tuple element, a newtype's `.0` (the
+newtype's own storage), a dereference, or an
 element of a `Vec` (any element type, since a slot is read in place) or an aggregate element of
 a borrowed slice (`vec_element_place` / `slice_element_place`, bounds-checked like the element
 read), returning `None` for anything that is a temporary rather than storage. `codegen_reference`

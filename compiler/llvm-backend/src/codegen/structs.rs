@@ -363,6 +363,7 @@ impl<'ctx> CodegenContext<'ctx> {
             HirExprKind::FieldAccess { .. }
                 | HirExprKind::TupleIndex { .. }
                 | HirExprKind::Index { .. }
+                | HirExprKind::NewtypeAccess { .. }
         );
         let ty = Type::from_hir(&holder.ty);
         if !in_a_slot
@@ -487,6 +488,14 @@ impl<'ctx> CodegenContext<'ctx> {
                     "tup.ptr",
                 )?;
                 Ok(Some(slot))
+            }
+
+            // A newtype is its inner value, so `.0` names the newtype's own storage.
+            HirExprKind::NewtypeAccess { object } => {
+                let Some(slot) = self.held_place_ptr(object)? else {
+                    return Ok(None);
+                };
+                Ok(Some(self.through_held_borrow(object, slot)?))
             }
 
             HirExprKind::Deref { operand } => {

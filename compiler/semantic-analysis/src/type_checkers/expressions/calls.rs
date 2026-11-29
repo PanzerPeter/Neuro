@@ -543,6 +543,11 @@ impl TypeChecker {
     /// two paths to one place and write through one while reading through the other:
     /// the one-`&mut`-at-a-time rule, which `g(&mut x, &mut x)` already meets at the
     /// borrow site. Separate calls do not overlap, so this is per call, not per statement.
+    ///
+    /// An exclusive reborrow is also refused while a binding holds a shared borrow of
+    /// what the reference points at (`val r = &v.items[0]` or `val r = v.first()`, then
+    /// `touch(v)`): the callee could free what that borrow reads. A `&mut self` receiver
+    /// is checked the same way by `check_mut_self_receiver`.
     fn check_reborrow_exclusivity(
         &mut self,
         receiver: Option<(&ast_types::Expr, bool)>,
@@ -560,6 +565,9 @@ impl TypeChecker {
                 continue;
             };
             let exclusive = matches!(param, Type::Reference { mutable: true, .. });
+            if exclusive {
+                self.refuse_frozen_reborrow(&name, "", arg.span());
+            }
             if seen
                 .iter()
                 .any(|(prior, prior_exclusive)| *prior == name && (*prior_exclusive || exclusive))
@@ -570,6 +578,22 @@ impl TypeChecker {
                 });
             }
             seen.push((name, exclusive));
+        }
+    }
+
+    /// Refuse an exclusive reborrow of the sub-place `path` of the `&mut` binding `name`
+    /// while a live binding holds a shared borrow through it. A held exclusive one is
+    /// refused where `name` is read.
+    pub(crate) fn refuse_frozen_reborrow(&mut self, name: &str, path: &str, span: Span) {
+        if self
+            .symbols
+            .persistent_borrow_counts_at(name, path)
+            .is_some_and(|(shared, _)| shared > 0)
+        {
+            self.record_error(TypeError::CannotMutablyBorrowWhileBorrowed {
+                name: name.to_string(),
+                span,
+            });
         }
     }
 

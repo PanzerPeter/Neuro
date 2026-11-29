@@ -321,6 +321,7 @@ impl<'ctx> CodegenContext<'ctx> {
 fn place_shape(expr: &HirExpr) -> Option<(&str, Vec<Option<String>>)> {
     let (object, segment) = match &expr.kind {
         HirExprKind::Variable(name) => return Some((name, Vec::new())),
+        HirExprKind::NewtypeAccess { object } => return place_shape(object),
         HirExprKind::FieldAccess { object, field } => (object, Some(field.clone())),
         HirExprKind::TupleIndex { object, index } => (object, Some(index.to_string())),
         HirExprKind::Index { object, index } => match &index.kind {

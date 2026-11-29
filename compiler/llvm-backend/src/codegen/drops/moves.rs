@@ -51,6 +51,8 @@ impl<'ctx> CodegenContext<'ctx> {
             HirExprKind::TupleIndex { object, index } => {
                 Self::extend_place(object, &index.to_string())
             }
+            // A newtype is its inner value: `.0` names the same place.
+            HirExprKind::NewtypeAccess { object } => Self::moved_place(object),
             HirExprKind::Index { object, index } => match &index.kind {
                 HirExprKind::Literal(Literal::Integer(value, _)) if *value >= 0 => {
                     Self::extend_place(object, &value.to_string())
@@ -317,9 +319,9 @@ pub(crate) fn reads_through_collection_slot(expr: &HirExpr) -> bool {
                 Type::Collection { .. }
             ) || reads_through_collection_slot(object)
         }
-        HirExprKind::FieldAccess { object, .. } | HirExprKind::TupleIndex { object, .. } => {
-            reads_through_collection_slot(object)
-        }
+        HirExprKind::FieldAccess { object, .. }
+        | HirExprKind::TupleIndex { object, .. }
+        | HirExprKind::NewtypeAccess { object } => reads_through_collection_slot(object),
         _ => false,
     }
 }

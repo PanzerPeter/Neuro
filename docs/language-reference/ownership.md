@@ -297,7 +297,7 @@ The diagnostics are:
 
 ## Lifetimes and returned references
 
-Lifetimes are **inferred** in most code. A function that returns a reference may borrow one of its reference parameters, and the caller's borrow then lasts as long as the result's binding. With one reference parameter, the result borrows that parameter. With several and no `self`, the result may borrow any of them, and the caller's borrow of each one lasts as long as the result. Methods with a `&self` receiver follow the same rule, with the receiver among the candidates. This differs from Rust, which asks for explicit lifetimes when a function has several reference inputs:
+Lifetimes are **inferred** in most code. A function that returns a reference may borrow one of its reference parameters, and the caller's borrow then lasts as long as the result's binding. With one reference parameter, the result borrows that parameter. With several and no `self`, the result may borrow any of them, and the caller's borrow of each one lasts as long as the result. Methods with a `&self` receiver follow the same rule, with the receiver among the candidates. A `&mut` binding passed or used as the receiver is borrowed the same way: after `val r = v.first()` with `v: &mut V`, a write through `v` (`v.items.push(7)`, `touch(v)`) is refused while `r` lives. This differs from Rust, which asks for explicit lifetimes when a function has several reference inputs:
 
 ```neuro
 func first(a: &i32, b: &i32) -> &i32 {

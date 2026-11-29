@@ -3,7 +3,7 @@
 // value is read via `.0`, and (unlike a transparent `type` alias) the newtype is
 // not interchangeable with its inner type. These tests exercise the full pipeline:
 // parse → type-check → HIR lowering → LLVM codegen → native run.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, assert_check_error};
 
 #[test]
 fn newtype_construction_and_inner_access_run() {
@@ -149,4 +149,170 @@ func main() -> i32 {
         .compile_and_run("newtype_borrow_read.nr", source)
         .expect("compile/run failed");
     assert_eq!(exit, 5);
+}
+
+/// `.0` of a newtype over an owning type names the newtype's own storage. A read through
+/// it was spilled into a temporary that owned the buffer too (a double free), a write
+/// through it landed in that copy, and moving it out left the newtype armed.
+#[test]
+fn regression_bug_178_inner_access_of_an_owning_newtype_is_its_place() {
+    let test = CompileTest::new();
+    let source = r#"
+newtype Bag = Vec<i32>
+struct W { v: Vec<i32> }
+newtype Wrapped = W
+newtype Name = string
+struct P { n: Name }
+
+impl Bag {
+    func add(&mut self, x: i32) { self.0.push(x) }
+    func count(&self) -> i32 { self.0.len() as i32 }
+}
+
+func fill(v: &mut Vec<i32>) { v.push(9) }
+func size(b: &Bag) -> i32 { b.0.len() as i32 + b.0[0] }
+func make() -> Bag {
+    mut v: Vec<i32> = Vec::new()
+    v.push(3)
+    Bag(v)
+}
+
+func round() -> i32 {
+    mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    val b = Bag(v)
+    // 1
+    mut total = b.0.len() as i32
+    mut w: Vec<i32> = Vec::new()
+    w.push(1)
+    w.push(2)
+    val wr = Wrapped(W { v: w })
+    // 2
+    total = total + wr.0.v.len() as i32
+    mut m = Bag(Vec::new())
+    m.add(4)
+    m.0.push(5)
+    fill(&mut m.0)
+    // count 3, size 3 + 4
+    total = total + m.count() + size(&m)
+    mut bags: Vec<Bag> = Vec::new()
+    bags.push(make())
+    // 1 + 3
+    total = total + bags[0].0.len() as i32 + bags[0].0[0]
+    // 1
+    total = total + make().0.len() as i32
+    val p = P { n: Name("ab" + "cd") }
+    // 4
+    total = total + p.n.0.len() as i32
+    mut s = 0
+    for x in &m.0 { s = s + *x }
+    // 4 + 5 + 9
+    total = total + s
+    val inner = m.0
+    // 3
+    total + inner.len() as i32
+}
+
+func main() -> i32 {
+    mut last = 0
+    for i in 0..20 { last = round() }
+    last
+}
+"#;
+    let exit = test.run_leak_checked("newtype_owning_place.nr", source);
+    assert_eq!(exit, 1 + 2 + 3 + 3 + 4 + 1 + 3 + 1 + 4 + 18 + 3);
+}
+
+/// Reading `.0` out of a newtype moves the inner value, as reading a tuple element
+/// does, so the newtype cannot be used again, and it cannot be taken from behind a
+/// borrow or out of a collection slot.
+#[test]
+fn regression_bug_178_moving_the_inner_value_out_is_a_move() {
+    let header = "newtype Bag = Vec<i32>\n";
+    assert_check_error(
+        "newtype_inner_use_after_move.nr",
+        &format!(
+            "{header}func main() -> i32 {{\n    val b = Bag(Vec::new())\n    val inner = b.0\n    b.0.len() as i32\n}}\n"
+        ),
+        "use of moved value 'b'",
+    );
+    assert_check_error(
+        "newtype_inner_move_from_borrow.nr",
+        &format!(
+            "{header}func f(b: &Bag) -> i32 {{\n    val v = b.0\n    v.len() as i32\n}}\nfunc main() -> i32 {{ 0 }}\n"
+        ),
+        "cannot move out of 'b'",
+    );
+    assert_check_error(
+        "newtype_inner_move_from_slot.nr",
+        &format!(
+            "{header}func main() -> i32 {{\n    mut bags: Vec<Bag> = Vec::new()\n    bags.push(Bag(Vec::new()))\n    val v = bags[0].0\n    v.len() as i32\n}}\n"
+        ),
+        "out of a `Vec` slot",
+    );
+}
+
+/// The same inner reads and writes through nested newtypes, a newtype over a struct with
+/// `&mut self` methods, over a tuple, an `Option` and a map, and through an `if` arm, a
+/// block tail and a generic closure, all agree, and the loop leaks nothing.
+#[test]
+fn regression_bug_178_inner_access_agrees_across_forms() {
+    let test = CompileTest::new();
+    let source = r#"
+newtype Inner = Vec<i32>
+newtype Outer = Inner
+struct C { n: i32, v: Vec<i32> }
+impl C {
+    func bump(&mut self) {
+        self.n = self.n + 1
+        self.v.push(self.n)
+    }
+}
+newtype CW = C
+newtype Pair = (Vec<i32>, string)
+newtype Opt = Option<Vec<i32>>
+newtype M = HashMap<i32, string>
+
+func total<T>(x: &T, f: (&T) -> i32) -> i32 { f(x) }
+
+func main() -> i32 {
+    mut acc = 0
+    for i in 0..10 {
+        mut v: Vec<i32> = Vec::new()
+        v.push(2)
+        mut o = Outer(Inner(v))
+        o.0.0.push(3)
+        acc = o.0.0.len() as i32
+        mut c = CW(C { n: 0, v: Vec::new() })
+        c.0.bump()
+        c.0.bump()
+        acc = acc + c.0.n + c.0.v.len() as i32
+        mut pv: Vec<i32> = Vec::new()
+        pv.push(1)
+        val p = Pair((pv, "x" + "yz"))
+        acc = acc + p.0.0.len() as i32 + p.0.1.len() as i32
+        mut ov: Vec<i32> = Vec::new()
+        ov.push(5)
+        val op = Opt(Some(ov))
+        acc = acc + match op.0 { Some(xs) => xs.len() as i32, None => 0 }
+        mut m = M(HashMap::new())
+        m.0.insert(1, "a" + "b")
+        m.0.insert(2, "c" + "d")
+        acc = acc + m.0.len() as i32
+        val k = if acc > 0 { o.0.0.len() as i32 } else { 0 }
+        acc = acc + k
+        val q = {
+            val t = o.0.0.len() as i32
+            t
+        }
+        acc = acc + q
+        acc = acc + total(&o, |x: &Outer| x.0.0.len() as i32)
+        val taken = o.0
+        acc = acc + taken.0.len() as i32
+    }
+    acc
+}
+"#;
+    let exit = test.run_leak_checked("newtype_inner_forms.nr", source);
+    assert_eq!(exit, 2 + 2 + 2 + 1 + 3 + 1 + 2 + 2 + 2 + 2 + 2);
 }

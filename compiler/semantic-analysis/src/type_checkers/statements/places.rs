@@ -435,10 +435,7 @@ impl TypeChecker {
                 }
             }
             Expr::TupleIndex { object, index, .. } => {
-                match self.projection_type(object)?.referent() {
-                    Type::Tuple(elements) => elements.get(*index).cloned(),
-                    _ => None,
-                }
+                self.tuple_element_type(self.projection_type(object)?.referent(), *index)
             }
             Expr::Deref { operand, .. } => match self.projection_type(operand)? {
                 Type::Reference { inner, .. } => Some(*inner),
