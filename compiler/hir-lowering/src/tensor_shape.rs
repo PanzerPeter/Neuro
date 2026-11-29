@@ -34,6 +34,9 @@ pub(crate) const RESHAPE_METHOD: &str = "reshape";
 pub(crate) const PERMUTE_METHOD: &str = "permute";
 pub(crate) const FLATTEN_METHOD: &str = "flatten";
 
+/// The copy a borrowed receiver is read through before a cast that hands its handle on.
+const CLONE_METHOD: &str = "clone";
+
 /// The `-1` an extent may be written as to have it inferred from the others.
 const INFERRED_EXTENT: i128 = -1;
 
@@ -49,6 +52,34 @@ pub(crate) fn is_shape_method(method: &str) -> bool {
         method,
         TRANSPOSE_METHOD | RESHAPE_METHOD | PERMUTE_METHOD | FLATTEN_METHOD
     )
+}
+
+/// The receiver a shape cast or `.detach()` takes, given the one the call wrote.
+///
+/// An owned tensor is taken as written. A borrow is read, never consumed: a permuting cast
+/// reads its receiver in its MLIR body, which takes a borrow the way an operator takes `&a`,
+/// so it stays a borrow and the cast fuses into whatever consumes it. An order-preserving
+/// cast and a detach hand the receiver's own handle on, so a borrow is copied first, as
+/// `t.clone()` copies it.
+pub(crate) fn owned_unless_lent(receiver: HirExpr, method: &str) -> HirExpr {
+    let permutes = method == TRANSPOSE_METHOD || method == PERMUTE_METHOD;
+    if permutes || !matches!(receiver.ty, HirType::Reference { .. }) {
+        return receiver;
+    }
+    let (ty, span) = (receiver.ty.referent().clone(), receiver.span);
+    let callee = HirExpr::new(
+        HirExprKind::FieldAccess {
+            object: Box::new(receiver),
+            field: CLONE_METHOD.to_string(),
+        },
+        ty.clone(),
+        span,
+    );
+    let call = HirExprKind::Call {
+        callee: Box::new(callee),
+        args: Vec::new(),
+    };
+    HirExpr::new(call, ty, span)
 }
 
 /// The result shape of a cast, where each axis came from when the element order changes,
@@ -94,7 +125,7 @@ impl Lowerer {
             return self.dynamic_reshape(receiver, element, &shape, args, span);
         }
         let cast = match method {
-            TRANSPOSE_METHOD => transpose(&shape, &names),
+            TRANSPOSE_METHOD => transpose(&shape, &names)?,
             RESHAPE_METHOD => {
                 let shape = crate::static_extents(&shape)?;
                 let cast = reshape(
@@ -499,8 +530,17 @@ fn result_dims(result: &[Option<usize>], of: impl Fn(usize) -> HirExtent) -> Vec
         .collect()
 }
 
-fn transpose(shape: &[Option<usize>], names: &AxisNames) -> ShapeCast {
-    permuted(shape, names, vec![1, 0])
+/// `.t()`: the last two axes swapped, each leading axis left where it is.
+fn transpose(shape: &[Option<usize>], names: &AxisNames) -> Result<ShapeCast, LoweringError> {
+    let Some(last) = shape.len().checked_sub(1).filter(|last| *last > 0) else {
+        return Err(malformed(format!(
+            "`.t()` reached lowering on a rank-{} tensor",
+            shape.len()
+        )));
+    };
+    let mut order: Vec<usize> = (0..shape.len()).collect();
+    order.swap(last - 1, last);
+    Ok(permuted(shape, names, order))
 }
 
 /// A cast that permutes the receiver's axes by `order`, where result axis `d` is receiver

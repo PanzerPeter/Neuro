@@ -327,12 +327,22 @@ fn an_operation_that_needs_a_rank_is_refused_on_a_splice() {
         );
         assert_check_error("rank.nr", &source, &format!("{operation} needs the rank"));
     }
-    assert_check_error(
-        "transpose.nr",
-        "func f<S>(x: Tensor<f32, [..S, 2, 2]>) -> Tensor<f32, [..S, 2, 2]> { x.t() }\n\
-         func main() -> i32 { 0 }\n",
-        "`.t` needs the rank",
-    );
+    // `.t()` needs its last two entries written as axes, and `.permute` every axis.
+    for (shape, body) in [("[..S, 2]", "x.t()"), ("[..S, 2, 2]", "x.permute([1, 0])")] {
+        let source = format!(
+            "func f<S>(x: Tensor<f32, {shape}>) -> u64 {{\n    val y = {body}\n    0\n}}\nfunc main() -> i32 {{ 0 }}\n"
+        );
+        let method = if body.contains("permute") {
+            "permute"
+        } else {
+            "t"
+        };
+        assert_check_error(
+            "transpose.nr",
+            &source,
+            &format!("`.{method}` needs the rank"),
+        );
+    }
 }
 
 #[test]

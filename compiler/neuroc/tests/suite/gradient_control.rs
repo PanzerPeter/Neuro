@@ -148,7 +148,7 @@ func main() -> i32 {
 }
 
 #[test]
-fn a_detached_tensor_is_moved_and_a_borrow_cannot_be_detached() {
+fn a_detached_tensor_is_moved() {
     let test = CompileTest::new();
     let moved = refused(
         &test,
@@ -162,21 +162,38 @@ func main() -> i32 {
 "#,
     );
     assert!(moved.contains("moved"), "{moved}");
-    let borrowed = refused(
+}
+
+/// A borrow is read into a fresh tensor, which no gradient flows back through: the
+/// derivative of `w * w.detach()` is `w.detach()`, not `2w`.
+#[test]
+fn a_borrowed_tensor_is_detached_by_a_copy() {
+    let test = CompileTest::new();
+    let exit = run(
         &test,
         "detach_borrowed.nr",
         r#"
+@grad
+func fenced(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val y = w * w.detach()
+    Tensor::scalar(y.sum())
+}
+
 func fence(t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> {
     t.detach()
 }
 
 func main() -> i32 {
-    val t: Tensor<f32, [2]> = [1.0, 2.0]
-    return fence(&t)[0] as i32
+    mut v: Tensor<f32, [2]> = [3.0, 5.0]
+    val n = fenced(&mut v)
+    n.backward()
+    val g = v.grad()
+    val d = (&v).detach()
+    return (g[0] * 10.0 + g[1] + fence(&v)[0] + d[1] + v[0]) as i32
 }
 "#,
     );
-    assert!(borrowed.contains("detach"), "{borrowed}");
+    assert_eq!(exit, 46);
 }
 
 #[test]

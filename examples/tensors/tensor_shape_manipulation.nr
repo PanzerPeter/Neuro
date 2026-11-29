@@ -1,10 +1,10 @@
 // Tensor shape manipulation: `.t()`, `.reshape(...)`, `.permute(...)` and `.flatten(...)`.
-// All four return a tensor of a different shape and consume the receiver, since a tensor
-// owns its buffer. Write `t.clone().t()` to keep the original. The result's shape is
-// computed at compile time: `.reshape` cannot change the element count, `.t()` rejects any
-// rank but 2, and `.permute` lists the names the shape does declare when given an unknown
-// one. `.permute` and `.flatten` take dimension names as well as positions, resolved
-// against the receiver's own shape, never the surrounding scope.
+// All four return a tensor of a different shape. An owned receiver is consumed, its buffer
+// handed on; a borrowed one, `(&m).t()`, is read and stays usable. The result's shape is
+// computed at compile time: `.reshape` cannot change the element count, `.t()` swaps the
+// last two axes and rejects a rank below 2, and `.permute` lists the names the shape does
+// declare when given an unknown one. `.permute` and `.flatten` take dimension names as well
+// as positions, resolved against the receiver's own shape, never the surrounding scope.
 
 // The names make the axis order part of the signature, and `.permute` reads as the
 // rearrangement it performs rather than as three anonymous numbers.
@@ -22,14 +22,15 @@ func main() -> i32 {
     ]
 
     // `.t()` moves the elements, not just the labels: row 0 of the transpose is the
-    // first column of `m`.
-    val t = m.clone().t()
+    // first column of `m`. Through a borrow, `m` is only read.
+    val t = (&m).t()
     println("m.t()[0, 1]           = {t[0, 1]}")
     println("m.t()[2, 0]           = {t[2, 0]}")
 
     // `.reshape` keeps row-major order, and `-1` takes whatever extent the others
-    // leave over. A reshape allocates nothing: the buffer is re-described in place.
-    val flat: Tensor<i32, [6]> = m.clone().reshape([-1])
+    // leave over. An owned receiver's buffer is re-described in place; a borrowed one is
+    // copied first, since the borrow does not own it.
+    val flat: Tensor<i32, [6]> = (&m).reshape([-1])
     println("reshape([-1])[3]      = {flat[3]}")
 
     val rows = m.reshape([3, -1])
@@ -52,6 +53,10 @@ func main() -> i32 {
         [[1, 1, 1], [2, 2, 2]],
         [[3, 3, 3], [4, 4, 4]]
     ]
+    // Past rank 2, `.t()` transposes each matrix of the batch and keeps the names.
+    val swapped = (&batch).t()
+    println("batch.t()[1, 2, 1]    = {swapped[1, 2, 1]}")
+
     val tokens = batch.flatten(dims: [seq_len, embed])
     println("flatten(dims:)[1, 5]  = {tokens[1, 5]}")
 

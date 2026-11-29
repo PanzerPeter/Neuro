@@ -5,5 +5,6 @@ reshape([3, -1])[2,1] = 6
 a local, not an axis
 hwc[0, 0, 1]          = 7
 hwc[1, 2, 1]          = 12
+batch.t()[1, 2, 1]    = 4
 flatten(dims:)[1, 5]  = 4
 flatten()[3]          = 4

@@ -62,8 +62,8 @@ it the *typed* contract:
    checker resolved it to the range over the whole extent.
    `HirExprKind::TensorShapeCast { receiver, permutation }` is `.t()` / `.reshape(...)` /
    `.permute(...)` / `.flatten(...)`: the result shape is the expression's own type, the
-   receiver's is on `receiver.ty`, and the call consumes the receiver so one buffer moves into
-   the result. `permutation` is `Some(order)` only when the element order changes, and then
+   receiver's is on `receiver.ty`. An owned receiver is consumed, so one buffer moves into the
+   result; a `&Tensor` receiver appears only on a permuting cast, which reads it. `permutation` is `Some(order)` only when the element order changes, and then
    `order[d]` is the receiver axis result axis `d` came from; `None` is the order-preserving
    case, which is pure metadata over the same buffer.
    `HirExprKind::TensorDetach { receiver }` is `.detach()`: the same buffer, consumed and

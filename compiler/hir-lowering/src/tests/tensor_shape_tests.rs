@@ -48,6 +48,53 @@ func main() -> i32 {
     assert_eq!(permutation, Some(vec![1, 0]));
 }
 
+/// Past rank 2 the batch axes stay where they are and only the last two swap.
+#[test]
+fn a_batched_transpose_swaps_only_the_last_two_axes() {
+    let (shape, permutation) = cast_of(
+        r#"
+func main() -> i32 {
+    val m: Tensor<i32, [4, 2, 3]> = Tensor::<i32, [4, 2, 3]>::ones()
+    val t = m.t()
+    return 0
+}
+"#,
+        "t",
+    );
+    assert_eq!(shape, vec![4, 3, 2]);
+    assert_eq!(permutation, Some(vec![0, 2, 1]));
+}
+
+/// A borrowed receiver is read. A permuting cast takes the borrow itself, as an operator
+/// takes `&a`; an order-preserving one hands its receiver's handle on, so it reads a copy.
+#[test]
+fn a_borrowed_receiver_is_lent_to_a_permutation_and_copied_for_a_reshape() {
+    let src = r#"
+func main() -> i32 {
+    val m: Tensor<i32, [2, 3]> = Tensor::<i32, [2, 3]>::ones()
+    val t = (&m).t()
+    val r = (&m).reshape([6])
+    return 0
+}
+"#;
+    let program = lower(src);
+    let receiver = |binding: &str| {
+        let HirExprKind::TensorShapeCast { receiver, .. } = &operation(&program, binding).kind
+        else {
+            panic!("'{binding}' should lower to a shape cast");
+        };
+        receiver.clone()
+    };
+    assert!(matches!(receiver("t").ty, HirType::Reference { .. }));
+    let copied = receiver("r");
+    assert!(
+        matches!(copied.kind, HirExprKind::Call { .. })
+            && matches!(copied.ty, HirType::Tensor { .. }),
+        "a reshape should read `m.clone()`, got {:?}",
+        copied.kind
+    );
+}
+
 /// A reshape keeps the element order, so it carries no permutation: the backend reads
 /// that as "re-describe the receiver's buffer" rather than "copy it".
 #[test]

@@ -11,11 +11,11 @@ use crate::type_checkers::backward::{
 use crate::type_checkers::tensor_apply::is_apply_method;
 use crate::type_checkers::tensor_reduce::is_reduce_method;
 use crate::type_checkers::tensor_shape::{
-    AS_SHAPE_METHOD, FLATTEN_METHOD, RESHAPE_METHOD, is_shape_method,
+    AS_SHAPE_METHOD, FLATTEN_METHOD, RESHAPE_METHOD, TRANSPOSE_METHOD, is_shape_method,
 };
 use crate::type_checkers::tensor_sort::is_sort_method;
 use crate::type_checkers::tensors::DEVICE_TYPE_NAME;
-use crate::types::{CollectionKind, Type};
+use crate::types::{ArrayLen, CollectionKind, Type};
 use ast_types::{Expr, GenericArg};
 use shared_types::Span;
 
@@ -70,6 +70,18 @@ fn is_math_method(method: &str) -> bool {
     matches!(method, "exp" | "log" | "sqrt" | "tanh" | "abs" | POW_METHOD)
 }
 
+/// Whether `.t()` on `tensor` swaps two axes its shape writes: the last two entries are axes,
+/// not a splice, so the swap is the same at every rank the splice takes.
+fn swaps_written_axes(tensor: &Type) -> bool {
+    let Type::Tensor { shape, .. } = tensor else {
+        return false;
+    };
+    shape.len() >= 2
+        && shape[shape.len() - 2..]
+            .iter()
+            .all(|axis| !matches!(axis.extent, ArrayLen::Splice(_)))
+}
+
 impl TypeChecker {
     /// Resolve a compiler-known intrinsic method on a builtin (non-struct) receiver.
     ///
@@ -93,11 +105,13 @@ impl TypeChecker {
     ) -> Option<Type> {
         // Every method below that counts or picks axes needs a rank, and a spliced shape
         // has none until it is instantiated. What is valid at every rank goes on to its
-        // own check: a reshape or a whole flatten only counts elements, a traversal
+        // own check: a reshape or a whole flatten only counts elements, a `.t()` whose
+        // last two entries are axes swaps those two at every rank, a traversal
         // keeps the shape it walks, and a reduction or a sort finds its axis among the
         // written ones.
         let rank_free = method == RESHAPE_METHOD
             || (method == FLATTEN_METHOD && args.is_empty())
+            || (method == TRANSPOSE_METHOD && swaps_written_axes(recv.referent()))
             || is_reduce_method(method)
             || is_apply_method(method)
             || is_sort_method(method);
@@ -322,20 +336,16 @@ impl TypeChecker {
             // moved rather than borrowed. Matched on `recv` rather than the referent
             // because a borrow cannot be consumed: `(&t).to(...)` falls through to
             // `MethodNotFound` instead of quietly moving out of someone else's tensor.
-            // The four shape-manipulation methods. They CONSUME the receiver, so like
-            // `.to` they are matched on `recv` and a borrow falls through: the one
-            // buffer moves into the differently shaped result rather than being copied.
-            // Their arguments are read as syntax, never as values, because a `.permute`
-            // axis may be a dimension name that no value scope declares.
+            // The four shape-manipulation methods. An owned receiver is CONSUMED, its one
+            // buffer moving into the differently shaped result; a borrow is read, as an
+            // operator reads one, and the result is a fresh tensor. Their arguments are
+            // read as syntax, never as values, because a `.permute` axis may be a
+            // dimension name that no value scope declares.
             (_, AS_SHAPE_METHOD) if matches!(recv.referent(), Type::Tensor { .. }) => {
                 Some(self.check_as_shape(object, recv, type_args, args, call_span))
             }
-            (Type::Tensor { element, shape }, m) if is_shape_method(m) => {
-                if matches!(recv, Type::Reference { .. }) {
-                    return None;
-                }
-                let (element, shape) = (element.clone(), shape.clone());
-                Some(self.check_tensor_shape_method(&element, &shape, object, m, args, call_span))
+            (Type::Tensor { .. }, m) if is_shape_method(m) => {
+                Some(self.check_tensor_shape_method(recv, object, m, args, call_span))
             }
             // The four reductions READ the receiver: they produce a scalar or allocate a
             // fresh, smaller tensor, and leave the buffer they summarised alone. So they
@@ -405,13 +415,15 @@ impl TypeChecker {
                 self.check_call_args(args, &[Type::U64], call_span);
                 Some(element)
             }
-            // `.detach()` CONSUMES the receiver as a shape cast does: its buffer is handed
+            // `.detach()` takes its receiver as a shape cast does: an owned buffer is handed
             // on with empty derivative slots rather than shared, because two tensors owning
-            // one buffer would release it twice. A borrow falls through, as for `.to`.
-            (Type::Tensor { .. }, DETACH_METHOD) if !matches!(recv, Type::Reference { .. }) => {
+            // one buffer would release it twice, and a borrow is read into a fresh one.
+            (Type::Tensor { .. }, DETACH_METHOD) => {
                 self.check_call_args(args, &[], call_span);
-                self.record_move(object);
-                Some(recv.clone())
+                if !matches!(recv, Type::Reference { .. }) {
+                    self.record_move(object);
+                }
+                Some(recv.referent().clone())
             }
             _ => None,
         }

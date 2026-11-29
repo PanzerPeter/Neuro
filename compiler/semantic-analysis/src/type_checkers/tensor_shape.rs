@@ -14,7 +14,7 @@ use crate::types::{ArrayLen, ExtentExpr, TensorAxis, Type, shape_count};
 use ast_types::{BinaryOp, Expr, GenericArg, TensorExtent, UnaryOp};
 use shared_types::{Literal, Span};
 
-/// The rank-2 transpose `matrix.t()`.
+/// `tensor.t()`, which swaps the last two axes.
 pub(crate) const TRANSPOSE_METHOD: &str = "t";
 /// `tensor.reshape([d0, ...])`, with `-1` in at most one position.
 pub(crate) const RESHAPE_METHOD: &str = "reshape";
@@ -111,23 +111,30 @@ impl TypeChecker {
         self.option_of(result, call_span)
     }
 
-    /// Type-check one of the four shape-manipulation methods and return the tensor type
-    /// it produces. The receiver is consumed: the one buffer moves into the result.
+    /// Type-check one of the four shape-manipulation methods on `recv`, a tensor or a
+    /// borrow of one, and return the tensor type it produces. An owned receiver is
+    /// consumed, its one buffer moving into the result; a borrowed one is only read, and
+    /// the result is a fresh tensor.
     pub(crate) fn check_tensor_shape_method(
         &mut self,
-        element: &Type,
-        shape: &[TensorAxis],
+        recv: &Type,
         object: &Expr,
         method: &str,
         args: &[Expr],
         call_span: Span,
     ) -> Type {
-        let Some(result) = self.resolve_result_shape(shape, method, args, call_span) else {
+        let Type::Tensor { element, shape } = recv.referent() else {
             return Type::Unknown;
         };
-        self.record_move(object);
+        let (element, shape) = (element.clone(), shape.clone());
+        let Some(result) = self.resolve_result_shape(&shape, method, args, call_span) else {
+            return Type::Unknown;
+        };
+        if !matches!(recv, Type::Reference { .. }) {
+            self.record_move(object);
+        }
         Type::Tensor {
-            element: Box::new(element.clone()),
+            element,
             shape: result,
         }
     }
@@ -151,9 +158,11 @@ impl TypeChecker {
         }
     }
 
-    /// `.t()`: the rank-2 transpose. Both axes keep their dimension names, which is what
-    /// makes a transposed `[height: H, width: W]` land as `[width: W, height: H]` and
-    /// still be rejected where the original was expected.
+    /// `.t()`: the last two axes swapped, every leading axis kept in place, so a batch of
+    /// matrices is transposed matrix by matrix. Both axes keep their dimension names, which
+    /// is what makes a transposed `[height: H, width: W]` land as `[width: W, height: H]`
+    /// and still be rejected where the original was expected. A spliced shape reaches here
+    /// only when its last two entries are axes, so the swap never moves the splice.
     fn resolve_transpose(
         &mut self,
         shape: &[TensorAxis],
@@ -161,14 +170,17 @@ impl TypeChecker {
         call_span: Span,
     ) -> Option<Vec<TensorAxis>> {
         self.check_shape_arity(args, 0, call_span);
-        if shape.len() != 2 {
+        let rank = shape.len();
+        if rank < 2 {
             self.record_error(TypeError::TensorTransposeRank {
-                rank: shape.len(),
+                rank,
                 span: call_span,
             });
             return None;
         }
-        Some(vec![shape[1].clone(), shape[0].clone()])
+        let mut result = shape.to_vec();
+        result.swap(rank - 2, rank - 1);
+        Some(result)
     }
 
     /// `.reshape([...])`: the same elements, re-described. Dimension names are dropped:

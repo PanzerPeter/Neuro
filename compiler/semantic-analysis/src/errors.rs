@@ -482,7 +482,7 @@ pub enum TypeError {
     TensorLiteralSymbolicExtent { name: String, span: Span },
 
     #[error(
-        "`.t()` transposes a matrix, but this tensor has rank {rank}; use `.permute([...])` to reorder the axes of a rank-{rank} tensor"
+        "`.t()` swaps the last two axes, but this tensor has rank {rank}; it needs at least two"
     )]
     TensorTransposeRank { rank: usize, span: Span },
 

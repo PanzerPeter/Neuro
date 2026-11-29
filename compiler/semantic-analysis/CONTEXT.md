@@ -176,7 +176,7 @@ module per declaration kind beside it. `tests/` is split by subject.
   A kernel named as a value is refused (`refuse_kernel_value`): a function type cannot carry the
   borrow at the call.
   `.detach()` (`expressions/builtins.rs`) consumes an owned tensor like `.to` (`record_move`)
-  and keeps its type; a borrowed receiver falls through to `MethodNotFound`.
+  and reads a borrowed one, recording no move; either way it answers the owned tensor type.
 - **4. full check**: `check_function` / `check_impl` / `check_const_item`.
 
 ### `.backward()`, `.grad()`, `.hessian()`, `.zero_grad()` (`type_checkers/backward.rs`)
@@ -1673,12 +1673,14 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   binding `SymbolInfo.annotated` marks).
 - **Tensor shape manipulation, in `type_checkers/tensor_shape.rs`.** `.t()`,
   `.reshape([...])`, `.permute([...])`, and `.flatten()` / `.flatten(dims: [...])` reach
-  `check_tensor_shape_method` from the builtin arm, matched on `recv` (not the referent) like
-  `.to(device)`: each CONSUMES its receiver via `record_move`, so a borrow falls through to
-  `MethodNotFound`. **Their arguments are never handed to `check_expr`**, because a `.permute`
+  `check_tensor_shape_method` from the builtin arm, matched on the referent: an owned receiver is
+  CONSUMED via `record_move`, a borrow is read and records nothing, and the result is the owned
+  tensor type either way. **Their arguments are never handed to `check_expr`**, because a `.permute`
   entry may be a dimension NAME, which the specification resolves against the receiver's own shape and
   which no value scope declares; `const_integer` folds a position or extent out of the syntax
-  instead. `.t()` is rank-2 only (`TensorTransposeRank`); `.reshape` takes at most one `-1`
+  instead. `.t()` swaps the last two axes and needs a rank of at least 2 (`TensorTransposeRank`);
+  on a spliced shape the rank guard in `resolve_builtin_method` lets it through only when the last
+  two entries are axes (`swaps_written_axes`), so the swap never moves the splice; `.reshape` takes at most one `-1`
   (`TensorReshapeRepeatedInference`) and may not change the element count
   (`TensorReshapeElementCount`, `TensorReshapeIndivisible`); `.permute` names every axis
   exactly once (`TensorPermuteRank`, `TensorAxisRepeated`); `.flatten` merges an ADJACENT run

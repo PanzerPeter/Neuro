@@ -87,12 +87,12 @@ func main() -> i32 {
 }
 
 #[test]
-fn transpose_rejects_a_rank_other_than_two() {
+fn transpose_rejects_a_rank_below_two() {
     let errors = semantic_errors(
         r#"
 func main() -> i32 {
-    val m: Tensor<i32, [2, 2, 2]> = Tensor::<i32, [2, 2, 2]>::ones()
-    val t = m.t()
+    val v: Tensor<i32, [3]> = Tensor::<i32, [3]>::ones()
+    val t = v.t()
     return 0
 }
 "#,
@@ -100,9 +100,24 @@ func main() -> i32 {
     assert!(
         errors
             .iter()
-            .any(|e| matches!(e, TypeError::TensorTransposeRank { rank: 3, .. })),
-        "`.t()` is the matrix transpose; got {errors:?}"
+            .any(|e| matches!(e, TypeError::TensorTransposeRank { rank: 1, .. })),
+        "`.t()` swaps the last two axes, and a vector has one; got {errors:?}"
     );
+}
+
+/// Past rank 2 `.t()` swaps the last two axes and leaves the batch axes in place.
+#[test]
+fn transpose_swaps_the_last_two_axes_of_a_batch() {
+    let errors = semantic_errors(
+        r#"
+func main() -> i32 {
+    val m = Tensor::<i32, [4, 2, 3]>::ones()
+    val t: Tensor<i32, [4, 3, 2]> = m.t()
+    return 0
+}
+"#,
+    );
+    assert!(errors.is_empty(), "got {errors:?}");
 }
 
 /// The rule this item exists to make reachable: a dimension name is resolved
@@ -213,29 +228,28 @@ func main() -> i32 {
     );
 }
 
-/// Consuming needs an owned receiver, so a borrow falls through to the ordinary method
-/// surface and is reported as a missing method rather than moving out of someone else's
-/// tensor. The same rule `.to(device)` already follows.
+/// A borrowed receiver is read, not consumed: every shape method answers a fresh tensor
+/// and the borrowed one stays usable.
 #[test]
-fn a_borrowed_receiver_has_no_shape_method() {
+fn a_borrowed_receiver_is_read_by_every_shape_method() {
     let errors = semantic_errors(
         r#"
 func flip(m: &Tensor<i32, [2, 3]>) -> i32 {
-    val t = m.t()
-    return 0
+    val t: Tensor<i32, [3, 2]> = m.t()
+    val p: Tensor<i32, [3, 2]> = m.permute([1, 0])
+    val r: Tensor<i32, [6]> = m.reshape([6])
+    val f: Tensor<i32, [6]> = m.flatten()
+    return m[0, 0] + t[0, 0] + p[0, 0] + r[0] + f[0]
 }
 
 func main() -> i32 {
-    return 0
+    val w = Tensor::<i32, [2, 3]>::ones()
+    val t = (&w).t()
+    return flip(&w) + w[0, 0] + t[0, 0]
 }
 "#,
     );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, TypeError::MethodNotFound { .. })),
-        "a borrow cannot be consumed; got {errors:?}"
-    );
+    assert!(errors.is_empty(), "got {errors:?}");
 }
 
 /// A transposed shape keeps its names, in the transposed order, which is exactly the

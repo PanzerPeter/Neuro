@@ -11,6 +11,20 @@ means.
 
 ## [Unreleased]
 
+## [5.59.0] - 2026-11-29
+
+### Added
+
+- `.t()`, `.reshape`, `.permute`, `.flatten` and `.detach()` take a borrowed tensor. `(&w).t()`,
+  and `w.t()` on a `w: &Tensor<...>` parameter, read `w` and return a new tensor, so a weight no
+  longer has to be cloned to be transposed and stays usable afterwards. `x @ w.t()` on a borrowed
+  `w` reads `w` transposed in place. `.reshape`, `.flatten` and `.detach()` through a borrow copy
+  the buffer, since the borrow does not own it. An owned receiver is still consumed.
+- `.t()` swaps the last two axes at any rank of at least 2, so on a batch of matrices it
+  transposes each one: a `[B, M, N]` tensor becomes `[B, N, M]`. A shape-generic body can write
+  `x.t()` on `Tensor<T, [..S, M, N]>`, which gives `[..S, N, M]` at every rank `S` takes. On
+  `[..S, N]`, or a bare `S`, `.t()` is still refused, as `.permute` is on any spliced shape.
+
 ## [5.58.17] - 2026-11-29
 
 ### Fixed

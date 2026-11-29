@@ -282,10 +282,10 @@ Both come from [`examples/integration/training/td_value_fit.nr`](../../examples/
 the two train to the same weights bit for bit. The same loss without a fence (the residual gradient)
 settles on a different line.
 
-- **`.detach()` consumes its receiver**, like a shape cast. The buffer is handed on, not shared, and
-  the result starts with an empty gradient slot. Write `t.clone().detach()` to keep `t`. A borrowed
-  tensor cannot be detached. Outside a `@grad` body, `.detach()` only moves the tensor and forgets its
-  gradient.
+- **`.detach()` consumes an owned receiver and reads a borrowed one**, like a shape cast. An owned
+  buffer is handed on, not shared; a borrowed one is copied. Either way the result starts with an
+  empty gradient slot. Outside a `@grad` body, `.detach()` only moves or copies the tensor and forgets
+  its gradient.
 - **`@no_grad` takes no arguments and annotates a free function.** It cannot share a function with
   `@grad`, and it is not accepted on a method yet. Outside a derivative the function is an ordinary one.
 - **A `@no_grad` call only reads its arguments.** The derivative reads them again after the call, so an

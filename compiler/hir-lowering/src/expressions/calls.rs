@@ -1290,11 +1290,13 @@ impl Lowerer {
             return Ok(iterator);
         }
 
-        // The shape-manipulation intrinsics consume a tensor by value, so a borrowed
-        // receiver falls through to the ordinary method surface exactly as the checker
-        // makes it. Their arguments are never lowered as values: `.permute([height])`
-        // names an axis, not a variable.
-        if crate::tensor_shape::is_shape_method(method) && matches!(recv, HirType::Tensor { .. }) {
+        // The shape-manipulation intrinsics consume an owned tensor and read a borrowed one.
+        // Their arguments are never lowered as values: `.permute([height])` names an axis,
+        // not a variable.
+        if crate::tensor_shape::is_shape_method(method)
+            && matches!(recv.referent(), HirType::Tensor { .. })
+        {
+            let object = crate::tensor_shape::owned_unless_lent(object, method);
             return self.lower_tensor_shape_cast(object, method, args, span);
         }
         // `.as_shape::<[...]>()` narrows an owned tensor to a written shape.
@@ -1305,13 +1307,15 @@ impl Lowerer {
             return self.lower_as_shape(object, dims, span);
         }
 
-        // `.detach()` consumes an owned tensor, as the checker makes it; a borrowed receiver
-        // falls through like a shape cast's.
-        if method == DETACH_METHOD && matches!(recv, HirType::Tensor { .. }) {
+        // `.detach()` consumes an owned tensor and copies a borrowed one, which it then
+        // hands on as it would an owned one.
+        if method == DETACH_METHOD && matches!(recv.referent(), HirType::Tensor { .. }) {
+            let receiver = crate::tensor_shape::owned_unless_lent(object, method);
+            let ty = receiver.ty.clone();
             let kind = HirExprKind::TensorDetach {
-                receiver: Box::new(object),
+                receiver: Box::new(receiver),
             };
-            return Ok(HirExpr::new(kind, recv, span));
+            return Ok(HirExpr::new(kind, ty, span));
         }
 
         // `.item()` is the index `t[]` with no axes, which the surface cannot spell: one

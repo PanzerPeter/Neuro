@@ -523,16 +523,19 @@ func main() -> i32 {
 }
 
 #[test]
-fn a_borrowed_tensor_cannot_be_detached() {
-    let error = single_error(
+fn a_borrowed_tensor_is_detached_into_an_owned_one() {
+    let errors = semantic_errors(
         r#"
 func fence(t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> {
     t.detach()
 }
+
+func main() -> i32 {
+    val t: Tensor<f32, [2]> = [1.0, 2.0]
+    val d = (&t).detach()
+    return (fence(&t)[0] + t[0] + d[0]) as i32
+}
 "#,
     );
-    assert!(
-        matches!(error, TypeError::MethodNotFound { .. }),
-        "got {error:?}"
-    );
+    assert!(errors.is_empty(), "got {errors:?}");
 }

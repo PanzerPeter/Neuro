@@ -1,6 +1,7 @@
 // Two attention heads computed as one batch. Integration example: batched `@` with a
-// projection shared across the batch, `einsum` with `...` over a shape parameter, a struct
-// holding the per-head tensors, `.map` on the scores, and a `@grad` function whose shared
+// projection shared across the batch, `einsum` with `...` over a shape parameter, the same
+// scores as `q @ k.t()` on a borrowed batch, a struct holding the per-head tensors, `.map`
+// on the scores, and a `@grad` function whose shared
 // weight collects its gradient from both heads. The heads are the leading axis of every
 // tensor, so no loop over heads appears anywhere. The exit code is the projection
 // gradient's sum.
@@ -15,6 +16,12 @@ struct Heads {
 // of stacks. `...` stands for whatever `S` binds.
 func scores<S>(q: &Tensor<f32, [..S, 3, 4]>, k: &Tensor<f32, [..S, 3, 4]>) -> Tensor<f32, [..S, 3, 3]> {
     einsum("...qd,...kd->...qk", q, k)
+}
+
+// The same scores as a product: `.t()` swaps the last two axes of a borrowed batch, so each
+// head's keys are transposed in place and `heads.keys` stays usable afterwards.
+func scores_by_product<S, L, D>(q: &Tensor<f32, [..S, L, D]>, k: &Tensor<f32, [..S, L, D]>) -> Tensor<f32, [..S, L, L]> {
+    q @ k.t()
 }
 
 // Mixing values by their weights is a batched product, written once over the batch rank.
@@ -50,6 +57,10 @@ func main() -> i32 {
     val raw = scores(&heads.queries, &heads.keys)
     println("head 0 scores row 1: [{raw[0, 1, 0]}, {raw[0, 1, 1]}, {raw[0, 1, 2]}]")
     println("head 1 scores row 2: [{raw[1, 2, 0]}, {raw[1, 2, 1]}, {raw[1, 2, 2]}]")
+
+    val product = scores_by_product(&heads.queries, &heads.keys)
+    println("as q @ k.t(), head 1 row 2: [{product[1, 2, 0]}, {product[1, 2, 1]}, {product[1, 2, 2]}]")
+    println("keys still readable after the transpose: {heads.keys[1, 2, 3]}")
 
     // One head alone is the same function with `S` bound to no axes.
     val first_q = Tensor::<f32, [3, 4]>::ones()

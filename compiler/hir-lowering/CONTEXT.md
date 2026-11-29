@@ -892,7 +892,11 @@ compiler bug, not a diagnostic.
   because a `.permute` entry may be a dimension name and would otherwise be looked up as a
   variable. `lower_tensor_shape_cast` re-derives the result shape and emits
   `HirExprKind::TensorShapeCast`, whose `permutation` is `Some` only for `.t()` / `.permute`
-  (the two that change the element order) and `None` for `.reshape` / `.flatten`. A name is
+  (the two that change the element order) and `None` for `.reshape` / `.flatten`. `.t()` swaps
+  the last two axes at any rank. A borrowed receiver goes through `owned_unless_lent` first: a
+  permuting cast keeps the borrow, which its MLIR body reads as an operator reads `&a` (so
+  `x @ w.t()` outlines into one body), and an order-preserving cast or a `.detach()` reads `receiver.clone()`,
+  since both hand their receiver's handle on. A name is
   resolved against the receiver's `AxisNames`, which is the one reason the HIR carries them;
   the result keeps the names its axes brought with them, and a merged or re-extented axis is
   unnamed. The checker validated all of this, so a shape that does not work out here is a

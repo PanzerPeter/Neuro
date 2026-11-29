@@ -398,7 +398,7 @@ func describe<S>(x: &Tensor<f32, S>) -> u64 {
 }
 ```
 
-In a body, `S` is read through `S.rank()` and `S.count()`, both `u64`. A shape-generic body accepts what is valid at every rank: moving and borrowing, `.clone()`, element-wise arithmetic and the scalar broadcast, the math methods, the constructors (`Tensor::<f32, S>::zeros()`), the traversals, a whole-tensor reduction, `.reshape`, and a whole `.flatten()`, which gives a `Tensor<f32, [S.count()]>`. An axis reduction and a sort work along an axis the shape writes, counted from its own side, so `axis: -1` of `[..S, N]` is `N` at every rank. A splice broadcasts only against the same splice, aligned at the trailing axis, so `[..S, N] + [N]` works and `Tensor<f32, S> + Tensor<f32, [3]>` is an error. A splice may stand for the batch axes of `@` and for an `einsum` `...`. Anything else that counts or picks axes (an index, `.t()`, `.permute`, `.flatten(dims:)`, `.item()`, a reduction or a sort along `axis: 0` of `[..S, N]`) is refused on a spliced shape: `` `.t` needs the rank of `Tensor<f32, [..S, 2, 2]>`, which the shape parameter 'S' leaves open ``.
+In a body, `S` is read through `S.rank()` and `S.count()`, both `u64`. A shape-generic body accepts what is valid at every rank: moving and borrowing, `.clone()`, element-wise arithmetic and the scalar broadcast, the math methods, the constructors (`Tensor::<f32, S>::zeros()`), the traversals, a whole-tensor reduction, `.reshape`, and a whole `.flatten()`, which gives a `Tensor<f32, [S.count()]>`. An axis reduction and a sort work along an axis the shape writes, counted from its own side, so `axis: -1` of `[..S, N]` is `N` at every rank. A splice broadcasts only against the same splice, aligned at the trailing axis, so `[..S, N] + [N]` works and `Tensor<f32, S> + Tensor<f32, [3]>` is an error. A splice may stand for the batch axes of `@` and for an `einsum` `...`, and `.t()` works on a shape whose last two entries are axes, so `x.t()` of `[..S, M, N]` is `[..S, N, M]`. Anything else that counts or picks axes (an index, `.t()` on `[..S, N]`, `.permute`, `.flatten(dims:)`, `.item()`, a reduction or a sort along `axis: 0` of `[..S, N]`) is refused on a spliced shape: `` `.permute` needs the rank of `Tensor<f32, [..S, 2, 2]>`, which the shape parameter 'S' leaves open ``.
 
 A shape argument is written as a bracketed shape where a call or a type needs it spelled, and a parameter in scope is passed on by its bare name:
 
@@ -498,18 +498,18 @@ val flat: Tensor<i32, [6]> = t.reshape([-1])       // same order, new extents
 
 | Method | Result |
 |---|---|
-| `.t()` | the rank-2 transpose; any other rank is an error suggesting `.permute` |
+| `.t()` | the last two axes swapped: the transpose of a matrix, and of each matrix in a batch. A rank below 2 is an error |
 | `.reshape([d0, ...])` | the same elements at new extents; `-1` in at most one position takes whatever extent the others leave over. An extent is a constant: a literal, a `const`, or arithmetic over them |
 | `.permute([...])` | the axes reordered; every axis named exactly once |
 | `.flatten()` | every axis merged into one |
 | `.flatten(dims: [...])` | an adjacent run of axes merged into one, the rest untouched |
 
-All four **consume** the receiver. A tensor owns its buffer, so handing it on is what a move means here. A transpose that quietly left a second copy of a weight matrix alive is exactly what move-by-default prevents. Use `.clone()` where the original must stay readable. A borrow cannot be consumed, so none of the four is offered on `&Tensor<T, S>`.
+An owned receiver is **consumed**. A tensor owns its buffer, so handing it on is what a move means here. A transpose that quietly left a second copy of a weight matrix alive is exactly what move-by-default prevents. A **borrowed** receiver is read, the way an operator reads `&a`, and the result is a new tensor. `x @ w.t()` on a borrowed `w` reads `w` transposed in place, while `.reshape` and `.flatten` through a borrow copy the buffer first, because the borrow does not own it.
 
 ```neuro
 val m: Tensor<i32, [2, 2]> = [[1, 2], [3, 4]]
-val t = m.clone().t()
-val first = m[0, 0]                       // fine: the clone was consumed, not `m`
+val t = (&m).t()
+val first = m[0, 0]                       // fine: `m` was only read
 ```
 
 `.permute` and `.flatten` take **dimension names** as well as positions. A name resolves against the receiver's own shape, never the surrounding scope, so a local called `height` neither shadows the axis nor is shadowed by it. Naming a dimension the shape does not declare is an error that lists the ones it does.
@@ -532,7 +532,7 @@ val a = m.reshape([4])                    // error: `.reshape` would hold 4 elem
 val b = m.reshape([4, -1])                // error: `-1` cannot be inferred: the other extents multiply to 4, which does not divide the receiver's 6 elements
 ```
 
-Other rejected forms: `.t()` on a rank-3 tensor (``use `.permute([...])` to reorder the axes``), a `.permute` that names an axis twice (`` `.permute` names axis 0 twice ``), and a `.flatten` whose axes are not adjacent. Flattening re-describes the element order rather than moving elements, so the axes must be named in shape order.
+Other rejected forms: `.t()` on a vector (``it needs at least two``), a `.permute` that names an axis twice (`` `.permute` names axis 0 twice ``), and a `.flatten` whose axes are not adjacent. Flattening re-describes the element order rather than moving elements, so the axes must be named in shape order.
 
 ## Reductions
 
