@@ -8,6 +8,7 @@ use crate::types::{CollectionKind, Type};
 use super::context::CodegenContext;
 
 mod loops;
+mod tensor_loop;
 
 pub(crate) use loops::RANGE_STEP_NOT_POSITIVE;
 
@@ -456,6 +457,15 @@ impl<'ctx> CodegenContext<'ctx> {
                         iterator,
                         iterable,
                         &obj_ty,
+                        body,
+                    );
+                }
+                if matches!(obj_ty.referent(), Type::Tensor { .. }) {
+                    return self.codegen_tensor_for_each(
+                        label.as_deref(),
+                        index.as_deref(),
+                        iterator,
+                        iterable,
                         body,
                     );
                 }

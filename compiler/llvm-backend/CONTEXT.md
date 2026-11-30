@@ -875,6 +875,13 @@ the extents and element strides. For a static tensor those are private constants
 tensor type. A dynamic tensor's point into its own shape block (below). Strides count **elements,
 not bytes**. Rank 0 has no axis, so both pointers are null: DLPack's own spelling for a scalar.
 
+**Row views.** `build_tensor_view` describes one row of a handle in storage the caller holds
+(a stack slot of `dlpack_tensor_storage_type`): the parent's version, flags, device and dtype,
+`data` advanced by `position * stride` elements, `shape` and `strides` pointing one slot into the
+parent's arrays, and a fresh control block. Nothing is allocated. Its deleter,
+`__neuro_dlpack_view_deleter`, releases only derivative slots, so releasing a view never frees
+the buffer.
+
 **Dynamic shapes.** A tensor type with any `?` axis gets a per-value shape block, one `malloc` of
 `2 * rank` `i64`s: the extents of every axis, then the row-major strides (`write_shape_block`).
 `shape` points at its start and `strides` at its second half, and the control block's `shape`
@@ -1095,7 +1102,9 @@ the top. Label validity is guaranteed by semantic analysis, so an unresolved lab
 
 The counted loops: `codegen_for_range` (`statements/loops.rs`), `codegen_for_each`
 (`expressions/arrays.rs`), `codegen_slice_for_each` (`expressions/slices.rs`) and
-`codegen_vec_for_each` (`collections/vectors.rs`). The three sequence loops bind by the head's
+`codegen_vec_for_each` (`collections/vectors.rs`); a tensor head has its own form
+(`codegen_tensor_for_each`, described with the map walk further down). The three
+sequence loops bind by the head's
 type (`loop_binding_type` / `store_loop_element`): a by-value head stores each element, a
 borrowed one (`&arr`, `&mut v`, any slice) its slot address, except that a `&string` binding is
 the element's own fat pointer, held by value as every `&string` is. Each takes an
@@ -1762,6 +1771,18 @@ loop's exit, a `break` or a `return` drops exactly the untaken slots and then th
 borrowed head binds each slot's address and registers nothing. A by-value head over elements
 that own nothing binds their bits and leaves the buffer to its owner's scope-exit release; the
 checker refuses any use of the owner after the loop.
+
+**A `for` over a tensor** (`codegen_tensor_for_each`, `statements/tensor_loop.rs`) steps
+`0..extent` of the leading axis and never owns the head. A rank-1 step reads one element
+(`read_tensor_element`, which copies a device element to the host); a deeper one describes the
+row as a view (**DLPack Representation**). A by-value head binds the element or a clone of the
+view (`clone_tensor_handle`), owned by the body scope. A borrowed head binds the address of a
+stack slot holding the element copy or the view's handle. For `&mut` the slot also takes a drop
+entry in the body scope, so every way out of the step settles it:
+`DropTarget::TensorElementWriteBack` stores the copy back into its position, and
+`TensorRowWriteBack` does nothing unless the body replaced the handle in the slot (`*row = t`).
+Then it panics on a differing `?` extent, copies `t`'s elements into the row (into a device row
+from either side; a device `t` over a host row panics as any host read does) and releases `t`.
 
 **A `for` over a map** (`codegen_map_for_each`, `maps/iteration.rs`) walks slots `0..cap` of a
 `HashMap`, skipping any not `FULL`, or `0..len` of a `BTreeMap`, whose dense sorted prefix makes

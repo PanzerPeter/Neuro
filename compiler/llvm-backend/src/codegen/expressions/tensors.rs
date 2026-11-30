@@ -402,6 +402,16 @@ impl<'ctx> CodegenContext<'ctx> {
         } else {
             ptr
         };
+        Ok(self.clone_tensor_handle(source, tensor_ty)?.into())
+    }
+
+    /// A second tensor holding the elements `source`, a handle of `tensor_ty`, describes,
+    /// in the same place.
+    pub(crate) fn clone_tensor_handle(
+        &mut self,
+        source: PointerValue<'ctx>,
+        tensor_ty: &Type,
+    ) -> CodegenResult<PointerValue<'ctx>> {
         // A clone takes the source's extents and byte length, so its own dynamic axes come from
         // the source handle, which the copy never outgrows.
         let Type::Tensor { shape, .. } = tensor_ty else {
@@ -429,7 +439,12 @@ impl<'ctx> CodegenContext<'ctx> {
                 Ok(Some(handle.into()))
             },
         )?;
-        cloned.ok_or_else(|| CodegenError::InternalError("a clone produced no tensor".into()))
+        match cloned {
+            Some(BasicValueEnum::PointerValue(handle)) => Ok(handle),
+            _ => Err(CodegenError::InternalError(
+                "a clone produced no tensor".into(),
+            )),
+        }
     }
 
     /// Lower `.reshape(...)` / `.flatten(...)`, which keep the element order: the

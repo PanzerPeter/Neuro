@@ -272,6 +272,12 @@ pub(crate) enum DropTarget {
     /// field have been handed to the loop's bindings: release the live rest, then the
     /// buffer. Carries the map's type.
     MapRemainder(Type),
+    /// The element a `for x in &mut t` step over a rank-1 tensor copied out, stored back
+    /// as the step ends. Carries the element type.
+    TensorElementWriteBack(Type),
+    /// The row a `for row in &mut t` step lent: copies a tensor stored over the whole row
+    /// back into it. Carries the row's type and the head's offset, for the shape panic.
+    TensorRowWriteBack(Type, usize),
 }
 
 /// Central state container for LLVM IR code generation.

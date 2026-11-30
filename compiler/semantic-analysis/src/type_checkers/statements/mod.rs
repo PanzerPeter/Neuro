@@ -684,7 +684,12 @@ impl TypeChecker {
     /// copied). A borrowed head moves nothing and binds `&T`, or `&mut T` through a
     /// mutable borrow, for every element type, so a generic body and its instances
     /// agree on what the loop binds.
-    fn counted_loop_item(&mut self, iterable: &Expr, iterable_ty: &Type, element: Type) -> Type {
+    pub(crate) fn counted_loop_item(
+        &mut self,
+        iterable: &Expr,
+        iterable_ty: &Type,
+        element: Type,
+    ) -> Type {
         match iterable_ty {
             Type::Reference { mutable, .. } => Type::Reference {
                 inner: Box::new(element),
@@ -696,6 +701,38 @@ impl TypeChecker {
                 }
                 element
             }
+        }
+    }
+
+    /// A `&mut` binding passed bare as a loop head is reborrowed for the whole loop: the
+    /// loop walks what it refers to, so the body may not change that through the binding.
+    /// A head that lends mutably keeps the binding from being read as well; a `m.keys()`
+    /// view lends shared, so `exclusive` is false there.
+    fn hold_head_reborrow(&mut self, iterator: &str, head: &Expr, head_ty: &Type, exclusive: bool) {
+        let Expr::Identifier(id) = peel_parens(head) else {
+            return;
+        };
+        // A binding the loop name shadows is out of the body's reach already.
+        if matches!(head_ty, Type::Reference { mutable: true, .. }) && id.name != iterator {
+            self.symbols
+                .hold_reborrow_at(iterator, &id.name, "", exclusive);
+        }
+    }
+
+    /// Make `iterator` borrow a value the loop body declares, when what it binds can hold
+    /// a borrow: the row or element a borrowed tensor head lends exists for one step, so
+    /// nothing derived from it may leave the body.
+    fn hold_step_borrow(&mut self, iterator: &str, ty: &Type) {
+        let exclusive = matches!(ty, Type::Reference { mutable: true, .. });
+        // A space keeps the name out of reach of every program binding.
+        let step = format!("{iterator} (one loop step)");
+        if self.may_hold_borrow(ty)
+            && self
+                .symbols
+                .define(step.clone(), Type::Void, exclusive)
+                .is_ok()
+        {
+            self.symbols.attach_borrow(iterator, &step, exclusive);
         }
     }
 
@@ -1217,6 +1254,11 @@ impl TypeChecker {
                     (None, None) => self.check_expr(iterable, None).unwrap_or(Type::Unknown),
                 };
                 let entry = super::iteration::map_entry_types(&iterable_ty);
+                // A borrowed tensor head lends a row (or element) that lives for one step.
+                let lends_per_step = matches!(
+                    (&iterable_ty, iterable_ty.referent()),
+                    (Type::Reference { .. }, Type::Tensor { .. })
+                );
                 let element_ty = match (view, entry) {
                     (Some((_, half)), Some((key, value))) => Some(Type::Reference {
                         inner: Box::new(if half == 0 { key } else { value }),
@@ -1232,6 +1274,10 @@ impl TypeChecker {
                                 self.counted_loop_item(iterable, &iterable_ty, (**element).clone()),
                             ),
                             Type::Unknown => None,
+                            Type::Tensor { element, shape } => {
+                                let (element, shape) = ((**element).clone(), shape.clone());
+                                self.tensor_loop_item(iterable, &iterable_ty, element, &shape)
+                            }
                             other => {
                                 let other = other.clone();
                                 self.protocol_loop_item(iterable, &iterable_ty, &other)
@@ -1303,6 +1349,7 @@ impl TypeChecker {
                                 ),
                             };
                             self.hold_carried_borrows(&iterator.name, head, &held);
+                            self.hold_head_reborrow(&iterator.name, receiver, &iterable_ty, false);
                         }
                         None => {
                             let held = match iterable_ty {
@@ -1310,6 +1357,10 @@ impl TypeChecker {
                                 _ => &element_ty,
                             };
                             self.hold_carried_borrows(&iterator.name, iterable, held);
+                            self.hold_head_reborrow(&iterator.name, iterable, &iterable_ty, true);
+                            if lends_per_step {
+                                self.hold_step_borrow(&iterator.name, &element_ty);
+                            }
                         }
                     },
                     Err(duplicate_name) => self.record_error(TypeError::VariableAlreadyDefined {

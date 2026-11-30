@@ -1,7 +1,8 @@
 //! Statement lowering.
 
 use ast_types::{Expr, Place, Stmt};
-use neuro_hir::{HirExprKind, HirPlace, HirStmt, HirTensorAxis, HirType};
+use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirPlace, HirStmt, HirTensorAxis, HirType};
+use shared_types::Span;
 
 use crate::extents::variable;
 use crate::iteration::{
@@ -302,6 +303,11 @@ impl Lowerer {
                         HirType::Array { element, .. } | HirType::Slice(element) => {
                             borrowed_element(&iterable.ty, (**element).clone())
                         }
+                        HirType::Tensor {
+                            element,
+                            shape,
+                            names,
+                        } => borrowed_element(&iterable.ty, tensor_row(element, shape, names)),
                         // A nominal head has no counted-loop form; it iterates through
                         // the protocol, which desugars to nodes already in the HIR.
                         other if self.iterates_by_protocol(other) => {
@@ -323,10 +329,20 @@ impl Lowerer {
                         }
                     },
                 };
+                // A by-value tensor head moves into a binding the loop's block owns, so
+                // the ordinary drop rules release it on every way out.
+                let (source, iterable) = match iterable.ty {
+                    HirType::Tensor { .. } => {
+                        let (source, read) = self.hold_loop_source(iterable);
+                        (Some(source), read)
+                    }
+                    _ => (None, iterable),
+                };
                 if !adapters.is_empty() {
-                    return self.lower_adapted_for_each(
+                    let adapted = self.lower_adapted_for_each(
                         label, index, iterator, iterable, view, element_ty, adapters, body, *span,
-                    );
+                    )?;
+                    return Ok(with_loop_source(source, adapted, *span));
                 }
                 let index_name = index.as_ref().map(|i| i.name.clone());
                 let body = self.lower_loop_body_with(label, false, |lo| {
@@ -336,7 +352,7 @@ impl Lowerer {
                     lo.define(iterator.name.clone(), element_ty.clone());
                     lo.lower_stmt_list(body)
                 })?;
-                Ok(HirStmt::ForEach {
+                let counted = HirStmt::ForEach {
                     label: label.as_ref().map(|l| l.name.clone()),
                     index: index_name,
                     iterator: iterator.name.clone(),
@@ -344,7 +360,8 @@ impl Lowerer {
                     view,
                     body,
                     span: *span,
-                })
+                };
+                Ok(with_loop_source(source, counted, *span))
             }
 
             Stmt::Break { label, value, span } => {
@@ -692,6 +709,33 @@ fn borrowed_element(iterable_ty: &HirType, element: HirType) -> HirType {
             mutable: *mutable,
         },
         _ => element,
+    }
+}
+
+/// What a `for` over a tensor of this type steps through: its element at rank 1, otherwise
+/// the tensor of the axes below the leading one, by the checker's rule.
+fn tensor_row(element: &HirType, shape: &[Option<usize>], names: &AxisNames) -> HirType {
+    match shape {
+        [] | [_] => element.clone(),
+        [_, rest @ ..] => HirType::Tensor {
+            element: Box::new(element.clone()),
+            shape: rest.to_vec(),
+            names: AxisNames(names.0.iter().skip(1).cloned().collect()),
+        },
+    }
+}
+
+/// `stmt` inside a block that first declares `source`, the binding a loop head moved into.
+fn with_loop_source(source: Option<HirStmt>, stmt: HirStmt, span: Span) -> HirStmt {
+    match source {
+        Some(source) => HirStmt::Expr(HirExpr::new(
+            HirExprKind::Block {
+                stmts: vec![source, stmt],
+            },
+            HirType::Void,
+            span,
+        )),
+        None => stmt,
     }
 }
 

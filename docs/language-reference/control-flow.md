@@ -272,7 +272,9 @@ for s in scores {           // s: i32, scores is consumed
 - `for x in &mut xs` binds a `&mut T`. `*x = v`, `*x += v`, `x.field = v` and a `&mut self` method call all reach the element. The head must be a `mut` binding; an immutable one fails with ``cannot mutably borrow 'v': `&mut` requires a `mut` binding``.
 - `for x in xs` moves each element out to `x` and consumes `xs`. A `Vec` is gone after the loop whatever its element type; an array of `Copy` elements is itself `Copy`, so the loop walks a copy and the array stays usable.
 
-A slice is already a borrow, so `for x in xs` over a `&[T]` binds `&T`, and over a `&mut [T]` binds `&mut T`. A borrowed head stays borrowed for the whole loop, so the body cannot push to the `Vec` it walks, or read it while a `&mut` loop is running.
+A slice is already a borrow, so `for x in xs` over a `&[T]` binds `&T`, and over a `&mut [T]` binds `&mut T`. A borrowed head stays borrowed for the whole loop, so the body cannot push to the `Vec` it walks, or read it while a `&mut` loop is running. A `&mut` reference written as the head is held the same way: with `v: &mut Vec<i32>`, the body of `for x in v` cannot use `v`. Under `m.keys()` or `m.values()` on a `&mut` map reference, the body may read `m` but not change it.
+
+A tensor is a head too, in the same three modes. It walks its leading axis, so a step is an element or a row: see [Looping over a tensor](tensors.md#looping-over-a-tensor).
 
 A `HashMap` or `BTreeMap` iterates entry by entry in the same three modes. Each pass yields a `(key, value)` pair, which a pair head takes apart:
 

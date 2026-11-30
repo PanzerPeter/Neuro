@@ -1349,9 +1349,14 @@ pub enum TypeError {
     NotIndexable { found: Type, span: Span },
 
     #[error(
-        "cannot iterate over a value of type {found}: a `for` head must be a range, an array, a `Vec<T>`, a `&[T]`, a map, or a type implementing `IntoIterator` or `Iterator`"
+        "cannot iterate over a value of type {found}: a `for` head must be a range, an array, a `Vec<T>`, a `&[T]`, a map, a tensor, or a type implementing `IntoIterator` or `Iterator`"
     )]
     NotIterable { found: Type, span: Span },
+
+    #[error(
+        "cannot iterate over a value of type {found}: a `for` over a tensor walks its leading axis, and a rank-0 tensor has none; read its element with `.item()`"
+    )]
+    TensorLoopRankZero { found: Type, span: Span },
 
     #[error(
         "a `for` head binding a pair `(a, b)` needs a two-element tuple item, and this head yields {found}; add `.enumerate()` to the iterable to bind positions, or iterate `.char_indices()` for byte offsets"
@@ -1983,6 +1988,7 @@ impl TypeError {
             | Self::SliceExpectsRange { span, .. }
             | Self::NotIndexable { span, .. }
             | Self::NotIterable { span, .. }
+            | Self::TensorLoopRankZero { span, .. }
             | Self::BorrowedIterableHead { span, .. }
             | Self::PairHeadOverNonPair { span, .. }
             | Self::LoopAdapterNotCallable { span, .. }

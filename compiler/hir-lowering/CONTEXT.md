@@ -407,6 +407,11 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
   their generated code unchanged. A borrowed counted head defines its element binding as
   `&T` / `&mut T` of the head's own mutability (`borrowed_element`), adapters included; the
   backend reads the same rule off the head's type.
+  A tensor head is a counted `ForEach` too. `tensor_row` types the step by the checker's rule
+  (the element at rank 1, otherwise the remaining axes with their names). A by-value tensor head
+  moves into an `__iter_src_N` binding declared in a block around the loop (`hold_loop_source`,
+  `with_loop_source`), adapted or not, so ordinary drop rules release it on every way out and the
+  backend only ever reads the head.
   A map head stays a counted `ForEach` as well, binding the entry by the checker's rule
   (`map_loop_item`). For `m.keys()` / `m.values()` over a map (`map_view_receiver`) the
   iterable is the map itself and `HirStmt::ForEach::view` names the half bound, which an

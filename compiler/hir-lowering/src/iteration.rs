@@ -109,6 +109,24 @@ impl Lowerer {
         HirExpr::new(kind, ty, span)
     }
 
+    /// The declaration of a generated `__iter_src_N` binding that owns `value` for a
+    /// loop, and the read of it the loop's head becomes.
+    pub(crate) fn hold_loop_source(&mut self, value: HirExpr) -> (HirStmt, HirExpr) {
+        self.protocol_counter += 1;
+        let name = format!("__iter_src_{}", self.protocol_counter);
+        let (ty, span) = (value.ty.clone(), value.span);
+        self.define(name.clone(), ty.clone());
+        let read = variable(&name, ty.clone(), span);
+        let declaration = HirStmt::VarDecl {
+            name,
+            ty,
+            init: Some(value),
+            mutable: false,
+            span,
+        };
+        (declaration, read)
+    }
+
     /// `operand` itself when it is not an owned `string` built in place, and otherwise a
     /// read of the `__iter_src_N` binding it is moved into.
     fn hoist_temporary_string(&mut self, operand: HirExpr, prelude: &mut Vec<HirStmt>) -> HirExpr {
@@ -126,17 +144,9 @@ impl Lowerer {
         if !built {
             return self.hoist_borrowed_temporaries(operand, prelude);
         }
-        self.protocol_counter += 1;
-        let name = format!("__iter_src_{}", self.protocol_counter);
-        let (ty, span) = (operand.ty.clone(), operand.span);
-        prelude.push(HirStmt::VarDecl {
-            name: name.clone(),
-            ty: ty.clone(),
-            init: Some(operand),
-            mutable: false,
-            span,
-        });
-        variable(&name, ty, span)
+        let (declaration, read) = self.hold_loop_source(operand);
+        prelude.push(declaration);
+        read
     }
 
     /// Whether `ty` iterates through the protocol rather than as a built-in sequence.

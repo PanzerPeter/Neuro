@@ -11,6 +11,7 @@ use inkwell::module::Linkage;
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 
 use inkwell::AddressSpace;
+use inkwell::types::BasicType;
 
 use crate::codegen::alias::MemoryClass;
 use crate::codegen::context::{ALIGNED_ALLOC_FN, CodegenContext};
@@ -50,6 +51,7 @@ const DLPACK_LANES: u64 = 1;
 /// the second, which returns its buffer to the GPU runtime.
 const DLPACK_DELETER_FN: &str = "__neuro_dlpack_deleter";
 const DLPACK_DEVICE_DELETER_FN: &str = "__neuro_dlpack_device_deleter";
+const DLPACK_VIEW_DELETER_FN: &str = "__neuro_dlpack_view_deleter";
 
 /// Where a tensor's elements live, which decides its handle's `device` field and deleter.
 #[derive(Clone, Copy)]
@@ -65,6 +67,9 @@ pub(crate) enum TensorHome<'ctx> {
 enum DataRelease<'ctx> {
     Host(FunctionValue<'ctx>),
     Device(FunctionValue<'ctx>),
+    /// A view: the buffer, the shape arrays and the handle's own storage all belong to
+    /// someone else.
+    Borrowed,
 }
 
 /// Field indices into `DLManagedTensorVersioned`, mirroring the C header's order.
@@ -972,6 +977,96 @@ impl<'ctx> CodegenContext<'ctx> {
         self.define_dlpack_deleter(DLPACK_DEVICE_DELETER_FN, DataRelease::Device(release_data))
     }
 
+    /// Describe, in `storage` (a [`dlpack_tensor_storage_type`] slot the caller holds),
+    /// row `position` of the tensor behind `parent`: `rank` axes starting `stride`
+    /// elements per position into the same buffer. The row is row-major and contiguous,
+    /// so its shape and strides are the parent's past the leading axis, and nothing is
+    /// allocated or copied. The view lives as long as `storage` and `parent` do, and its
+    /// deleter releases neither.
+    ///
+    /// [`dlpack_tensor_storage_type`]: crate::type_mapping::TypeMapper::dlpack_tensor_storage_type
+    pub(crate) fn build_tensor_view(
+        &mut self,
+        storage: PointerValue<'ctx>,
+        parent: PointerValue<'ctx>,
+        element: inkwell::types::BasicTypeEnum<'ctx>,
+        rank: usize,
+        stride: IntValue<'ctx>,
+        position: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let handle_ty = self.type_mapper.dlpack_managed_tensor_type();
+        // Version, flags, device and dtype are the parent's.
+        let described = self
+            .builder
+            .build_load(handle_ty, parent, "tensor.view.parent")?;
+        self.builder.build_store(storage, described)?;
+
+        let element_bytes = element
+            .size_of()
+            .ok_or_else(|| CodegenError::InternalError("a tensor element has no size".into()))?;
+        let bytes = self
+            .builder
+            .build_int_mul(stride, element_bytes, "tensor.view.bytes")?;
+        let control = self.init_dlpack_control_block(storage, bytes)?;
+        self.store_handle_field(handle_ty, storage, &[FIELD_MANAGER_CTX], control.into())?;
+
+        let deleter = match self.module.get_function(DLPACK_VIEW_DELETER_FN) {
+            Some(existing) => existing,
+            None => self.define_dlpack_deleter(DLPACK_VIEW_DELETER_FN, DataRelease::Borrowed)?,
+        };
+        self.store_handle_field(
+            handle_ty,
+            storage,
+            &[FIELD_DELETER],
+            deleter.as_global_value().as_pointer_value().into(),
+        )?;
+
+        let start = self
+            .builder
+            .build_int_mul(position, stride, "tensor.view.start")?;
+        let data = self.load_dlpack_data(parent)?;
+        // SAFETY: the loop holds `position` below the leading extent, so `start` stays
+        // inside the parent's buffer. The address is computed, never dereferenced here,
+        // which is what makes it valid for device memory too.
+        let row = unsafe {
+            self.builder
+                .build_in_bounds_gep(element, data, &[start], "tensor.view.data")?
+        };
+        self.store_handle_field(
+            handle_ty,
+            storage,
+            &[FIELD_DL_TENSOR, FIELD_DATA],
+            row.into(),
+        )?;
+        self.store_handle_field(
+            handle_ty,
+            storage,
+            &[FIELD_DL_TENSOR, FIELD_NDIM],
+            self.context.i32_type().const_int(rank as u64, false).into(),
+        )?;
+        let ptr_type = self.context.ptr_type(AddressSpace::default());
+        for field in [FIELD_SHAPE, FIELD_STRIDES] {
+            let array_field =
+                self.handle_field_ptr(handle_ty, parent, &[FIELD_DL_TENSOR, field])?;
+            let array = self
+                .builder
+                .build_load(ptr_type, array_field, "tensor.view.array")?
+                .into_pointer_value();
+            // SAFETY: the parent has `rank + 1` axes, so each of its arrays holds one slot
+            // past the first for every axis of the view.
+            let inner = unsafe {
+                self.builder.build_in_bounds_gep(
+                    self.context.i64_type(),
+                    array,
+                    &[self.context.i64_type().const_int(1, false)],
+                    "tensor.view.inner",
+                )?
+            };
+            self.store_handle_field(handle_ty, storage, &[FIELD_DL_TENSOR, field], inner.into())?;
+        }
+        Ok(())
+    }
+
     fn define_dlpack_deleter(
         &mut self,
         name: &str,
@@ -994,6 +1089,13 @@ impl<'ctx> CodegenContext<'ctx> {
             .into_pointer_value();
         // A derivative cannot outlive the parameter it belongs to: the slot owns it.
         self.release_derivatives(handle)?;
+        if matches!(release_data, DataRelease::Borrowed) {
+            self.builder.build_return(None)?;
+            if let Some(block) = saved_block {
+                self.builder.position_at_end(block);
+            }
+            return Ok(function);
+        }
         let data = self.load_dlpack_data(handle)?;
         let free_fn = self.release_fn()?;
         match release_data {
@@ -1005,6 +1107,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 self.builder
                     .build_call(release, &[data.into(), index.into()], "")?;
             }
+            DataRelease::Borrowed => {}
         }
         let shape_block = self.control_shape_block(handle)?;
         self.builder

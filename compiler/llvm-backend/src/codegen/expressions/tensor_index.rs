@@ -50,7 +50,7 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Element `base` of `handle`'s buffer. A device tensor's element is copied to the
     /// host on its own, after every kernel queued before it.
-    fn read_tensor_element(
+    pub(crate) fn read_tensor_element(
         &mut self,
         handle: PointerValue<'ctx>,
         elem_llvm: BasicTypeEnum<'ctx>,
@@ -82,7 +82,7 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Store `value` into element `base` of `handle`'s buffer, copying it over on its own
     /// for a device tensor.
-    fn write_tensor_element(
+    pub(crate) fn write_tensor_element(
         &mut self,
         handle: PointerValue<'ctx>,
         elem_llvm: BasicTypeEnum<'ctx>,
@@ -120,7 +120,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// The DLPack handle a tensor receiver lowers to, evaluated exactly once, so a caller
     /// that has to release the receiver afterwards does not re-lower the expression to
     /// recover it.
-    pub(super) fn tensor_receiver_handle(
+    pub(crate) fn tensor_receiver_handle(
         &mut self,
         object: &HirExpr,
         source_ty: &Type,

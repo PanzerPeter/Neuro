@@ -90,6 +90,37 @@ impl TypeChecker {
         }
     }
 
+    /// What one step of a `for` over a tensor binds, along its leading axis: an element
+    /// of a rank-1 tensor, otherwise the tensor of the remaining axes, in the head's
+    /// receiver mode. A rank-0 tensor has no axis to walk, and a splice no known rank.
+    pub(crate) fn tensor_loop_item(
+        &mut self,
+        iterable: &Expr,
+        iterable_ty: &Type,
+        element: Type,
+        shape: &[TensorAxis],
+    ) -> Option<Type> {
+        let span = iterable.span();
+        if self.reject_splice(shape, "a `for` head", iterable_ty.referent(), span) {
+            return None;
+        }
+        let item = match shape {
+            [] => {
+                self.record_error(TypeError::TensorLoopRankZero {
+                    found: iterable_ty.referent().clone(),
+                    span,
+                });
+                return None;
+            }
+            [_] => element,
+            [_, rest @ ..] => Type::Tensor {
+                element: Box::new(element),
+                shape: rest.to_vec(),
+            },
+        };
+        Some(self.counted_loop_item(iterable, iterable_ty, item))
+    }
+
     /// Check one axis argument against that axis's extent.
     ///
     /// `None` means the argument was rejected, so the whole index has no type; a

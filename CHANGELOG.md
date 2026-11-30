@@ -11,6 +11,24 @@ means.
 
 ## [Unreleased]
 
+## [5.60.0] - 2026-11-30
+
+### Added
+
+- A tensor is a `for` head. The loop walks its leading axis: `for x in &v` over a rank-1 tensor
+  binds each element, and `for row in &m` over a higher rank binds each row as a tensor of the
+  remaining axes. `&t` lends each step. `&mut t` lends it mutably, and writes reach the tensor on
+  every way out of the step. A bare `t` consumes the tensor and hands over each element or row as
+  an owned value. `*row = u` replaces a whole row. `.enumerate()`, `.map` and `.filter` apply,
+  and device tensors are walked where they live. A borrowed step cannot leave its iteration.
+
+### Fixed
+
+- A `&mut` reference written bare as a loop head is now borrowed for the loop. With
+  `v: &mut Vec<i32>`, `for x in v { v.push(1) }` compiled and could read freed memory; the body
+  can no longer use `v`. The same holds for a map reached through such a reference, where
+  `m.keys()` and `m.values()` still let the body read `m`.
+
 ## [5.59.1] - 2026-11-30
 
 ### Fixed

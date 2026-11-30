@@ -508,6 +508,12 @@ loop.
   is what keeps `func f() -> i32 { loop { ... return x } }` valid now that a trailing `loop` is
   checked as the implicit return.
 
+- **Reference heads.** A `&mut` binding passed bare as a head is reborrowed for the loop
+  (`hold_head_reborrow`, a reborrow held by the loop binding), so the body can neither read it
+  nor reach it through a method or an argument. Under a `m.keys()` / `m.values()` view the
+  reborrow is shared: reading `m` is accepted and writing through it is not. A `&place` head needs
+  no rule of its own, since the borrow expression holds the place.
+
 - **Enumerated heads.** `for (i, x) in xs.enumerate()` reaches the checker as `Stmt::ForRange` /
   `Stmt::ForEach` with `index: Some(_)`: the parser resolves the adapter, so nothing here checks a
   method call. `define_loop_index` binds it as `u64` (matching `.len()` and the index expression,
@@ -1840,6 +1846,13 @@ compiler-known nominal type, never `Copy` and always move-tracked.
 - Raw float keys are rejected toward `OrderedF32` / `OrderedF64` (IEEE-754 `<` is a partial
   order); a struct key requires `PartialEq` plus `Hashable` (hashed), derived or by hand, or
   `PartialEq` plus `impl Comparable` (ordered).
+- **Tensor heads.** `tensor_loop_item` (`tensor_index.rs`) types a step along the leading
+  axis: the element at rank 1, otherwise the tensor of the remaining axes, then the head's
+  receiver mode through `counted_loop_item`. Rank 0 is `TensorLoopRankZero` and a `..S` splice
+  `TensorSpliceRank`, as for indexing. A borrowed head lends a value that exists for one
+  step, so `hold_step_borrow` declares a body-scope symbol named `x (one loop step)`, which no
+  program can spell, and makes the loop binding borrow it. The ordinary escape rules then refuse
+  storing, pushing or returning anything derived from the step.
 - **Map heads.** A `HashMap` / `BTreeMap` `for` head binds its entry by receiver mode
   (`map_loop_item`): `(K, V)` by value, recording the move; `(&K, &V)` through `&m`; `(&K, &mut V)`
   through `&mut m`, a key never lent mutably. `m.keys()` / `m.values()` over a map place

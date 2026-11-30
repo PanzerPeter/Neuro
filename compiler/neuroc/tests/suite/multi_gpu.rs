@@ -19,7 +19,7 @@ use crate::compile_harness::CompileTest;
 const VIOLATION: &str = "fake-cuda: violation";
 
 /// Build the fake driver as `libcuda.so.1` in `dir`, beside the program under test.
-fn build_fake_driver(dir: &Path) {
+pub(crate) fn build_fake_driver(dir: &Path) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/fake_libcuda.c");
     let status = Command::new("cc")
         .args(["-shared", "-fPIC", "-o"])
@@ -40,7 +40,7 @@ fn compile(test: &CompileTest, source: &str) -> PathBuf {
     test.compile(&path).expect("a multi-GPU program compiles")
 }
 
-fn run_on_fake(exe: &Path, devices: u32) -> Output {
+pub(crate) fn run_on_fake(exe: &Path, devices: u32) -> Output {
     Command::new(exe)
         .env(
             "LD_LIBRARY_PATH",
@@ -51,7 +51,7 @@ fn run_on_fake(exe: &Path, devices: u32) -> Output {
         .expect("the program should start")
 }
 
-fn assert_no_violation(output: &Output) -> String {
+pub(crate) fn assert_no_violation(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(!stderr.contains(VIOLATION), "{stderr}");
     stderr

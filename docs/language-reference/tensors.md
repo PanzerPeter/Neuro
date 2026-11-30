@@ -296,6 +296,37 @@ An index that leaves an axis standing produces a fresh tensor rather than naming
 
 `.flat(i)` reads the element at row-major position `i`, whatever the rank. On the tensor above, `t.flat(5)` is `t[1, 1]`. The position is a `u64` and is bounds-checked against the element count. Like an index, it reads through a borrow and moves nothing. The shape must be static, since the extents turn a position into one index per axis.
 
+## Looping over a tensor
+
+A tensor is a `for` head. The loop walks its leading axis: a step of a rank-1 tensor is one element, and a step of a higher rank is a row, a tensor of the remaining axes with their extents and names.
+
+```neuro
+mut weights: Tensor<f32, [2, 3]> = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+
+for row in &weights {          // row: &Tensor<f32, [3]>, weights stays usable
+    println("{row.sum()}")
+}
+for row in &mut weights {      // row: &mut Tensor<f32, [3]>
+    row[0] = 0.0               // writes one element of weights
+    *row = row * row           // replaces the whole row
+}
+for (i, row) in weights.enumerate() {   // row: Tensor<f32, [3]>, weights is consumed
+    for x in row {                      // x: f32
+        println("{i}: {x}")
+    }
+}
+```
+
+- `for x in &t` lends each step, as `&T` or `&Tensor<T, S>`. `for x in &mut t` lends it mutably, and needs a `mut` binding. `for x in t` consumes `t` and hands over each element, or a copy of each row, as an owned value.
+- A borrowed step lasts one iteration. Storing it outside the body, pushing it into an outer `Vec` or returning it is refused. Keep a row with `.clone()`.
+- A write through a `&mut` step reaches the tensor however the step ends, `break`, `continue`, `return` and `?` included. `*row = u` copies the elements of `u` into the row. On a dynamic axis, an extent of `u` that differs from the row's panics.
+- The head is borrowed for the whole loop. The body cannot store into it, and during a `&mut` loop cannot read it.
+- `.enumerate()`, `.map(f)` and `.filter(p)` apply as on any head. A tensor head takes no `.rev()` or `.step(n)` and has no `.iter()`: loop over a range and index for another order.
+- A device tensor is walked where it lives. A row stays on its GPU, and an element is copied to the host one at a time.
+- A rank-0 tensor has no axis to walk, and a shape holding a `..S` splice has no known rank, so neither is a head. A `@grad` or `@kernel` body loops over a range and indexes instead.
+
+[examples/tensors/tensor_loops.nr](../../examples/tensors/tensor_loops.nr) runs these forms.
+
 ## Shape generics
 
 A tensor extent may be a **generic parameter** rather than a literal, so one function serves every shape it is written for. A bare name in a shape position is a size parameter (see [Size and Const Parameters](generics-and-traits.md#size-and-const-parameters)). It is a compile-time `u64`, inferred from the shape of the argument the caller passes, and each distinct set of extents is monomorphized into its own specialization.

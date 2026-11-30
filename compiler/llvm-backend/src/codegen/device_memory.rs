@@ -724,7 +724,7 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    fn ptr(&self) -> inkwell::types::PointerType<'ctx> {
+    pub(crate) fn ptr(&self) -> inkwell::types::PointerType<'ctx> {
         self.context.ptr_type(AddressSpace::default())
     }
 

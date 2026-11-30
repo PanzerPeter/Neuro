@@ -329,6 +329,14 @@ impl<'ctx> CodegenContext<'ctx> {
                 let ty = ty.clone();
                 self.emit_captured_drop(storage_ptr, &ty)?
             }
+            DropTarget::TensorElementWriteBack(element) => {
+                let element = element.clone();
+                self.emit_tensor_element_write_back(storage_ptr, &element)?
+            }
+            DropTarget::TensorRowWriteBack(row_ty, offset) => {
+                let (row_ty, offset) = (row_ty.clone(), *offset);
+                self.emit_tensor_row_write_back(storage_ptr, &row_ty, offset)?
+            }
             DropTarget::Aggregate => {
                 return Err(CodegenError::InternalError(
                     "a holder with no release of its own reached the destructor path".to_string(),

@@ -5,6 +5,47 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-183: a closure may store its reference parameter into a captured holder
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (closure bodies, the borrow holder walk)
+- **Severity**: critical. A program the compiler accepts reads freed memory
+
+**Minimal repro**
+
+```neuro
+func main() -> i32 {
+    mut held: Vec<&i32> = Vec::new()
+    {
+        val keep = |x: &i32| -> i32 {
+            held.push(x)
+            1
+        }
+        {
+            val local = 5
+            val _kept = keep(&local)
+        }
+    }
+    val other = 77
+    println("{*held[0]} {other}")
+    0
+}
+```
+
+Expected: the `push` refused, since `held` outlives what `x` borrows. Observed: it compiles and
+`held[0]` points at `local` after its block has ended. A `for`-head adapter closure does the same
+with the element or tensor row it is handed (`for k in (&v).map(|s: &i32| -> i32 { ... })`),
+and reading `held` afterwards prints garbage.
+
+**Root cause**: not yet confirmed in the code. A closure's reference parameter appears to carry
+no origin the escape rules count as shorter lived than a captured binding.
+
+**Workaround**: copy the value out of the parameter before storing it.
+
+**Fix sketch**: inside a closure body, treat what a reference parameter borrows as local to that
+body, so a store of it into a captured holder is the ordinary `BorrowOutlivesPlace`. A closure
+whose signature should let a parameter reach a capture would need a lifetime to say so.
+
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed

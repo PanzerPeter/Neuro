@@ -1,0 +1,10 @@
+row 0 sums to 10
+row 1 sums to 30
+row 2 sums to 20
+largest row sum  = 30
+centred          = -1.0 -5.0 -2.0
+weights          = 30 11 42 13
+grid corner      = 5
+odd squares      = 290
+kept rows        = 2, first starts with 9
+answer           = 33

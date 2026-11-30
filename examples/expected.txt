@@ -86,6 +86,7 @@ system/weights.nr                0
 tensors/tensor_construction.nr        6
 tensors/tensor_dynamic_shapes.nr      42
 tensors/tensor_indexing.nr            44
+tensors/tensor_loops.nr               33
 tensors/tensor_named_dimensions.nr    33
 tensors/tensor_operators.nr           36
 tensors/tensor_matmul.nr              4
@@ -219,6 +220,7 @@ integration/tensors/optimizer_step.nr               32
 integration/tensors/precision_sweep.nr              2
 integration/tensors/ranked_batch.nr                 130
 integration/tensors/replay_buffer.nr                79
+integration/tensors/streaming_stats.nr              71
 
 # --- integration/ownership: moves, borrows, Drop and owned text -------------
 integration/ownership/batch_arena.nr                4
