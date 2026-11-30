@@ -1,4 +1,6 @@
 name: Release
+# The cron and push runs only keep the cache below filled and publish nothing.
+run-name: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'Refresh LLVM prefix cache' || '' }}
 
 # Builds the prebuilt Linux `neuroc` and attaches it to a GitHub Release, once it has
 # compiled and run every example in containers that hold nothing but a C compiler.
@@ -9,8 +11,9 @@ name: Release
 # builds the sources at `tag`, and attaches to that tag's existing release.
 #
 # The static LLVM + MLIR prefix takes about two hours to build, so it is cached.
-# A cache saved under a tag is visible to that tag alone, and one unused for a week is
-# evicted. The toolchain job therefore also runs on the default branch weekly and
+# A cache saved under a tag is visible to that tag alone, and one unused for seven days
+# is evicted. The toolchain job therefore also runs on the default branch twice a week
+# (GitHub starts cron runs hours late, so a weekly one lands past the limit) and
 # whenever the recipe changes, which keeps a copy every release run can restore.
 on:
   release:
@@ -28,7 +31,7 @@ on:
     branches: [main]
     paths: [tools/release/build-prefix.sh]
   schedule:
-    - cron: "17 3 * * 1"
+    - cron: "17 3 * * 1,4"
 
 permissions:
   contents: read

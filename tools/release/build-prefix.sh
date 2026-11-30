@@ -50,7 +50,9 @@ cmake -S "$work/$src/llvm" -B "$work/build" -G Ninja \
   -DLLVM_INCLUDE_DOCS=OFF \
   -DLLVM_PARALLEL_LINK_JOBS=2
 
-cmake --build "$work/build" --target install
+# One job per core: Ninja's default of cores + 2 runs a 16 GB hosted runner out of
+# memory on the MLIR sources.
+cmake --build "$work/build" --target install --parallel "$(nproc)"
 cmake --build "$work/build" --target llvm-config
 install -Dm755 "$work/build/bin/llvm-config" "$prefix/bin/llvm-config"
 

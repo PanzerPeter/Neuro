@@ -11,6 +11,16 @@ means.
 
 ## [Unreleased]
 
+## [5.59.1] - 2026-11-30
+
+### Fixed
+
+- The scheduled run that keeps the release build's LLVM + MLIR prefix cached now runs twice a
+  week. A weekly run that GitHub started late found the cache already evicted.
+- Rebuilding that prefix compiles one file per core, so it no longer runs the hosted runner out
+  of memory.
+- Cache runs are listed as "Refresh LLVM prefix cache", not as releases.
+
 ## [5.59.0] - 2026-11-29
 
 ### Added
