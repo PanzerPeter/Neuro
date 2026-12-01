@@ -543,3 +543,91 @@ func run() -> i64 {
     // both: 5 + 5 + 5 + 1; scoped: 5 + 2; back: 5 + 5; shared: 5 + 5
     assert_eq!(exit, 16 + 7 + 10 + 10);
 }
+
+#[test]
+fn regression_bug_183_a_closure_parameter_cannot_reach_a_capture() {
+    let test = CompileTest::new();
+    let message = "closure parameter 'x' does not live long enough";
+    refused(
+        &test,
+        "bug_183_push.nr",
+        r#"
+func main() -> i32 {
+    mut held: Vec<&i32> = Vec::new()
+    {
+        val keep = |x: &i32| -> i32 {
+            held.push(x)
+            1
+        }
+        {
+            val local = 5
+            val _kept = keep(&local)
+        }
+    }
+    *held[0]
+}
+"#,
+        message,
+    );
+    refused(
+        &test,
+        "bug_183_assign.nr",
+        r#"
+func main() -> i32 {
+    val outer = 1
+    mut r: &i32 = &outer
+    {
+        mut set = |x: &i32| { r = x }
+        {
+            val local = 5
+            set(&local)
+        }
+    }
+    *r
+}
+"#,
+        message,
+    );
+    refused(
+        &test,
+        "bug_183_adapter.nr",
+        r#"
+func main() -> i32 {
+    mut held: Vec<&i32> = Vec::new()
+    val v = [1, 2, 3]
+    for k in (&v).map(|x: &i32| -> i32 {
+        held.push(x)
+        1
+    }) {
+        println("{k}")
+    }
+    held.len() as i32
+}
+"#,
+        message,
+    );
+    // Returned from the closure, or held by a binding the closure body declares, the
+    // parameter stays within its call.
+    let exit = test.run_leak_checked(
+        "bug_183_legal.nr",
+        r#"
+func main() -> i32 {
+    val f = |x: &i32| -> &i32 { x }
+    val g = |x: &i32| -> &i32 {
+        val y = x
+        y
+    }
+    val sum = |x: &i32, y: &i32| -> i32 {
+        mut tmp: Vec<&i32> = Vec::new()
+        tmp.push(x)
+        tmp.push(y)
+        *tmp[0] + *tmp[1]
+    }
+    val a = 4
+    val b = 5
+    *f(&a) + *g(&b) + sum(&a, &b)
+}
+"#,
+    );
+    assert_eq!(exit, 4 + 5 + 9);
+}

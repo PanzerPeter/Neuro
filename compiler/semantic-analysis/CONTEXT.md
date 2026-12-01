@@ -1420,6 +1420,14 @@ second place beside it, one `is_local_to_function` always counts as local (`is_f
 `inherit_borrows` carries it to every copy. A literal in an escape walk needs none of this: any
 entry in `borrowing_closures` is refused, and its reads are checked as bindings.
 
+A closure's parameter whose type holds a reference borrows its argument for one call only. It
+carries a `'closure` origin mark (`hold_closure_param_origin`) placed in the parameter scope, so a
+capture (a holder declared outside the closure) that takes it outlives the mark:
+`refuse_outliving_borrows` reports `ClosureParamOutlivesCall` for `held.push(x)`, `r = x` or
+`slot = Some(x)`. A binding the body declares is deeper and may hold it, and
+`borrows_from_scope` skips the mark, so the closure may return its parameter. A function-valued
+parameter carries no mark: a plain function passed in holds nothing.
+
 `refuse_dying_borrows` is the rule for a value leaving a scope (`BorrowLeavesScope`), run with the
 scope still open, since afterwards a name means nothing or an outer shadowed binding. It runs on a
 block's tail (`check_block_expr_type`), an arm's body and a closure's result. A place reached through

@@ -241,6 +241,15 @@ pub(crate) fn param_origin(place: &str) -> Option<&str> {
     place.strip_prefix(PARAM_ORIGIN_PREFIX)
 }
 
+/// Where a [`SymbolTable::hold_closure_param_origin`] place starts. `'` is in no source name.
+const CLOSURE_PARAM_PREFIX: &str = "'closure ";
+
+/// The closure parameter a [`SymbolTable::hold_closure_param_origin`] place stands for, if
+/// `place` is one.
+pub(crate) fn closure_param_origin(place: &str) -> Option<&str> {
+    place.strip_prefix(CLOSURE_PARAM_PREFIX)
+}
+
 /// One binding's transient borrow counts at one sub-place, captured so alternative paths
 /// (the arms of a `match`) can each start from the same state.
 #[derive(Debug, Clone)]
@@ -532,6 +541,24 @@ impl SymbolTable {
         }
     }
 
+    /// Mark `param`, a closure's parameter, as carrying a borrow that lasts for one call of
+    /// the closure. The mark stands in the parameter's scope, so a holder declared outside
+    /// the closure (a capture) that takes it outlives it, and [`Self::borrows_outliving`]
+    /// reports that. Like [`Self::hold_param_origin`]'s mark, it freezes nothing.
+    pub(crate) fn hold_closure_param_origin(&mut self, param: &str) {
+        let Some(scope) = self.defining_depth(param) else {
+            return;
+        };
+        if let Some(info) = self.lookup_mut(param) {
+            info.borrows.push(BorrowProvenance {
+                place: format!("{CLOSURE_PARAM_PREFIX}{param}"),
+                path: String::new(),
+                scope,
+                exclusive: false,
+            });
+        }
+    }
+
     /// The places `holder` borrows exclusively, each with the index of the scope that
     /// defines it: what a closure captured by `&mut`, where a call through it can store.
     pub(crate) fn exclusive_borrows(&self, holder: &str) -> Vec<(String, usize)> {
@@ -659,7 +686,10 @@ impl SymbolTable {
             .map(|info| {
                 info.borrows
                     .iter()
-                    .filter(|prov| prov.scope >= floor)
+                    // What a closure parameter borrows outlives the closure body.
+                    .filter(|prov| {
+                        prov.scope >= floor && closure_param_origin(&prov.place).is_none()
+                    })
                     .map(|prov| prov.place.clone())
                     .collect()
             })

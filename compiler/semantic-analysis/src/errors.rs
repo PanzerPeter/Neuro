@@ -1304,6 +1304,15 @@ pub enum TypeError {
     },
 
     #[error(
+        "closure parameter '{param}' does not live long enough: it borrows its argument for one call of the closure only, and '{holder}' outlives that call; store a copy of the value instead"
+    )]
+    ClosureParamOutlivesCall {
+        param: String,
+        holder: String,
+        span: Span,
+    },
+
+    #[error(
         "'{place}' does not live long enough: this value holds a borrow of it and leaves the scope that declares it; move '{place}' out of the block, or take it by value with `move`"
     )]
     BorrowLeavesScope { place: String, span: Span },
@@ -1978,6 +1987,7 @@ impl TypeError {
             | Self::CannotAssignWhileBorrowed { span, .. }
             | Self::ReturnsReferenceToLocal { span, .. }
             | Self::BorrowOutlivesPlace { span, .. }
+            | Self::ClosureParamOutlivesCall { span, .. }
             | Self::BorrowLeavesScope { span, .. }
             | Self::StoresReferenceToLocal { span, .. }
             | Self::ReturnsBorrowOfUnnamedLifetime { span, .. }

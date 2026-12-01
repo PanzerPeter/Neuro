@@ -11,6 +11,16 @@ means.
 
 ## [Unreleased]
 
+## [5.60.1] - 2026-12-01
+
+### Fixed
+
+- A closure can no longer store its reference parameter in a binding it captures (BUG-183).
+  `held.push(x)`, `r = x` or `slot = Some(x)` inside `|x: &i32| { ... }` compiled and left the
+  capture pointing at an argument that died after the call; each is now refused with "closure
+  parameter 'x' does not live long enough". The same holds for a `for`-head adapter's closure.
+  A closure may still return its parameter or hold it in a binding its body declares.
+
 ## [5.60.0] - 2026-11-30
 
 ### Added

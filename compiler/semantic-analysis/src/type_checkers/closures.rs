@@ -149,6 +149,11 @@ impl TypeChecker {
                 });
             }
             self.bind_function_param(&p.name.name, ty);
+            // A function value is left out: one passed in may be a plain function, and a
+            // capture it would carry is a separate gap.
+            if self.type_holds_reference(ty) {
+                self.symbols.hold_closure_param_origin(&p.name.name);
+            }
         }
 
         // A block body is checked like a function body (a trailing expression is the

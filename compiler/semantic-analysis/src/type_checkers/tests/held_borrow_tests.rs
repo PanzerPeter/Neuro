@@ -268,3 +268,57 @@ fn a_type_lifetime_must_be_declared() {
     let errors = semantic_errors("enum E<'a> { A(&'a string) }\nfunc main() -> i32 { 0 }");
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+fn escapes(errors: &[TypeError], param: &str, holder: &str) -> bool {
+    errors.iter().any(|e| {
+        matches!(e, TypeError::ClosureParamOutlivesCall { param: p, holder: h, .. }
+            if p == param && h == holder)
+    })
+}
+
+#[test]
+fn regression_bug_183_a_closure_reference_parameter_may_not_reach_a_capture() {
+    let errors = errors_of(
+        "func main() -> i32 {
+    mut held: Vec<&string> = Vec::new()
+    mut slot: Option<&string> = Option::None
+    val outer = \"o\"
+    mut r: &string = &outer
+    mut boxes: Vec<H> = Vec::new()
+    mut keep = |x: &string| -> i32 {
+        held.push(x)
+        slot = Option::Some(x)
+        r = x
+        boxes.push(H { r: x })
+        1
+    }
+    val s = \"hi\"
+    keep(&s)
+}",
+    );
+    for holder in ["held", "slot", "r", "boxes"] {
+        assert!(escapes(&errors, "x", holder), "{holder}: {errors:?}");
+    }
+}
+
+#[test]
+fn regression_bug_183_a_closure_may_return_or_locally_hold_its_parameter() {
+    let errors = errors_of(
+        "func main() -> i32 {
+    val f = |x: &string| -> &string { x }
+    val g = |x: &string| -> &string {
+        val y = x
+        y
+    }
+    val n = |x: &string, y: &string| -> i32 {
+        mut tmp: Vec<&string> = Vec::new()
+        tmp.push(x)
+        tmp.push(y)
+        tmp.len() as i32
+    }
+    val s = \"hi\"
+    f(&s).len() as i32 + g(&s).len() as i32 + n(&s, &s)
+}",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+}
