@@ -149,10 +149,13 @@ impl TypeChecker {
                 });
             }
             self.bind_function_param(&p.name.name, ty);
-            // A function value is left out: one passed in may be a plain function, and a
-            // capture it would carry is a separate gap.
             if self.type_holds_reference(ty) {
                 self.symbols.hold_closure_param_origin(&p.name.name);
+            }
+            // A function value passed in may be a plain function, so its store is judged
+            // per call instead.
+            if self.holds_function_value(ty) {
+                self.symbols.hold_fn_param_origin(&p.name.name);
             }
         }
 
@@ -188,6 +191,15 @@ impl TypeChecker {
         };
         self.move_closure_result(body);
 
+        let param_scope = self.symbols.depth() - 1;
+        let sinks: Vec<(String, usize)> = params
+            .iter()
+            .flat_map(|p| {
+                self.symbols
+                    .take_fn_param_escapes(&p.name.name, param_scope)
+            })
+            .collect();
+
         self.pop_scope();
         self.current_function_return_type = saved_return;
         self.flow_governs_returns = saved_governs;
@@ -209,6 +221,11 @@ impl TypeChecker {
             },
             span,
         );
+        // A capture taken by value is the closure's own: the closure holds what is stored.
+        if sinks.iter().any(|(name, _)| capture.by_value(name)) {
+            self.self_sinking_closures.insert(span);
+        }
+        self.function_sinks.extend(sinks);
         if self.scope_bound_closures.contains(&span) && !in_slot {
             self.record_error(TypeError::ScopeBoundClosureStored { span });
         }

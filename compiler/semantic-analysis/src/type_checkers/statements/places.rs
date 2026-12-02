@@ -5,7 +5,7 @@ use ast_types::{BinaryOp, Expr, Place, TensorIndexArg};
 use shared_types::{Identifier, Span};
 
 use crate::errors::TypeError;
-use crate::symbol_table::{closure_param_origin, param_origin};
+use crate::symbol_table::{closure_param_origin, fn_param_origin, param_origin};
 use crate::type_checkers::backward::gradient_view_root;
 use crate::type_checkers::{OperatorMethod, TypeChecker};
 use crate::types::Type;
@@ -607,6 +607,10 @@ impl TypeChecker {
     /// in a scope `holder` outlives: once that scope closes, `holder` points at nothing.
     pub(crate) fn refuse_outliving_borrows(&mut self, holder: &str, before: usize, span: Span) {
         for place in self.symbols.borrows_outliving(holder, before) {
+            // Judged at each call of the closure, by what its argument borrows.
+            if fn_param_origin(&place).is_some() {
+                continue;
+            }
             let holder = holder.to_string();
             let error = match closure_param_origin(&place) {
                 Some(param) => TypeError::ClosureParamOutlivesCall {

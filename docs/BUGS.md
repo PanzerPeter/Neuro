@@ -5,50 +5,6 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-184: a closure may store a function-valued parameter that borrows into a capture
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (closure bodies, closure calls)
-- **Severity**: critical. A program the compiler accepts reads freed memory
-
-**Minimal repro**
-
-```neuro
-func double(x: i32) -> i32 { x * 2 }
-func main() -> i32 {
-    mut stored: (i32) -> i32 = double
-    {
-        mut set = |f: (i32) -> i32| {
-            stored = f
-        }
-        {
-            val s = "abcdef" + "ghi"
-            set(|x: i32| -> i32 {
-                println("{s}")
-                x
-            })
-        }
-    }
-    println("{stored(1)}")
-    0
-}
-```
-
-Expected: refused, since `stored` outlives `s`, which the argument closure borrows. Observed: it
-compiles, and under AddressSanitizer `stored(1)` is a heap use-after-free reading `s`.
-
-**Root cause**: a closure's function-valued parameter carries no origin, so storing it into a
-capture attaches no borrow, and the call `set(...)` does not see that its argument reaches
-`stored`. Reference parameters are covered by the `'closure` origin mark; function values are
-left out because a plain function passed in holds nothing, and the body cannot tell the two
-apart.
-
-**Workaround**: capture by value (`move`) in the closure passed in.
-
-**Fix sketch**: record on the closure which parameters its body stores into a capture, and at a
-call through it refuse an argument carrying a borrow of a place that dies before that capture
-does. A plain function or a closure that holds no borrow stays accepted.
-
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed

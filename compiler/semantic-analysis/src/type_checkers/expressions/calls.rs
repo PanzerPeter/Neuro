@@ -70,6 +70,12 @@ impl TypeChecker {
                 });
             }
             self.check_call_args(args, &params, span);
+            let callee = ast_types::Expr::Identifier(Identifier {
+                name: func_name.to_string(),
+                span,
+            });
+            let sinks = self.function_sinks_of(&callee);
+            self.hold_stored_function_args(&sinks, args, &params, None, span);
             let lend = self.call_bound_function(func_name, mode, span);
             self.end_lends(lend.into_iter().collect());
             return Some(*ret);
@@ -319,7 +325,77 @@ impl TypeChecker {
         self.end_lends(lends);
         self.check_reborrow_exclusivity(receiver, args, visible_params);
         self.hold_argument_stores(receiver, args, visible_params, span);
+        self.hold_forwarded_arguments(args, visible_params, span);
         found_types
+    }
+
+    /// An argument holding a closure that may store a function value it is called with
+    /// ([`Self::function_sinks_of`]) can be called by the callee with any function value the
+    /// call hands it, so each such store target holds what the other arguments carry.
+    fn hold_forwarded_arguments(&mut self, args: &[Expr], params: &[Type], span: Span) {
+        for (at, arg) in args.iter().enumerate() {
+            let sinks = self.function_sinks_of(arg);
+            self.hold_stored_function_args(&sinks, args, params, Some(at), span);
+        }
+    }
+
+    /// The bindings a call through `callee`, a function value, may store a function-valued
+    /// argument in: what it holds by `&mut` that some closure body stores a function-valued
+    /// parameter in, and the binding holding `callee` itself when the closure keeps the
+    /// argument in a capture it took by value. Read off the borrows, so a copy of the
+    /// closure, or a container or struct holding it, answers the same.
+    pub(crate) fn function_sinks_of(&self, callee: &Expr) -> Vec<String> {
+        let (held, own) = match callee {
+            Expr::Paren(inner, _) => return self.function_sinks_of(inner),
+            // A literal holding the value itself dies with the statement.
+            Expr::Closure { span, .. } => {
+                let held = self
+                    .borrowing_closures
+                    .get(span)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, exclusive)| *exclusive)
+                    .filter_map(|(place, _)| {
+                        let depth = self.symbols.defining_depth(place)?;
+                        Some((place.clone(), depth))
+                    })
+                    .collect();
+                (held, None)
+            }
+            other => {
+                let Some(root) = Self::place_root_name(other) else {
+                    return Vec::new();
+                };
+                let own = self.symbols.is_self_sink(&root).then(|| root.clone());
+                (self.symbols.exclusive_borrows(&root), own)
+            }
+        };
+        held.into_iter()
+            .filter(|sink| self.function_sinks.contains(sink))
+            .map(|(place, _)| place)
+            .chain(own)
+            .collect()
+    }
+
+    /// Make each of `sinks` hold what every function-valued argument but the one at `skip`
+    /// borrows, refusing a borrow of a place that dies before the sink does.
+    pub(crate) fn hold_stored_function_args(
+        &mut self,
+        sinks: &[String],
+        args: &[Expr],
+        params: &[Type],
+        skip: Option<usize>,
+        span: Span,
+    ) {
+        for sink in sinks {
+            let before = self.symbols.borrow_count(sink);
+            for (index, (arg, param)) in args.iter().zip(params).enumerate() {
+                if Some(index) != skip && self.holds_function_value(param) {
+                    self.hold_carried_borrows(sink, arg, param);
+                }
+            }
+            self.refuse_outliving_borrows(sink, before, span);
+        }
     }
 
     /// `args` with each bare `self` a reference parameter takes written as the reborrow it
@@ -1703,6 +1779,8 @@ impl TypeChecker {
                 // place included: the value is the same one a binding would hold.
                 if let Type::Function { params, ret, mode } = expr_ty {
                     let found = self.check_call_args(args, &params, *span);
+                    let sinks = self.function_sinks_of(func);
+                    self.hold_stored_function_args(&sinks, args, &params, None, *span);
                     // A `once` call uses the value up, which a place behind a borrow
                     // cannot give.
                     let lend = match mode {
@@ -1770,6 +1848,10 @@ impl TypeChecker {
         let context = closure_context(callee, arg_types, Type::Unknown);
         let ty = self.check_expr(callee, Some(&context));
         self.function_value_slot = None;
+        if let Some(Type::Function { params, .. }) = &ty {
+            let sinks = self.function_sinks_of(callee);
+            self.hold_stored_function_args(&sinks, args, params, None, span);
+        }
         // The literal runs while its arguments are lent, so its captures meet the lends.
         self.end_lends(lends);
         match ty {

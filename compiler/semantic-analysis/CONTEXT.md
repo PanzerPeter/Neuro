@@ -1425,8 +1425,20 @@ carries a `'closure` origin mark (`hold_closure_param_origin`) placed in the par
 capture (a holder declared outside the closure) that takes it outlives the mark:
 `refuse_outliving_borrows` reports `ClosureParamOutlivesCall` for `held.push(x)`, `r = x` or
 `slot = Some(x)`. A binding the body declares is deeper and may hold it, and
-`borrows_from_scope` skips the mark, so the closure may return its parameter. A function-valued
-parameter carries no mark: a plain function passed in holds nothing.
+`borrows_from_scope` skips the mark, so the closure may return its parameter.
+
+A function-valued parameter may be a plain function that holds nothing, so its store is judged
+per call. It carries a `'fnparam` mark (`hold_fn_param_origin`) that `refuse_outliving_borrows`
+skips. When the closure's body ends, `take_fn_param_escapes` collects the captures that took the
+mark into `function_sinks`. A capture the closure takes by value is its own environment, so the
+literal goes into `self_sinking_closures`, and `hold_carried_borrows` gives a binding holding it
+the `'fnsink` mark (`hold_self_sink`). At a call through a function value, `function_sinks_of`
+reads the callee's root binding: the sinks among its exclusive borrows, plus the binding itself
+when it carries `'fnsink`. Each sink then holds what every function-valued argument carries
+(`hold_stored_function_args`), and a borrow that dies first is `BorrowOutlivesPlace`. Copies,
+containers and structs inherit both the exclusive borrows and the mark, so a call through any of
+them is judged the same way. A call that receives such a closure as an argument may call it with
+the call's other function values, so `hold_forwarded_arguments` applies the same rule to them.
 
 `refuse_dying_borrows` is the rule for a value leaving a scope (`BorrowLeavesScope`), run with the
 scope still open, since afterwards a name means nothing or an outer shadowed binding. It runs on a

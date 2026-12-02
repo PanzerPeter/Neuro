@@ -428,6 +428,9 @@ impl TypeChecker {
                 .hold_reborrow_at(holder, &reference, "", exclusive);
         }
         for span in carried.closures {
+            if self.self_sinking_closures.contains(&span) {
+                self.symbols.hold_self_sink(holder);
+            }
             let borrows = self.borrowing_closures.get(&span).cloned();
             for (place, exclusive) in borrows.into_iter().flatten() {
                 self.symbols.attach_borrow(holder, &place, exclusive);

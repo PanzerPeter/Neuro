@@ -631,3 +631,216 @@ func main() -> i32 {
     );
     assert_eq!(exit, 4 + 5 + 9);
 }
+
+#[test]
+fn regression_bug_184_a_stored_function_parameter_keeps_its_argument_borrow() {
+    let test = CompileTest::new();
+    let message = "'s' does not live long enough";
+    // The same store through an assignment, a `Vec`, an `Option`, a struct field, and a
+    // closure that forwards its own parameter to one that stores it.
+    let stores = [
+        (
+            "assign",
+            "mut stored: (i32) -> i32 = double",
+            "stored = f",
+            "stored(1)",
+        ),
+        (
+            "push",
+            "mut stored: Vec<(i32) -> i32> = Vec::new()",
+            "stored.push(f)",
+            "stored[0](1)",
+        ),
+        (
+            "option",
+            "mut stored: Option<(i32) -> i32> = Option::None",
+            "stored = Option::Some(f)",
+            "match stored { Option::Some(g) => g(1), Option::None => 0 }",
+        ),
+        (
+            "field",
+            "mut stored = H { f: double }",
+            "stored.f = f",
+            "(stored.f)(1)",
+        ),
+    ];
+    for (name, decl, store, read) in stores {
+        for forward in [false, true] {
+            let (call, fwd) = if forward {
+                ("fwd", "mut fwd = |g: (i32) -> i32| { set(g) }")
+            } else {
+                ("set", "")
+            };
+            let source = format!(
+                r#"
+struct H {{ f: (i32) -> i32 }}
+func double(x: i32) -> i32 {{ x * 2 }}
+func main() -> i32 {{
+    {decl}
+    {{
+        mut set = |f: (i32) -> i32| {{
+            {store}
+        }}
+        {fwd}
+        {{
+            val s = "abcdef" + "ghi"
+            {call}(|x: i32| -> i32 {{
+                println("{{s}}")
+                x
+            }})
+        }}
+    }}
+    {read}
+}}
+"#
+            );
+            refused(
+                &test,
+                &format!("bug_184_{name}_{call}.nr"),
+                &source,
+                message,
+            );
+        }
+    }
+    // Reached through a function the closure is handed to, a copy of the closure, an
+    // array holding it, and a capture the closure keeps by value.
+    for (name, source) in [
+        (
+            "via",
+            r#"
+func double(x: i32) -> i32 { x * 2 }
+func apply(g: mut ((i32) -> i32) -> (), f: (i32) -> i32) { g(f) }
+func main() -> i32 {
+    mut stored: (i32) -> i32 = double
+    {
+        mut set = |f: (i32) -> i32| { stored = f }
+        {
+            val s = "abcdef" + "ghi"
+            apply(set, |x: i32| -> i32 {
+                println("{s}")
+                x
+            })
+        }
+    }
+    println("{stored(1)}")
+    0
+}
+"#,
+        ),
+        (
+            "copy",
+            r#"
+func double(x: i32) -> i32 { x * 2 }
+func main() -> i32 {
+    mut stored: (i32) -> i32 = double
+    {
+        mut set = |f: (i32) -> i32| { stored = f }
+        mut other = set
+        {
+            val s = "abcdef" + "ghi"
+            other(|x: i32| -> i32 {
+                println("{s}")
+                x
+            })
+        }
+    }
+    println("{stored(1)}")
+    0
+}
+"#,
+        ),
+        (
+            "array",
+            r#"
+func double(x: i32) -> i32 { x * 2 }
+func main() -> i32 {
+    mut stored: (i32) -> i32 = double
+    {
+        val set = |f: (i32) -> i32| { stored = f }
+        mut fs = [set]
+        {
+            val s = "abcdef" + "ghi"
+            fs[0](|x: i32| -> i32 {
+                println("{s}")
+                x
+            })
+        }
+    }
+    println("{stored(1)}")
+    0
+}
+"#,
+        ),
+        (
+            "own",
+            r#"
+func double(x: i32) -> i32 { x * 2 }
+func main() -> i32 {
+    mut set = {
+        mut stored: (i32) -> i32 = double
+        move |f: (i32) -> i32| -> i32 {
+            val r = stored(1)
+            stored = f
+            r
+        }
+    }
+    {
+        val s = "abcdef" + "ghi"
+        set(|x: i32| -> i32 {
+            println("{s}")
+            x
+        })
+    }
+    println("{set(double)}")
+    0
+}
+"#,
+        ),
+    ] {
+        refused(
+            &test,
+            &format!("bug_184_{name}.nr"),
+            source,
+            "does not live long enough",
+        );
+    }
+    // A plain function, a closure over a binding that outlives the store, and one that
+    // owns what it captures leave nothing to dangle, wherever the store goes.
+    let exit = test.run_leak_checked(
+        "bug_184_legal.nr",
+        r#"
+func double(x: i32) -> i32 { x * 2 }
+func keeper() -> mut ((i32) -> i32) -> i32 {
+    mut stored: (i32) -> i32 = double
+    move |f: (i32) -> i32| -> i32 {
+        val r = stored(1)
+        stored = f
+        r
+    }
+}
+func apply(g: mut ((i32) -> i32) -> i32, f: (i32) -> i32) -> i32 { g(f) }
+func main() -> i32 {
+    val s = "abcdef" + "ghi"
+    mut k = keeper()
+    val a = k(|x: i32| -> i32 { x + s.len() as i32 })
+    val b = k(double)
+    mut op: (i32) -> i32 = double
+    mut run = |f: (i32) -> i32| -> i32 {
+        op = f
+        op(1)
+    }
+    val c = apply(run, |x: i32| -> i32 { x + s.len() as i32 })
+    mut v: Vec<(i32) -> i32> = Vec::new()
+    {
+        mut push = |f: (i32) -> i32| { v.push(f) }
+        val t = 3
+        push(move |x: i32| -> i32 { x + t })
+    }
+    val d = v[0](1)
+    // 2 + 10 + 10 + 4
+    a + b + c + d
+}
+"#,
+    );
+    assert_eq!(exit, 2 + 10 + 10 + 4);
+}

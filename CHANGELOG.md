@@ -11,6 +11,19 @@ means.
 
 ## [Unreleased]
 
+## [5.60.2] - 2026-12-02
+
+### Fixed
+
+- A closure that stores a function value it is called with can no longer keep a closure that
+  borrows a shorter-lived binding (BUG-184). With `mut set = |f: (i32) -> i32| { stored = f }`,
+  calling `set` with a closure over an inner block's `s` compiled, and a later `stored(1)` read
+  freed memory. The call now makes `stored` hold that borrow, so it is refused with "'s' does not
+  live long enough". The same applies to `push`, `Some(f)` or a struct field, to a call through a
+  copy of `set` or an array holding it, to a function `set` is passed to, and to a `move` closure
+  that keeps the value in its own environment. Passing a plain function, or a closure over a
+  binding that outlives the store, still compiles.
+
 ## [5.60.1] - 2026-12-01
 
 ### Fixed

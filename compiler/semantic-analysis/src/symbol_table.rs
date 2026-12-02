@@ -250,6 +250,18 @@ pub(crate) fn closure_param_origin(place: &str) -> Option<&str> {
     place.strip_prefix(CLOSURE_PARAM_PREFIX)
 }
 
+/// Where a [`SymbolTable::hold_fn_param_origin`] place starts. `'` is in no source name.
+const FN_PARAM_PREFIX: &str = "'fnparam ";
+
+/// The closure parameter a [`SymbolTable::hold_fn_param_origin`] place stands for, if
+/// `place` is one.
+pub(crate) fn fn_param_origin(place: &str) -> Option<&str> {
+    place.strip_prefix(FN_PARAM_PREFIX)
+}
+
+/// The place [`SymbolTable::hold_self_sink`] marks a binding with. `'` is in no source name.
+const SELF_SINK: &str = "'fnsink";
+
 /// One binding's transient borrow counts at one sub-place, captured so alternative paths
 /// (the arms of a `match`) can each start from the same state.
 #[derive(Debug, Clone)]
@@ -546,17 +558,73 @@ impl SymbolTable {
     /// the closure (a capture) that takes it outlives it, and [`Self::borrows_outliving`]
     /// reports that. Like [`Self::hold_param_origin`]'s mark, it freezes nothing.
     pub(crate) fn hold_closure_param_origin(&mut self, param: &str) {
+        self.hold_scoped_mark(param, CLOSURE_PARAM_PREFIX);
+    }
+
+    /// Mark `param`, a closure's function-valued parameter, so that a store of it into a
+    /// capture can be found when the closure's body ends
+    /// ([`Self::take_fn_param_escapes`]). What such a parameter borrows is decided by each
+    /// call, so the store itself is judged there, not here.
+    pub(crate) fn hold_fn_param_origin(&mut self, param: &str) {
+        self.hold_scoped_mark(param, FN_PARAM_PREFIX);
+    }
+
+    fn hold_scoped_mark(&mut self, param: &str, prefix: &str) {
         let Some(scope) = self.defining_depth(param) else {
             return;
         };
         if let Some(info) = self.lookup_mut(param) {
             info.borrows.push(BorrowProvenance {
-                place: format!("{CLOSURE_PARAM_PREFIX}{param}"),
+                place: format!("{prefix}{param}"),
                 path: String::new(),
                 scope,
                 exclusive: false,
             });
         }
+    }
+
+    /// Mark `holder` as holding a closure that keeps a function value it is called with in
+    /// its own environment. Like a borrow, the mark travels to every copy of `holder` and to
+    /// what is built from it; it freezes nothing and outlives nothing.
+    pub(crate) fn hold_self_sink(&mut self, holder: &str) {
+        if let Some(info) = self.lookup_mut(holder) {
+            info.borrows.push(BorrowProvenance {
+                place: SELF_SINK.to_string(),
+                path: String::new(),
+                scope: 0,
+                exclusive: false,
+            });
+        }
+    }
+
+    /// Whether `holder` took [`Self::hold_self_sink`]'s mark.
+    pub(crate) fn is_self_sink(&self, holder: &str) -> bool {
+        self.lookup(holder)
+            .is_some_and(|info| info.borrows.iter().any(|prov| prov.place == SELF_SINK))
+    }
+
+    /// The bindings declared outside the scope at index `scope` that took the
+    /// [`Self::hold_fn_param_origin`] mark of `param`, defined there: the captures the
+    /// closure's body stored `param` in, each with the index of the scope defining it. Each
+    /// loses the mark, which means nothing once the closure's scope closes.
+    pub(crate) fn take_fn_param_escapes(
+        &mut self,
+        param: &str,
+        scope: usize,
+    ) -> Vec<(String, usize)> {
+        let mark = format!("{FN_PARAM_PREFIX}{param}");
+        let mut holders = Vec::new();
+        for (depth, outer) in self.scopes.iter_mut().take(scope).enumerate() {
+            for (name, info) in outer.iter_mut() {
+                let before = info.borrows.len();
+                info.borrows
+                    .retain(|prov| prov.place != mark || prov.scope != scope);
+                if info.borrows.len() != before {
+                    holders.push((name.clone(), depth));
+                }
+            }
+        }
+        holders
     }
 
     /// The places `holder` borrows exclusively, each with the index of the scope that
@@ -688,7 +756,9 @@ impl SymbolTable {
                     .iter()
                     // What a closure parameter borrows outlives the closure body.
                     .filter(|prov| {
-                        prov.scope >= floor && closure_param_origin(&prov.place).is_none()
+                        prov.scope >= floor
+                            && closure_param_origin(&prov.place).is_none()
+                            && fn_param_origin(&prov.place).is_none()
                     })
                     .map(|prov| prov.place.clone())
                     .collect()

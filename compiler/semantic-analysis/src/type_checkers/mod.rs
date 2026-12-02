@@ -308,6 +308,15 @@ pub(crate) struct TypeChecker {
     /// Every closure literal over a `mut` function parameter or a closure holding one,
     /// which may only be checked in `function_value_slot`.
     scope_bound_closures: std::collections::HashSet<shared_types::Span>,
+    /// The bindings some closure body stores a function-valued parameter in, each with the
+    /// index of the scope defining it: a call through a closure holding one by `&mut` may
+    /// leave a function-valued argument there.
+    // ponytail: a later binding of the same name at the same depth is taken for one too,
+    // which can only refuse more; clear entries on scope exit if that ever bites.
+    function_sinks: HashSet<(String, usize)>,
+    /// Closure literals, by span, whose body stores a function-valued parameter in a
+    /// capture they take by value, so a call stores it in the closure itself.
+    self_sinking_closures: HashSet<shared_types::Span>,
     /// Whether the closure body being checked takes its return type from its last
     /// expression, which leaves a `return` in it nothing to be checked against.
     inferring_closure_return: bool,
@@ -645,6 +654,8 @@ impl TypeChecker {
             borrowing_closures: HashMap::new(),
             loop_break_borrows: HashMap::new(),
             scope_bound_closures: std::collections::HashSet::new(),
+            function_sinks: HashSet::new(),
+            self_sinking_closures: HashSet::new(),
             inferring_closure_return: false,
             function_value_slot: None,
             temporary_borrow_slot: None,

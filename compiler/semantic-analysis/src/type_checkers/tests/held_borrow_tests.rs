@@ -322,3 +322,28 @@ fn regression_bug_183_a_closure_may_return_or_locally_hold_its_parameter() {
     );
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn regression_bug_184_a_call_lends_a_stored_function_argument_to_the_capture() {
+    let errors = errors_of(
+        "func double(x: i32) -> i32 { x * 2 }
+func main() -> i32 {
+    mut stored: (i32) -> i32 = double
+    {
+        mut set = |f: (i32) -> i32| { stored = f }
+        set(double)
+        {
+            val s = \"hi\"
+            set(|x: i32| -> i32 { x + s.len() as i32 })
+        }
+    }
+    stored(1)
+}",
+    );
+    let outlives = |e: &TypeError| {
+        matches!(e, TypeError::BorrowOutlivesPlace { place, holder, .. }
+            if place == "s" && holder == "stored")
+    };
+    assert!(errors.iter().any(outlives), "{errors:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
