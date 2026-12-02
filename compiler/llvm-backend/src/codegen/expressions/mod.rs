@@ -220,9 +220,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 let tensor_ty = Type::from_hir(&expr.ty);
                 self.codegen_tensor_fill(value, dims, &tensor_ty, expr.span.start)
             }
-            HirExprKind::TensorIdentity { dims } => {
+            HirExprKind::TensorSquare { kind, dims } => {
                 let tensor_ty = Type::from_hir(&expr.ty);
-                self.codegen_tensor_identity(dims, &tensor_ty, expr.span.start)
+                self.codegen_tensor_square(*kind, dims, &tensor_ty, expr.span.start)
             }
             HirExprKind::TensorRandomNormal { mean, std, dims } => {
                 let tensor_ty = Type::from_hir(&expr.ty);
@@ -237,6 +237,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 self.codegen_tensor_element(object, axes, &result_ty, expr.span.start)
             }
             HirExprKind::TensorReduce { .. } => Err(computed_in_mlir("a tensor reduction")),
+            HirExprKind::TensorSelect { .. } => Err(computed_in_mlir("`.select`")),
             HirExprKind::TensorEinsum { .. } => Err(computed_in_mlir("`einsum`")),
             HirExprKind::TensorApply { .. } => Err(computed_in_mlir("a tensor traversal")),
             HirExprKind::TensorSort { .. } => Err(computed_in_mlir("a tensor sort")),

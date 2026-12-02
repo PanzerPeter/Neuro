@@ -1758,7 +1758,7 @@ fn an_identity_tensor_compares_row_and_column_per_slot() {
     let ir = module_ir(source, OptimizationLevelSetting::O0);
     let body = function_body(&ir, "main");
     assert!(
-        body.contains("tensor.identity.diag") && body.contains("select i1"),
+        body.contains("tensor.square.holds = icmp eq") && body.contains("select i1"),
         "identity() selects one on the diagonal and zero elsewhere:\n{body}"
     );
 }

@@ -44,7 +44,8 @@ pub(crate) fn builds_its_own_buffer(expr: &HirExpr) -> bool {
             | HirExprKind::Call { .. }
             | HirExprKind::TensorLiteral { .. }
             | HirExprKind::TensorFill { .. }
-            | HirExprKind::TensorIdentity { .. }
+            | HirExprKind::TensorSquare { .. }
+            | HirExprKind::TensorSelect { .. }
             | HirExprKind::TensorRandomNormal { .. }
             | HirExprKind::TensorReduce { .. }
             | HirExprKind::TensorEinsum { .. }

@@ -168,6 +168,7 @@ mod tensor_einsum;
 mod tensor_indexing;
 mod tensor_item;
 mod tensor_loops;
+mod tensor_masks;
 mod tensor_matmul;
 mod tensor_named_dimensions;
 mod tensor_operators;

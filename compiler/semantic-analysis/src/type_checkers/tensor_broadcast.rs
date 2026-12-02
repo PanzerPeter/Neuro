@@ -17,9 +17,8 @@ use shared_types::Span;
 const IMPLICIT_LEADING_EXTENT: usize = 1;
 
 /// Whether `op` is one of the arithmetic operators defined on tensors: the element-wise
-/// family and `@`. Comparison, bitwise and logical operators have no tensor meaning:
-/// they would each have to answer with a `bool` tensor, which the language does not
-/// specify.
+/// family and `@`. The comparisons and the mask operators are the tensor's too, but answer
+/// a `bool` mask instead (see [`is_mask_operator`]).
 fn is_tensor_operator(op: BinaryOp) -> bool {
     matches!(
         op,
@@ -32,6 +31,17 @@ fn is_tensor_operator(op: BinaryOp) -> bool {
     )
 }
 
+/// Whether `op` answers a `bool` mask on tensors: the six comparisons, element by element,
+/// and `&`, `|`, `^` between two masks.
+fn is_mask_operator(op: BinaryOp) -> bool {
+    op.is_comparison() || is_mask_logic(op)
+}
+
+/// The logical operators a mask has: `&`, `|` and `^`, element by element.
+pub(crate) fn is_mask_logic(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor)
+}
+
 /// Join two operand shapes under the broadcast rule, or `None` when they do not
 /// broadcast.
 ///
@@ -42,7 +52,10 @@ fn is_tensor_operator(op: BinaryOp) -> bool {
 /// shape parameter is 1 is not known until the instantiation, so an operand stretched on
 /// that guess would read index 0 forever against an axis that turns out to be wider. It
 /// is still stretched INTO, since the literal 1 on the other side is known here.
-fn broadcast_shapes(left: &[TensorAxis], right: &[TensorAxis]) -> Option<Vec<TensorAxis>> {
+pub(crate) fn broadcast_shapes(
+    left: &[TensorAxis],
+    right: &[TensorAxis],
+) -> Option<Vec<TensorAxis>> {
     let rank = left.len().max(right.len());
     let mut result = Vec::with_capacity(rank);
     for position in 0..rank {
@@ -198,17 +211,36 @@ impl TypeChecker {
         else {
             return false;
         };
-        // A tensor has no bitwise operators, so it has no bitwise compound forms either.
-        if !is_tensor_operator(op) {
-            self.record_error(TypeError::InvalidBinaryOperator {
-                op: format!("{op}="),
-                left: target_ty.clone(),
-                right: value_ty.clone(),
-                span,
-            });
+        // A mask's logical operators are its compound forms; arithmetic is the rest's. A
+        // tensor has no other bitwise operator, and so no other bitwise compound form.
+        let mask_target = **target_element == Type::Bool;
+        let admitted = match mask_target {
+            true => is_mask_logic(op),
+            false => is_tensor_operator(op),
+        };
+        if !admitted {
+            // Arithmetic on a mask is refused for its element, as the by-value operator is.
+            let error = match mask_target && is_tensor_operator(op) {
+                true => TypeError::TensorElementNotArithmetic {
+                    op: format!("{op}="),
+                    element: Type::Bool,
+                    span,
+                },
+                false => TypeError::InvalidBinaryOperator {
+                    op: format!("{op}="),
+                    left: target_ty.clone(),
+                    right: value_ty.clone(),
+                    span,
+                },
+            };
+            self.record_error(error);
             return false;
         }
-        match classify(value_ty, self.is_arithmetic(value_ty)) {
+        let scalar_fits = match mask_target {
+            true => value_ty.is_bool(),
+            false => self.is_arithmetic(value_ty),
+        };
+        match classify(value_ty, scalar_fits) {
             Some(Operand::Scalar(scalar)) if target_element.is_compatible_with(&scalar) => true,
             Some(Operand::Tensor { element, shape, .. })
                 if target_element.is_compatible_with(&element) =>
@@ -293,7 +325,7 @@ impl TypeChecker {
         right_ty: &Type,
         span: Span,
     ) -> Type {
-        if !is_tensor_operator(op) {
+        if !is_tensor_operator(op) && !is_mask_operator(op) {
             self.record_error(TypeError::InvalidBinaryOperator {
                 op: op.to_string(),
                 left: left_ty.clone(),
@@ -302,9 +334,15 @@ impl TypeChecker {
             });
             return Type::Unknown;
         }
+        // A scalar broadcasts beside a tensor: a number beside one with arithmetic, a `bool`
+        // beside a mask under `&`, `|`, `^`, `==` and `!=`.
+        let scalar_fits = |checker: &Self, ty: &Type| match ty.is_bool() {
+            true => is_mask_logic(op) || matches!(op, BinaryOp::Equal | BinaryOp::NotEqual),
+            false => checker.is_arithmetic(ty),
+        };
         let (Some(lhs), Some(rhs)) = (
-            classify(left_ty, self.is_arithmetic(left_ty)),
-            classify(right_ty, self.is_arithmetic(right_ty)),
+            classify(left_ty, scalar_fits(self, left_ty)),
+            classify(right_ty, scalar_fits(self, right_ty)),
         ) else {
             self.record_error(TypeError::InvalidBinaryOperator {
                 op: op.to_string(),
@@ -368,6 +406,30 @@ impl TypeChecker {
             self.broadcast_operands(lhs, rhs, op, left_ty, right_ty, span)?
         };
 
+        // A comparison or a mask operator answers one `bool` per element. An ordering needs
+        // the operands' arithmetic, equality holds between two masks too, and `&`, `|`, `^`
+        // join masks only.
+        if is_mask_operator(op) {
+            let admitted = match op {
+                BinaryOp::Equal | BinaryOp::NotEqual => {
+                    element == Type::Bool || self.is_arithmetic(&element)
+                }
+                _ if op.is_comparison() => self.is_arithmetic(&element),
+                _ => element == Type::Bool,
+            };
+            if !admitted {
+                self.record_error(TypeError::TensorMaskOperand {
+                    op: op.to_string(),
+                    element,
+                    span,
+                });
+                return None;
+            }
+            return Some(Type::Tensor {
+                element: Box::new(Type::Bool),
+                shape,
+            });
+        }
         let result = Type::Tensor {
             element: Box::new(element.clone()),
             shape,

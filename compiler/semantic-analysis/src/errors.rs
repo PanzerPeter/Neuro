@@ -338,6 +338,25 @@ pub enum TypeError {
     },
 
     #[error(
+        "`{op}` is not defined on a tensor of {element}: an ordering compares numbers, `==` and `!=` compare numbers or masks, and `&`, `|`, `^` and `~` join `bool` masks"
+    )]
+    TensorMaskOperand {
+        op: String,
+        element: Type,
+        span: Span,
+    },
+
+    #[error(
+        "a condition must be a `bool`, found the mask {found}: a tensor comparison answers one `bool` per element, so reduce it with `.all()` or `.any()`"
+    )]
+    TensorMaskCondition { found: Type, span: Span },
+
+    #[error(
+        "`.select` takes a number or a `bool`, or a tensor of them, for each value; found {found}"
+    )]
+    TensorSelectValue { found: Type, span: Span },
+
+    #[error(
         "the operands of `{op}` do not broadcast: {left} against {right}; shapes align at the trailing axis, and an axis stretches only where its extent is 1"
     )]
     TensorBroadcastMismatch {
@@ -1837,6 +1856,9 @@ impl TypeError {
             | Self::TensorReadNeedsType { span }
             | Self::TensorWriteNeedsBorrow { span, .. }
             | Self::TensorElementNotArithmetic { span, .. }
+            | Self::TensorMaskOperand { span, .. }
+            | Self::TensorMaskCondition { span, .. }
+            | Self::TensorSelectValue { span, .. }
             | Self::TensorBroadcastMismatch { span, .. }
             | Self::TensorMatMulMismatch { span, .. }
             | Self::TensorIndexRankMismatch { span, .. }

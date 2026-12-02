@@ -1,6 +1,6 @@
 // Codegen for elementwise math on a scalar: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`,
-// `.abs()`, `.pow(p)`, and the `sign` the derivative of `.abs()` is written with. On a tensor
-// each is computed in MLIR.
+// `.abs()`, `.pow(p)`, the `sign` the derivative of `.abs()` is written with, and the NaN test.
+// On a tensor each is computed in MLIR.
 //
 // Each function is the LLVM intrinsic of its name, which becomes one instruction (`sqrt`,
 // `fabs`) or a call into the C math library the driver links; `sign` has no intrinsic and is
@@ -27,6 +27,13 @@ impl<'ctx> CodegenContext<'ctx> {
         exponent: Option<&HirExpr>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let value = self.codegen_float(operand)?;
+        // NaN is the one value unordered with itself, whatever the float's width.
+        if op == HirMathOp::IsNan {
+            return Ok(self
+                .builder
+                .build_float_compare(FloatPredicate::UNO, value, value, "math.is_nan")?
+                .into());
+        }
         let exponent = exponent.map(|e| self.codegen_float(e)).transpose()?;
         Ok(self.apply_math(op, value, exponent)?.into())
     }
@@ -84,10 +91,10 @@ impl<'ctx> CodegenContext<'ctx> {
             HirMathOp::Tanh => "llvm.tanh",
             HirMathOp::Abs => "llvm.fabs",
             HirMathOp::Pow => "llvm.pow",
-            HirMathOp::Sign => {
-                return Err(CodegenError::InternalError(
-                    "`sign` has no intrinsic".to_string(),
-                ));
+            HirMathOp::Sign | HirMathOp::IsNan => {
+                return Err(CodegenError::InternalError(format!(
+                    "`{op:?}` has no intrinsic"
+                )));
             }
         };
         let intrinsic = Intrinsic::find(name)

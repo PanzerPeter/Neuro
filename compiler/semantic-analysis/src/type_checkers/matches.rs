@@ -164,11 +164,7 @@ impl TypeChecker {
                 .check_expr(guard, Some(&Type::Bool))
                 .unwrap_or(Type::Unknown);
             if !matches!(guard_ty, Type::Unknown) && !guard_ty.is_bool() {
-                self.record_error(TypeError::Mismatch {
-                    expected: Type::Bool,
-                    found: guard_ty,
-                    span: guard.span(),
-                });
+                self.report_condition_type(guard_ty, guard.span());
             }
         }
 

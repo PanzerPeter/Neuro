@@ -555,6 +555,7 @@ mod tensor_apply;
 mod tensor_broadcast;
 mod tensor_einsum;
 mod tensor_index;
+mod tensor_masks;
 mod tensor_reduce;
 mod tensor_shape;
 mod tensor_sort;

@@ -797,7 +797,9 @@ the run-time extents of the tensor's dynamic axes and the element run's byte len
 by `element_run` (see DLPack Representation).
 A literal whose elements are all constants emits the buffer once as a private `.rodata` global and
 `memcpy`s it in; a literal mentioning a runtime value is written slot by slot. `zeros()`, `ones()`,
-`identity()` and `random_normal` share `write_tensor_by_loop`, a counted loop writing straight into
+the squares (`TensorSquare`: `identity()`, `lower_triangle()`, `upper_triangle()`, whose element
+is `tensor.square.holds`, an `icmp` of row against column, as a 1 or 0 of the element type) and
+`random_normal` share `write_tensor_by_loop`, a counted loop writing straight into
 the heap buffer: their element count is the type's, or for a dynamic tensor the product of the
 `dims:` run-time extents (`element_run`, which traps on overflow). A constant per element made the
 compiler's memory and the binary grow with the shape (BUG-147).
@@ -812,8 +814,8 @@ float intrinsics its Box-Muller transform calls. Nothing else in the backend dra
 number.
 
 **No tensor loops.** Every operation over a tensor's elements (the operators, `@`, compound
-assignment, slices, permuting shape casts, reductions, sorts, `einsum`, elementwise math and the
-traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
+assignment, slices, permuting shape casts, reductions, sorts, `einsum`, elementwise math, the
+mask operations and `.select`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
 whose body `mlir-backend` computes. Their HIR arms here answer `computed_in_mlir`, an internal
 error. What stays is what has no loop: building a handle, reading or writing one element,
 re-describing a handle, cloning, moving between devices, and the grad slots.
@@ -847,7 +849,7 @@ stores, allocates nothing, and does not move `data`.
 `expressions/elementwise_math.rs` lowers `HirExprKind::Math` on a scalar: each function is its
 LLVM intrinsic (`llvm.exp`, `llvm.log`, `llvm.sqrt`, `llvm.tanh`, `llvm.fabs`, `llvm.pow`),
 resolved to libm by the `-lm` the driver links; `Sign` is two ordered compares and two selects,
-so NaN passes through. A half-precision value is widened to `f32` around the function and
+so NaN passes through; `IsNan` is `fcmp uno` of the value with itself. A half-precision value is widened to `f32` around the function and
 narrowed once after it, because the intrinsics' `half` / `bfloat` overloads are not ones every
 target lowers. `mlir-backend` emits the same intrinsics for a tensor.
 

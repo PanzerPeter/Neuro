@@ -27,6 +27,9 @@ const CTOR_ZEROS: &str = "zeros";
 const CTOR_ONES: &str = "ones";
 /// The rank-2 identity matrix.
 const CTOR_IDENTITY: &str = "identity";
+/// The square masks whose element at row `i`, column `j` holds where `i >= j`, and `i <= j`.
+const CTOR_LOWER_TRIANGLE: &str = "lower_triangle";
+const CTOR_UPPER_TRIANGLE: &str = "upper_triangle";
 /// A normally distributed fill, `random_normal(mean:, std:)`.
 const CTOR_RANDOM_NORMAL: &str = "random_normal";
 /// The rank-0 tensor holding one value.
@@ -40,7 +43,14 @@ const CTOR_FROM: &str = "from";
 pub(crate) fn is_tensor_constructor(ctor: &str) -> bool {
     matches!(
         ctor,
-        CTOR_ZEROS | CTOR_ONES | CTOR_IDENTITY | CTOR_RANDOM_NORMAL | CTOR_SCALAR | CTOR_FROM
+        CTOR_ZEROS
+            | CTOR_ONES
+            | CTOR_IDENTITY
+            | CTOR_LOWER_TRIANGLE
+            | CTOR_UPPER_TRIANGLE
+            | CTOR_RANDOM_NORMAL
+            | CTOR_SCALAR
+            | CTOR_FROM
     )
 }
 
@@ -271,17 +281,29 @@ impl TypeChecker {
             CTOR_ZEROS | CTOR_ONES => {
                 self.check_tensor_ctor_arity(&positional, 0, span);
             }
-            CTOR_IDENTITY => {
+            CTOR_IDENTITY | CTOR_LOWER_TRIANGLE | CTOR_UPPER_TRIANGLE => {
                 self.check_tensor_ctor_arity(&positional, 0, span);
                 // The EXTENTS decide squareness; a `[row: 4, col: 4]` identity is
                 // square even though its two axes carry different names. An anonymous
                 // `?` equals nothing, not even another `?`, so `[?, ?]` is not square.
                 let square = matches!(shape.as_slice(), [rows, cols] if rows.extent.aligns_with(&cols.extent));
+                let triangle = ctor.name != CTOR_IDENTITY;
                 if !square {
+                    let what = match triangle {
+                        true => "a triangle mask",
+                        false => "an identity matrix",
+                    };
                     self.reject_tensor_ctor(
                         ctor,
                         &tensor,
-                        "an identity matrix is square and rank 2, and a `?` axis is square only with a `?B` of the same name on the other axis",
+                        &format!("{what} is square and rank 2, and a `?` axis is square only with a `?B` of the same name on the other axis"),
+                        span,
+                    );
+                } else if triangle && element != Type::Bool {
+                    self.reject_tensor_ctor(
+                        ctor,
+                        &tensor,
+                        "a triangle is a mask, so its element type is `bool`; `.select` turns it into numbers",
                         span,
                     );
                 }
@@ -497,9 +519,10 @@ impl TypeChecker {
         // conflict with.
         self.refuse_store_while_borrowed(place);
 
-        // The element carries the arithmetic: `bool` has none. A half-precision element
+        // The element carries the arithmetic: `bool` has none, only the mask operators, whose
+        // compound forms `compound_assign_operand_fits` checks. A half-precision element
         // does, although its scalar does not: the scalar restriction stops at tensor ops.
-        if !self.is_arithmetic(element) {
+        if !self.is_arithmetic(element) && *element != Type::Bool {
             self.record_error(TypeError::TensorElementNotArithmetic {
                 op: format!("{op}="),
                 element: element.clone(),

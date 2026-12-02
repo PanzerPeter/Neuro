@@ -27,6 +27,34 @@ export func assert_close<T: Float>(actual: T, expected: T, tolerance: T) {
     }
 }
 
+// Whether every element of `actual` is within `tolerance` of the element of `expected` at the
+// same position, as `is_close` measures it. The tensor form of `is_close`: both tensors have one
+// shape, and an empty pair is close.
+export func all_close<T: Float, S>(actual: &Tensor<T, S>, expected: &Tensor<T, S>, tolerance: T) -> bool {
+    close_mask(actual, expected, tolerance).all()
+}
+
+// Panic, naming how many elements failed, unless `all_close` holds. The tensor form of
+// `assert_close`; the panic names the line that called it.
+@track_caller
+export func assert_all_close<T: Float, S>(actual: &Tensor<T, S>, expected: &Tensor<T, S>, tolerance: T) {
+    val failed = (~close_mask(actual, expected, tolerance)).count()
+    if failed > 0 {
+        panic("assert_all_close: {failed} elements are not within {tolerance} of the expected ones")
+    }
+}
+
+// `is_close` element by element: equal elements are close, and otherwise both must be finite
+// and within `tolerance * max(1, |expected|)`.
+func close_mask<T: Float, S>(actual: &Tensor<T, S>, expected: &Tensor<T, S>, tolerance: T) -> Tensor<bool, S> {
+    val equal = actual == expected
+    val finite = ~((actual - actual).is_nan()) & ~((expected - expected).is_nan())
+    val magnitude = expected.abs()
+    val scale = (&magnitude > 1.0).select(&magnitude, 1.0)
+    val within = (actual - expected).abs() <= scale * tolerance
+    equal | (finite & within)
+}
+
 @test
 func is_close_measures_by_magnitude() {
     assert(is_close(0.1, 0.10005, 0.001))

@@ -234,6 +234,12 @@ fn tensor_parts(ty: &HirType) -> Option<(&HirType, &[Option<usize>], &AxisNames)
 /// it settled rather than re-deciding it: a stage carries the rule it needs over the
 /// shared type instead of importing a sibling's. A pair that does not join is therefore
 /// a compiler bug and answers `UnsupportedOperand`, not a diagnostic.
+/// The broadcast join of two operand types, at least one a tensor, as a tensor of the left
+/// one's element: the shape an element-wise operation over both writes.
+pub(crate) fn broadcast_type(left: &HirType, right: &HirType) -> Result<HirType, LoweringError> {
+    tensor_result_type(BinaryOp::Add, left, right)
+}
+
 fn tensor_result_type(
     op: BinaryOp,
     left: &HirType,
@@ -261,6 +267,11 @@ fn tensor_result_type(
         // decides the result's shape.
         (Some(t), None) | (None, Some(t)) => (t.0, t.1.to_vec(), t.2.clone()),
         (None, None) => return Err(unsupported()),
+    };
+    // A comparison or a mask operator answers one `bool` per element.
+    let element = match op.is_comparison() {
+        true => &HirType::Bool,
+        false => element,
     };
     Ok(HirType::Tensor {
         element: Box::new(element.clone()),

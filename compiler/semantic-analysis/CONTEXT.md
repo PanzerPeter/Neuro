@@ -1306,10 +1306,16 @@ a type parameter), so a chain of bounds resolves in any order.
   parameter's extent is never the axis that stretches (whether it is 1 is unknown until the
   instantiation) but is stretched into, since a literal 1 on the other side is known. A pair
   that does not join is `TensorBroadcastMismatch`, or `TensorDynamicAxisMismatch` when a dynamic
-  axis is the reason (`record_axis_join_failure`; see Dynamic shapes); only the five arithmetic
-  operators and `@` are defined (`InvalidBinaryOperator` otherwise); the element must have
-  arithmetic (`TensorElementNotArithmetic`); and an owned operand is moved once the operands are
+  axis is the reason (`record_axis_join_failure`; see Dynamic shapes); the five arithmetic
+  operators, `@`, the six comparisons and `&` / `|` / `^` are defined (`InvalidBinaryOperator`
+  otherwise); an arithmetic operator's element must have arithmetic
+  (`TensorElementNotArithmetic`); and an owned operand is moved once the operands are
   known to combine, so a rejected operator does not also report a use-after-move.
+  A comparison or `&` / `|` / `^` (`is_mask_operator`) answers a mask, `Tensor<bool, S>` over the
+  joined shape. An ordering needs arithmetic elements, `==` / `!=` take arithmetic elements or
+  two masks, and `&` / `|` / `^` take masks only (`TensorMaskOperand`). A `bool` scalar
+  broadcasts beside a mask under `&`, `|`, `^`, `==` and `!=`. `~` on a mask is the unary arm in
+  `expressions/operators.rs`; `!` stays `bool`-only.
   A scalar operand carries the element's own type: `tensor_element_expectation` types the
   right operand by the left tensor's element, and `scalar_broadcast_expectation` does the same
   in reverse for a literal written to the left of a tensor BINDING, which is the one place a
@@ -1343,8 +1349,9 @@ a type parameter), so a chain of bounds resolves in any order.
   through `+=`. The
   tensor path checks the operand **before** the target's mutability, which is the evaluation
   order the language specifies; requires the element to have arithmetic
-  (`TensorElementNotArithmetic` rejects `bool`; a half-precision element has it, as it has
-  the by-value operators, a half scalar broadcast against a half tensor, and the reductions); and moves an owned operand, so a right-hand side that moved the target
+  (`TensorElementNotArithmetic`; a half-precision element has it, as it has
+  the by-value operators, a half scalar broadcast against a half tensor, and the reductions),
+  a `bool` target taking `&=`, `|=` and `^=` alone, from a mask or a `bool`; and moves an owned operand, so a right-hand side that moved the target
   itself (`w += w`) is `UseOfMovedValue`. The operand is accepted by
   `compound_assign_operand_fits` (`tensor_broadcast.rs`), which takes the by-value operator's
   broadcast rule with one asymmetry the in-place write forces: the join has to come back as the
@@ -1778,7 +1785,21 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   tensor they match the REFERENT, as the reductions do, and only a float element (half
   precision included); the answer is the receiver's own tensor type and no move is recorded.
   On a scalar they match `recv` and any float type, as `is_nan` does. Every other receiver
-  falls through to `MethodNotFound`, integers among them.
+  falls through to `MethodNotFound`, integers among them. A float tensor's `.is_nan()` matches
+  the referent the same way and answers the mask of its shape.
+- **Mask methods, in `type_checkers/tensor_masks.rs`.** On a `bool` tensor, matched on the
+  referent and recording no move, `.any()` and `.all()` answer `bool` and `.count()` `u64`
+  (`check_mask_reduction`); an empty mask answers `false`, `true` and 0, so none is refused as
+  empty. `mask.select(a, b)` (`check_mask_select`) takes two tensors or scalars of one
+  arithmetic or `bool` element type (`TensorSelectValue` otherwise), a bare literal typed by the
+  other value, and answers that element over the broadcast of all three shapes. Its operands are
+  taken as an operator's are: every owned tensor among the three is moved once all have been
+  read (`consume_operands`), so `m.select(a, a)` is a use after move.
+  `report_condition_type` is the one diagnostic for a non-`bool` condition in `if`, `while` and a
+  `match` guard: a mask gets `TensorMaskCondition`, whose text names
+  `.all()` and `.any()`, since `if a == b` on two tensors reads as whole-value equality.
+  `lower_triangle()` / `upper_triangle()` are constructors in `tensors.rs` beside `identity()`,
+  square and rank 2 like it and `bool`-only.
   `.pow` checks one exponent of the element type and the rest none, through
   `check_call_args`; the arguments are checked there rather than in a module of their own
   because that helper is private to `expressions`. Out-of-domain inputs are IEEE 754 values,

@@ -325,8 +325,9 @@ fn math(
             let slope = em.binary(BinaryOp::Multiply, &power, p)?;
             em.binary(BinaryOp::Multiply, adjoint, &slope)
         }
-        HirMathOp::Sign => Err(LoweringError::Malformed {
-            detail: "derivative transform: `sign` reached its own rule".to_string(),
+        // A mask is no float, so the tape never records `.is_nan()` as an operation.
+        HirMathOp::Sign | HirMathOp::IsNan => Err(LoweringError::Malformed {
+            detail: format!("derivative transform: `{op:?}` reached its own rule"),
         }),
     }
 }

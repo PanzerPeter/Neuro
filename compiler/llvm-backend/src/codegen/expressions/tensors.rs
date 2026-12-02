@@ -24,7 +24,7 @@ use inkwell::IntPredicate;
 use inkwell::module::Linkage;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
-use neuro_hir::{HirExpr, HirExtent};
+use neuro_hir::{HirExpr, HirExtent, HirSquareKind};
 
 use crate::codegen::context::CodegenContext;
 use crate::codegen::dlpack::TensorHome;
@@ -204,23 +204,25 @@ impl<'ctx> CodegenContext<'ctx> {
         self.write_tensor_by_loop(tensor_ty, "tensor.fill", &dims, offset, |_, _| Ok(value))
     }
 
-    /// Lower `identity()`: ones on the diagonal of a square rank-2 buffer, zeros
-    /// elsewhere. Squareness was established before lowering, so both extents are the same
-    /// value at run time too.
-    pub(crate) fn codegen_tensor_identity(
+    /// Lower a square of `kind`: `identity()` with ones on its diagonal, or a triangle mask
+    /// holding on and below (`lower_triangle()`) or on and above (`upper_triangle()`) it,
+    /// zeros elsewhere. Squareness was established before lowering, so both extents are the
+    /// same value at run time too.
+    pub(crate) fn codegen_tensor_square(
         &mut self,
+        kind: HirSquareKind,
         dims: &[HirExpr],
         tensor_ty: &Type,
         offset: usize,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let Type::Tensor { element, shape } = tensor_ty else {
             return Err(CodegenError::InternalError(
-                "identity node does not carry a tensor type".to_string(),
+                "a square node does not carry a tensor type".to_string(),
             ));
         };
         if shape.len() != 2 {
             return Err(CodegenError::InternalError(
-                "identity is a rank-2 construction".to_string(),
+                "a square is a rank-2 construction".to_string(),
             ));
         }
         let dims = self.codegen_extent_values(dims)?;
@@ -244,22 +246,24 @@ impl<'ctx> CodegenContext<'ctx> {
                 ));
             }
         };
-        self.write_tensor_by_loop(tensor_ty, "tensor.identity", &dims, offset, |ctx, i| {
+        let predicate = match kind {
+            HirSquareKind::Identity => IntPredicate::EQ,
+            HirSquareKind::LowerTriangle => IntPredicate::UGE,
+            HirSquareKind::UpperTriangle => IntPredicate::ULE,
+        };
+        self.write_tensor_by_loop(tensor_ty, "tensor.square", &dims, offset, |ctx, i| {
             let row = ctx
                 .builder
-                .build_int_unsigned_div(i, cols, "tensor.identity.row")?;
+                .build_int_unsigned_div(i, cols, "tensor.square.row")?;
             let col = ctx
                 .builder
-                .build_int_unsigned_rem(i, cols, "tensor.identity.col")?;
-            let diagonal = ctx.builder.build_int_compare(
-                IntPredicate::EQ,
-                row,
-                col,
-                "tensor.identity.diag",
-            )?;
+                .build_int_unsigned_rem(i, cols, "tensor.square.col")?;
+            let holds =
+                ctx.builder
+                    .build_int_compare(predicate, row, col, "tensor.square.holds")?;
             Ok(ctx
                 .builder
-                .build_select(diagonal, one, zero, "tensor.identity.value")?)
+                .build_select(holds, one, zero, "tensor.square.value")?)
         })
     }
 

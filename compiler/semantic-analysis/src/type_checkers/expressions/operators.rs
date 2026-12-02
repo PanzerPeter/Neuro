@@ -606,6 +606,25 @@ impl TypeChecker {
                 }
                 Some(Type::Bool)
             }
+            // `~` on a mask is its element-wise complement, a fresh mask. It takes its operand
+            // as a binary operator does: an owned mask is consumed, a borrowed one read.
+            UnaryOp::BitNot if matches!(operand_ty.referent(), Type::Tensor { .. }) => {
+                let Type::Tensor { element, .. } = operand_ty.referent() else {
+                    return Some(Type::Unknown);
+                };
+                if **element != Type::Bool {
+                    self.record_error(TypeError::TensorMaskOperand {
+                        op: op.to_string(),
+                        element: (**element).clone(),
+                        span: *span,
+                    });
+                    return Some(Type::Unknown);
+                }
+                if !matches!(operand_ty, Type::Reference { .. }) {
+                    self.record_move(operand);
+                }
+                Some(operand_ty.referent().clone())
+            }
             UnaryOp::BitNot => {
                 if !self.is_integral(&operand_ty) {
                     self.record_error(TypeError::InvalidOperator {
@@ -918,7 +937,7 @@ fn is_literal_arithmetic(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn is_bare_literal(expr: &Expr) -> bool {
+pub(crate) fn is_bare_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(Literal::Integer(_, None) | Literal::Float(_, None), _) => true,
         Expr::Paren(inner, _) => is_bare_literal(inner),

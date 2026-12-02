@@ -571,7 +571,8 @@ mod tests {
     fn an_identity_with_run_time_dims_divides_by_the_run_time_column_count() {
         let shape = [None, None];
         let identity = expr(
-            HirExprKind::TensorIdentity {
+            HirExprKind::TensorSquare {
+                kind: neuro_hir::HirSquareKind::Identity,
                 dims: vec![u64_var("n"), u64_var("n")],
             },
             tensor(&shape),

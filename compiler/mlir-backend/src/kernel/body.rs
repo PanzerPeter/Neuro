@@ -1632,6 +1632,8 @@ impl<'f> BodyEmitter<'f> {
         }
         let value = self.expr(operand, exit)?;
         let name = match op {
+            // A tensor's NaN mask; a scalar's NaN test is a method call, not this node.
+            HirMathOp::IsNan => return Err(Refused::new(expr.span, "a mask")),
             HirMathOp::Exp => "exp",
             HirMathOp::Log => "log",
             HirMathOp::Sqrt => "sqrt",

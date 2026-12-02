@@ -410,13 +410,13 @@ fn runs_on_gpu(function: &HirFunction) -> bool {
 }
 
 /// Whether a GPU computes `function` with the host's bits: no half-precision tensor, whose
-/// conversions not every chip has, and no `bool` tensor.
+/// conversions not every chip has. A `bool` tensor is an `i1` per byte on a device as on the
+/// host, so a mask is computed on either.
 fn exact_on_gpu(function: &HirFunction) -> bool {
     let half = |ty: &HirType| {
         matches!(
             read_type(ty),
-            HirType::Tensor { element, .. }
-                if matches!(**element, HirType::F16 | HirType::BF16 | HirType::Bool)
+            HirType::Tensor { element, .. } if matches!(**element, HirType::F16 | HirType::BF16)
         )
     };
     !std::iter::once(&function.return_type)

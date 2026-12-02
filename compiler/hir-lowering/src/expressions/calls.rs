@@ -1356,6 +1356,12 @@ impl Lowerer {
             return self.lower_tensor_reduce(object, method, args, span);
         }
 
+        // The mask methods: the reductions and `.is_nan()` read the receiver, `.select` takes
+        // its operands as an operator does.
+        if crate::tensor_masks::is_mask_method(&recv, method) {
+            return self.lower_mask_method(object, method, args, span);
+        }
+
         // Elementwise math reads a tensor receiver too, and takes a float scalar by value,
         // as the checker does.
         if let Some(op) = crate::elementwise_math::math_op(method)

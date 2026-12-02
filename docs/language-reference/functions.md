@@ -387,14 +387,16 @@ func tenths_add_up() {
 
 `neuroc test file.nr` builds the program with a generated entry point and runs each test in its own process. A failing `assert` aborts only that test's process, so the rest still run. Tests are found in every module the program reaches, but not in the standard library, whose own tests `neuroc test --std` runs. A test file needs no `main`. If it has one, a test may call it. `neuroc compile`, `run` and `check` treat a test as an ordinary function. The [CLI guide](../guides/cli-usage.md#test) shows the output.
 
-`std::testing` compares floats:
+`std::testing` compares floats and float tensors:
 
 | Function | Behaviour |
 |---|---|
 | `is_close<T: Float>(actual: T, expected: T, tolerance: T) -> bool` | `true` when the two differ by at most `tolerance` while `expected` is at most 1 in magnitude, and by at most `tolerance * \|expected\|` above that. Equal values are close, infinities included. `NaN` is close to nothing. |
 | `assert_close<T: Float>(actual: T, expected: T, tolerance: T)` | Panics with `assert_close: <actual> is not within <tolerance> of <expected>` unless `is_close` holds. It is `@track_caller`, so the panic names the test's line. |
+| `all_close<T: Float, S>(actual: &Tensor<T, S>, expected: &Tensor<T, S>, tolerance: T) -> bool` | `true` when `is_close` holds at every position. Two empty tensors are close. |
+| `assert_all_close<T: Float, S>(actual: &Tensor<T, S>, expected: &Tensor<T, S>, tolerance: T)` | Panics with `assert_all_close: <n> elements are not within <tolerance> of the expected ones` unless `all_close` holds. It is `@track_caller` too. |
 
-All three arguments share one float type, `f16` through `f64`. A tensor is compared element by element in a loop.
+The arguments share one float type, `f16` through `f64`, and the two tensors share one shape.
 
 A test with parameters, a return value or generic parameters is a compile error, and so is `@test` on a method or a struct.
 

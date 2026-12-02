@@ -210,6 +210,51 @@ func not_close() {
     }
 }
 
+/// The tensor forms compare element by element with `is_close`'s rule, and the assertion
+/// names how many elements failed at the test's own line.
+#[test]
+fn std_testing_compares_tensors_element_by_element() {
+    let output = neuroc_test(
+        &[(
+            "close_all.nr",
+            r#"
+import std::testing::{all_close, assert_all_close}
+
+@test
+func close_tensors() {
+    val inf = 1.0 / 0.0
+    val actual: Tensor<f64, [2, 2]> = [[0.1, 1000.5], [inf, -2.0]]
+    val expected: Tensor<f64, [2, 2]> = [[0.10005, 1000.0], [inf, -2.0]]
+    assert_all_close(&actual, &expected, 0.001)
+    assert(!all_close(&actual, &expected, 0.00001))
+    val nan: Tensor<f64, [2, 2]> = [[inf - inf, 0.0], [0.0, 0.0]]
+    assert(!all_close(&nan, &nan, 1.0))
+    val far: Tensor<f64, [2, 2]> = [[5.0, 0.0], [0.0, 0.0]]
+    val infinite: Tensor<f64, [2, 2]> = [[inf, 0.0], [0.0, 0.0]]
+    assert(!all_close(&far, &infinite, 1.0))
+}
+
+@test
+func not_close_tensors() {
+    val actual: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
+    val expected: Tensor<f32, [3]> = [1.0, 2.5, 3.5]
+    assert_all_close(&actual, &expected, 0.125)
+}
+"#,
+        )],
+        &[],
+    );
+    let text = stdout(&output);
+    for line in [
+        "test close_tensors ... ok",
+        "test not_close_tensors ... FAILED",
+        "panic: assert_all_close: 2 elements are not within 0.125 of the expected ones at ",
+        "close_all.nr:22:5\n",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+}
+
 /// One verdict reached four ways: through a tail `if`, a `val` binding, a `match` arm, and
 /// a closure handed to a generic helper. Each pair holds one form that passes and one that
 /// must fail, so a form that loses the assertion shows up as a wrong verdict.

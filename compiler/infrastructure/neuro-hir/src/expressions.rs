@@ -187,10 +187,13 @@ pub enum HirExprKind {
         value: Box<HirExpr>,
         dims: Vec<HirExpr>,
     },
-    /// The rank-2 identity matrix `Tensor::<T, [N, N]>::identity()`. Squareness was
-    /// checked before lowering, so the extents in the expression's type are equal, and
-    /// a dynamic square's two `dims` entries carry the same value.
-    TensorIdentity {
+    /// A square rank-2 tensor whose element at row `i`, column `j` is decided by `i` and `j`
+    /// alone: the identity matrix `Tensor::<T, [N, N]>::identity()` and the masks
+    /// `lower_triangle()` / `upper_triangle()`, which `kind` tells apart. Squareness was
+    /// checked before lowering, so the extents in the expression's type are equal, and a
+    /// dynamic square's two `dims` entries carry the same value.
+    TensorSquare {
+        kind: HirSquareKind,
         dims: Vec<HirExpr>,
     },
     /// A tensor filled with draws from `Normal(mean, std)`. The element type is `f32`
@@ -327,11 +330,22 @@ pub enum HirExprKind {
         operand: Option<Box<HirExpr>>,
         callee: Box<HirExpr>,
     },
-    /// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)`.
+    /// `mask.select(on_true, on_false)`: each element is `on_true`'s where the mask holds
+    /// and `on_false`'s where it does not. The mask is a `bool` tensor; the other two are
+    /// tensors or scalars of one element type, and all three broadcast together to the
+    /// expression's own [`HirType::Tensor`]. Each operand is taken as an operator takes it:
+    /// an owned tensor is consumed and a borrowed one read.
+    TensorSelect {
+        mask: Box<HirExpr>,
+        on_true: Box<HirExpr>,
+        on_false: Box<HirExpr>,
+    },
+    /// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)`, and a
+    /// tensor's `.is_nan()`.
     ///
     /// One node for a scalar and a tensor `operand`: the expression's own `ty` is the
-    /// operand's value type either way, so a backend picks the scalar or the per-element
-    /// form from it. `exponent` is `Some` exactly for [`HirMathOp::Pow`], a scalar of the
+    /// operand's value type either way (a `bool` one for [`HirMathOp::IsNan`]), so a
+    /// backend picks the scalar or the per-element form from it. `exponent` is `Some` exactly for [`HirMathOp::Pow`], a scalar of the
     /// operand's element type.
     ///
     /// A tensor operand is READ, not consumed: the result is a fresh buffer of the
@@ -576,17 +590,34 @@ pub const REDUCE_LANES: usize = 4096;
 
 /// Which reduction a [`HirExprKind::TensorReduce`] performs.
 ///
-/// The four are one node rather than four because they differ only in the element
-/// operation a backend folds with; the traversal, the axis arithmetic, and the result
-/// shape are identical.
+/// They are one node because they differ only in the element operation a backend folds
+/// with; the traversal, the axis arithmetic, and the result shape are identical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HirReduceOp {
     Sum,
-    /// The arithmetic mean, which the checker admits on floating-point elements only:
-    /// an integer mean would have to pick a rounding rule the specification does not give.
+    /// The arithmetic mean. An integer one is `sum / count` in the element type, truncating
+    /// toward zero as integer `/` does.
     Mean,
     Max,
     Min,
+    /// A `bool` tensor's `.any()`: whether some element holds. Whole-tensor only, `bool`.
+    Any,
+    /// A `bool` tensor's `.all()`: whether every element holds. Whole-tensor only, `bool`.
+    All,
+    /// A `bool` tensor's `.count()`: how many elements hold. Whole-tensor only, `u64`.
+    Count,
+}
+
+/// Which square a [`HirExprKind::TensorSquare`] builds: the element at row `i`, column `j`
+/// is one where the kind's test holds and zero (`false`) elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirSquareKind {
+    /// `identity()`: `i == j`.
+    Identity,
+    /// `lower_triangle()`: `i >= j`, the diagonal included.
+    LowerTriangle,
+    /// `upper_triangle()`: `i <= j`, the diagonal included.
+    UpperTriangle,
 }
 
 /// Which functional traversal a [`HirExprKind::TensorApply`] performs.
@@ -615,6 +646,9 @@ pub enum HirMathOp {
     /// it: it is the derivative of [`HirMathOp::Abs`], which the derivative transform
     /// emits, and zero at zero is the language's rule for that derivative.
     Sign,
+    /// Whether the element is NaN, as a `bool`. Lowered to this node from a tensor's
+    /// `.is_nan()` only; a scalar's is a method call.
+    IsNan,
 }
 
 /// What a [`HirExprKind::TensorSort`] writes out of the ordering it computes.

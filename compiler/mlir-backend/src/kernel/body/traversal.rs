@@ -150,17 +150,22 @@ impl BodyEmitter<'_> {
         let HirType::Tensor { element, .. } = ty else {
             return Err(Refused::new(span, "a compound assignment to a non-tensor"));
         };
-        let Some(mlir) = scalar_type(element).filter(|_| **element != HirType::Bool) else {
+        let Some(mlir) = scalar_type(element) else {
             return Err(Refused::new(
                 span,
                 "a compound assignment to a non-numeric tensor",
             ));
         };
-        let float = match op {
-            BinaryOp::Add => "addf",
-            BinaryOp::Subtract => "subf",
-            BinaryOp::Multiply => "mulf",
-            BinaryOp::Divide => "divf",
+        // A mask's `&=`, `|=` and `^=` are its logical operators.
+        let mask = **element == HirType::Bool;
+        let float = match (op, mask) {
+            (BinaryOp::Add, false) => "addf",
+            (BinaryOp::Subtract, false) => "subf",
+            (BinaryOp::Multiply, false) => "mulf",
+            (BinaryOp::Divide, false) => "divf",
+            (BinaryOp::BitAnd, true) => "andi",
+            (BinaryOp::BitOr, true) => "ori",
+            (BinaryOp::BitXor, true) => "xori",
             _ => return Err(Refused::new(span, "this compound operator")),
         };
         let count: usize = extents.iter().product();
@@ -191,7 +196,7 @@ impl BodyEmitter<'_> {
         };
         // The host checks a tensor's integer element exactly as the scalar operator, at the
         // statement.
-        let updated = match is_float(element) {
+        let updated = match is_float(element) || mask {
             true => self.assign(&format!("arith.{float} {current}, {operand} : {mlir}")),
             false => self.checked_int(op, (&current, &operand), element, span.start),
         };

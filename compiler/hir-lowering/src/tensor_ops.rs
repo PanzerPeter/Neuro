@@ -15,7 +15,7 @@
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
     AxisNames, HirCapture, HirExpr, HirExprKind, HirExtent, HirFunction, HirInterpPart, HirItem,
-    HirParam, HirPlace, HirReduceOp, HirSortKind, HirStmt, HirTarget, HirTensorApply,
+    HirMathOp, HirParam, HirPlace, HirReduceOp, HirSortKind, HirStmt, HirTarget, HirTensorApply,
     HirTensorAxis, HirType,
 };
 use shared_types::{Literal, Span};
@@ -127,6 +127,30 @@ fn scalar(ty: &HirType) -> bool {
     arithmetic(ty) || *ty == HirType::Bool
 }
 
+/// Whether `ty` is a mask: a tensor of `bool`.
+fn mask_tensor(ty: &HirType) -> bool {
+    matches!(ty.referent(), HirType::Tensor { element, .. } if **element == HirType::Bool)
+}
+
+/// Whether `expr` computes a mask element by element: a comparison, a mask operator, `~`, a
+/// float tensor's `.is_nan()`, or a `.select` between masks.
+fn mask_node(expr: &HirExpr) -> bool {
+    mask_tensor(&expr.ty)
+        && match &expr.kind {
+            HirExprKind::Binary { op, .. } => {
+                op.is_comparison()
+                    || matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor)
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::BitNot,
+                ..
+            }
+            | HirExprKind::TensorSelect { .. } => true,
+            HirExprKind::Math { op, .. } => *op == HirMathOp::IsNan,
+            _ => false,
+        }
+}
+
 /// Whether a traversal walks a tensor of type `ty`: a static shape of scalars.
 fn walked_tensor(ty: &HirType) -> bool {
     matches!(ty.referent(), HirType::Tensor { element, .. } if scalar(element))
@@ -156,7 +180,7 @@ fn operator_node(expr: &HirExpr) -> bool {
             ..
         } | HirExprKind::TensorIndex { .. }
     );
-    if !computed_tensor(&expr.ty) && !(layout && walked_tensor(&expr.ty)) {
+    if !computed_tensor(&expr.ty) && !(layout && walked_tensor(&expr.ty)) && !mask_node(expr) {
         return false;
     }
     // A checked index borrows its object for the check, which only a place can be read
@@ -168,19 +192,24 @@ fn operator_node(expr: &HirExpr) -> bool {
         return false;
     }
     match &expr.kind {
-        HirExprKind::Binary { op, .. } => matches!(
-            op,
-            BinaryOp::Add
-                | BinaryOp::Subtract
-                | BinaryOp::Multiply
-                | BinaryOp::Divide
-                | BinaryOp::Modulo
-                | BinaryOp::MatMul
-        ),
+        HirExprKind::Binary { op, .. } => {
+            mask_node(expr)
+                || matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Subtract
+                        | BinaryOp::Multiply
+                        | BinaryOp::Divide
+                        | BinaryOp::Modulo
+                        | BinaryOp::MatMul
+                )
+        }
+        HirExprKind::Unary { .. } => mask_node(expr),
         HirExprKind::TensorShapeCast {
             permutation: Some(_),
             ..
-        } => true,
+        }
+        | HirExprKind::TensorSelect { .. } => true,
         HirExprKind::Math { operand, .. } => readable(operand),
         HirExprKind::TensorIndex { object, .. } => readable(object),
         HirExprKind::TensorEinsum { operands, .. } => operands.iter().all(readable),
@@ -273,8 +302,12 @@ impl Outliner {
                 true
             }
             HirExprKind::TensorReduce { receiver, axis, op } => {
-                if !computed_tensor(&receiver.ty) || (axis.is_some() && !computed_tensor(&expr.ty))
-                {
+                let mask = mask_reduction(*op);
+                let read = match mask {
+                    true => mask_tensor(&receiver.ty),
+                    false => computed_tensor(&receiver.ty),
+                };
+                if !read || (axis.is_some() && !computed_tensor(&expr.ty)) {
                     return false;
                 }
                 self.rewrite(receiver);
@@ -283,9 +316,11 @@ impl Outliner {
                 let method = reduce_method(*op);
                 // The run a reduction folds is every axis, or the one it names. A static empty
                 // run was refused before lowering; a dynamic one is refused here, at run time.
-                let run: Vec<usize> = match axis {
-                    Some(axis) => vec![*axis],
-                    None => (0..tensor_rank(&receiver.ty)).collect(),
+                // A mask's reductions have an answer over no elements, so they refuse none.
+                let run: Vec<usize> = match (axis, mask) {
+                    (_, true) => Vec::new(),
+                    (Some(axis), false) => vec![*axis],
+                    (None, false) => (0..tensor_rank(&receiver.ty)).collect(),
                 };
                 let mut reduce = placeholder(expr);
                 let HirExprKind::TensorReduce { receiver, .. } = &mut reduce.kind else {
@@ -534,7 +569,7 @@ impl Outliner {
         ty: &HirType,
         span: Span,
     ) -> Option<HirExpr> {
-        let admitted = computed_tensor(ty)
+        let arithmetic = computed_tensor(ty)
             && matches!(
                 op,
                 BinaryOp::Add
@@ -542,8 +577,11 @@ impl Outliner {
                     | BinaryOp::Multiply
                     | BinaryOp::Divide
                     | BinaryOp::Modulo
-            )
-            && (computed_tensor(&value.ty) || value.ty == *element(ty)?);
+            );
+        let logic =
+            mask_tensor(ty) && matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor);
+        let admitted = (arithmetic || logic)
+            && (computed_tensor(&value.ty) || mask_tensor(&value.ty) || value.ty == *element(ty)?);
         if !admitted {
             return None;
         }
@@ -583,6 +621,19 @@ impl Outliner {
             HirExprKind::Binary { left, right, .. } => {
                 **left = self.take_tree(std::mem::replace(left, unit(span)), operands);
                 **right = self.take_tree(std::mem::replace(right, unit(span)), operands);
+            }
+            HirExprKind::Unary { operand, .. } => {
+                **operand = self.take_tree(std::mem::replace(operand, unit(span)), operands);
+            }
+            HirExprKind::TensorSelect {
+                mask,
+                on_true,
+                on_false,
+            } => {
+                for operand_slot in [mask, on_true, on_false] {
+                    **operand_slot =
+                        self.take_tree(std::mem::replace(operand_slot, unit(span)), operands);
+                }
             }
             HirExprKind::TensorShapeCast { receiver, .. } => {
                 **receiver = self.take_tree(std::mem::replace(receiver, unit(span)), operands);
@@ -963,7 +1014,7 @@ impl Outliner {
             | HirExprKind::GridPosition { .. }
             | HirExprKind::CollectionNew { capacity: None }
             | HirExprKind::Closure { .. } => {}
-            HirExprKind::TensorIdentity { dims } => self.rewrite_all(dims),
+            HirExprKind::TensorSquare { dims, .. } => self.rewrite_all(dims),
             HirExprKind::TensorExtent { tensor, .. } => self.rewrite(tensor),
             HirExprKind::CollectionNew {
                 capacity: Some(capacity),
@@ -1040,6 +1091,15 @@ impl Outliner {
                 self.rewrite(value);
                 self.rewrite_all(dims);
             }
+            HirExprKind::TensorSelect {
+                mask,
+                on_true,
+                on_false,
+            } => {
+                self.rewrite(mask);
+                self.rewrite(on_true);
+                self.rewrite(on_false);
+            }
             HirExprKind::Index { object, index } => {
                 self.rewrite(object);
                 self.rewrite(index);
@@ -1114,7 +1174,15 @@ fn reduce_method(op: HirReduceOp) -> &'static str {
         HirReduceOp::Mean => "mean",
         HirReduceOp::Max => "max",
         HirReduceOp::Min => "min",
+        HirReduceOp::Any => "any",
+        HirReduceOp::All => "all",
+        HirReduceOp::Count => "count",
     }
+}
+
+/// Whether `op` reduces a mask.
+fn mask_reduction(op: HirReduceOp) -> bool {
+    matches!(op, HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count)
 }
 
 fn is_dynamic_axis(ty: &HirType, axis: usize) -> bool {

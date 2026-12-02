@@ -1,5 +1,6 @@
 stopped at row 1 after 3 rows
 sum  = 12.0 11.0 13.0
 peak = 7.0 8.0 9.0
-energy of the halved batch = 43.75
+energy of the halved batch = 43.75, 4 squares above 1
+halved in place matches halved by value: true
 spread = 28.0

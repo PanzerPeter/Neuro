@@ -48,6 +48,7 @@ use crate::{
         parse_attribute, result_extents, shape_type, tensor_parts, with_element,
     },
     tensor_layout::linalg_index,
+    tensor_mask::build_mask_reduce,
     tensor_sort::precedes,
 };
 
@@ -90,6 +91,9 @@ pub(crate) fn build_reduce<'c, 'a>(
     let HirExprKind::TensorReduce { receiver, op, axis } = &reduce.kind else {
         return Ok(None);
     };
+    if matches!(op, HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count) {
+        return build_mask_reduce(context, location, block, reduce, result, scope, lowering);
+    }
     let (Some((element, source_shape)), Some((_, extents))) =
         (tensor_parts(&receiver.ty), tensor_parts(result))
     else {
@@ -219,6 +223,7 @@ pub(crate) fn build_reduce<'c, 'a>(
             (seed, None)
         }
         HirReduceOp::Max | HirReduceOp::Min => (source, Some(layout.first.clone())),
+        HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count => return Ok(None),
     };
     let seeded = apply(
         context,
@@ -941,7 +946,8 @@ fn fold_step<'c, 'a>(
                 .ok_or(MlirError::ModuleVerificationFailed);
         }
         HirReduceOp::Max => true,
-        HirReduceOp::Min => false,
+        // A mask's reductions fold in `tensor_mask.rs`, never here.
+        HirReduceOp::Min | HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count => false,
     };
     let wins = precedes(
         context,

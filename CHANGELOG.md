@@ -11,6 +11,27 @@ means.
 
 ## [Unreleased]
 
+## [5.61.0] - 2026-12-02
+
+### Added
+
+- Tensor comparisons and masks. `a > b`, `x <= 0.0` and the other four comparisons work element
+  by element under the broadcasting rules and return a `Tensor<bool, S>` mask. Masks combine
+  with `&`, `|`, `^` and `~`, update in place with `&=`, `|=` and `^=`, and reduce with
+  `.any()`, `.all()` and `.count()`. `mask.select(a, b)` takes `a` where the mask holds and `b`
+  elsewhere, `.is_nan()` on a float tensor returns its NaN mask, and
+  `Tensor::<bool, [N, N]>::lower_triangle()` / `upper_triangle()` build the triangular masks.
+  `if a == b` on two tensors is a compile error whose hint names `.all()` and `.any()`.
+- Masks run on the GPU: on device tensors outside `@gpu` and inside `@gpu` bodies, with the
+  host's results.
+- `std::testing::all_close` and `assert_all_close`, the tensor forms of `is_close` and
+  `assert_close`. The assertion names how many elements failed.
+
+### Fixed
+
+- A `@gpu` body that used a negative scalar literal, such as `x + -1.0`, was refused as unable to
+  become a GPU kernel. It now compiles.
+
 ## [5.60.2] - 2026-12-02
 
 ### Fixed

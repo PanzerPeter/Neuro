@@ -1068,11 +1068,7 @@ impl TypeChecker {
                     && !matches!(cond_ty, Type::Unknown)
                     && !cond_ty.is_bool()
                 {
-                    self.record_error(TypeError::Mismatch {
-                        expected: Type::Bool,
-                        found: cond_ty,
-                        span: condition.span(),
-                    });
+                    self.report_condition_type(cond_ty, condition.span());
                 }
 
                 // A move inside one arm must not invalidate the binding in a sibling
@@ -1097,11 +1093,7 @@ impl TypeChecker {
                         && !matches!(cond_ty, Type::Unknown)
                         && !cond_ty.is_bool()
                     {
-                        self.record_error(TypeError::Mismatch {
-                            expected: Type::Bool,
-                            found: cond_ty,
-                            span: else_if_cond.span(),
-                        });
+                        self.report_condition_type(cond_ty, else_if_cond.span());
                     }
 
                     self.symbols.push_scope();
@@ -1144,11 +1136,7 @@ impl TypeChecker {
                     && !matches!(cond_ty, Type::Unknown)
                     && !cond_ty.is_bool()
                 {
-                    self.record_error(TypeError::Mismatch {
-                        expected: Type::Bool,
-                        found: cond_ty,
-                        span: condition.span(),
-                    });
+                    self.report_condition_type(cond_ty, condition.span());
                 }
 
                 // A `while` always yields unit, so it is not a value loop.

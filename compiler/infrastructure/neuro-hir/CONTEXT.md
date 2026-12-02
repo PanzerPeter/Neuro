@@ -9,7 +9,7 @@ Provide the typed High-Level IR node definitions: the stable, backend-agnostic c
   `HirEnum`, `HirEnumVariant`, `HirEnumField`, `HirImpl`, `HirMethod`, `HirSelfParam`, `HirConst`,
   `HirTrait`, `HirClosure`, `HirCapture`, `HirStmt`, `HirPlace`, `HirExpr`, `HirExprKind`,
   `HirFieldInit`, `HirGridIndex`, `HirInterpPart`, `HirMatchArm`, `HirMatchBinding`,
-  `HirMatchTest`, `HirPatternStep`, `HirMathOp`, `HirReduceOp`, `HirSortKind`, `HirTensorApply`, `HirTensorAxis`,
+  `HirMatchTest`, `HirPatternStep`, `HirMathOp`, `HirReduceOp`, `HirSortKind`, `HirSquareKind`, `HirTensorApply`, `HirTensorAxis`,
   `HirType`, `HirCollectionKind`, `AxisNames`, `MapView`
 - Pure functions over those types: `static_shape`, `extent_display`,
   `HirTarget::{has_gpu_body, requires_gpu, outlined}`, `HirType::referent`,
@@ -50,8 +50,11 @@ it the *typed* contract:
    calls that resolve `image.permute([height, width, channels])` against the receiver's own
    shape; no backend reads it.
    The four construction kinds beside it are the only ways to produce one: `TensorLiteral`
-   (elements already flattened row-major), `TensorFill`, `TensorIdentity`, `TensorRandomNormal`.
-   A fill and an identity stay separate nodes rather than expanding to elements,
+   (elements already flattened row-major), `TensorFill`, `TensorSquare`, `TensorRandomNormal`.
+   `TensorSquare { kind, dims }` is a square rank-2 tensor whose element at `(i, j)` depends on
+   `i` and `j` alone: `HirSquareKind::Identity` (`i == j`) and the masks `LowerTriangle`
+   (`i >= j`) and `UpperTriangle` (`i <= j`), the diagonal included in both.
+   A fill and a square stay separate nodes rather than expanding to elements,
    so a large tensor is one node and one loop instead of one node per element.
    `HirExprKind::TensorIndex { object, axes }` reads one back: `HirTensorAxis::Position(expr)`
    drops its axis and `HirTensorAxis::Range { start, end, reversed, step }` keeps it (`reversed`
@@ -71,12 +74,18 @@ it the *typed* contract:
    shape cast. It is a node of its own only so the derivative transform can stop a gradient
    at it.
    `HirExprKind::TensorReduce { receiver, op, axis }` is the reduction beside them:
-   `HirReduceOp::{Sum, Mean, Max, Min}` says which fold, `axis` is `None` for a
+   `HirReduceOp::{Sum, Mean, Max, Min, Any, All, Count}` says which fold (the last three only
+   on a `bool` tensor, whole-tensor only, answering `bool`, `bool` and `u64`), `axis` is `None` for a
    whole-tensor reduction (whose `ty` is the element type) and `Some(k)` for one along an
    axis (whose `ty` is the tensor of the surviving axes, names kept). It READS the
    receiver where a shape cast consumes it: the result is a scalar or a fresh, smaller
    buffer, so the tensor it summarises stays alive. The four folds are one node because
    they differ only in the element operation, never in the traversal.
+   `HirExprKind::TensorSelect { mask, on_true, on_false }` is `mask.select(a, b)`: the mask is a
+   `bool` tensor, the other two tensors or scalars of one element type, and all three broadcast
+   to the node's own `ty`. Each operand is taken as an operator takes it, an owned tensor consumed
+   and a borrowed one read. A comparison and `&` / `|` / `^` / `~` on masks need no node of their
+   own: they are `Binary` and `Unary` whose `ty` is a `Tensor<bool, S>`.
    `HirExprKind::TensorSort { receiver, kind, axis, descending }` is the order-based
    selection beside it: `HirSortKind::{Values, Indices, TopK(k)}` says what is written out of
    the ordering, `axis` is always a resolved axis index (the last one when the call named
@@ -108,7 +117,9 @@ it the *typed* contract:
    operand: its `ty` is the operand's value type either way, so a backend reads the scalar or
    per-element form off it. `exponent` is `Some` exactly for `Pow`, a scalar of the element
    type. `HirMathOp::Sign` has no method: it is the derivative of `Abs`, which only the
-   derivative transform emits, and it is 0 at either zero. A tensor operand is READ.
+   derivative transform emits, and it is 0 at either zero. `HirMathOp::IsNan` is a tensor's
+   `.is_nan()`, its `ty` a `bool` tensor of the operand's shape; a scalar's stays a method call.
+   A tensor operand is READ.
    `HirStmt::TensorCompoundAssign { place, op, value, ty, span }` is the in-place update
    beside them: `ty` is the target's tensor type and `value` is either that same type or a
    reference to it, an owned operand being consumed by the update and a borrowed one only

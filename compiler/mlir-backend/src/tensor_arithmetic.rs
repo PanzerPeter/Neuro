@@ -7,12 +7,13 @@ use crate::{
     tensor_compound::build_compound,
     tensor_einsum::build_einsum,
     tensor_layout::{build_permute, build_slice, linalg_index},
+    tensor_mask::build_mask,
     tensor_math::build_math,
     tensor_reduce::{append, build_reduce, index_constant},
     tensor_sort::build_sort,
 };
 
-use ast_types::BinaryOp;
+use ast_types::{BinaryOp, UnaryOp};
 use melior::{
     Context,
     dialect::{arith, func},
@@ -24,7 +25,7 @@ use melior::{
         r#type::RankedTensorType,
     },
 };
-use neuro_hir::{HirExpr, HirExprKind, HirFunction, HirSortKind, HirStmt, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirFunction, HirMathOp, HirSortKind, HirStmt, HirType};
 use shared_types::Literal;
 
 /// How many region arguments `linalg.generic` passes an element-wise binary body:
@@ -290,6 +291,15 @@ pub(crate) fn build_expression<'c, 'a>(
             scope,
             lowering,
         ),
+        HirExprKind::Math {
+            op: HirMathOp::IsNan,
+            ..
+        }
+        | HirExprKind::TensorSelect { .. }
+        | HirExprKind::Unary {
+            op: UnaryOp::BitNot,
+            ..
+        } => build_mask(context, location, block, expression, scope, lowering),
         HirExprKind::Math { .. } => {
             build_math(context, location, block, expression, scope, lowering)
         }
@@ -306,6 +316,13 @@ pub(crate) fn build_expression<'c, 'a>(
             op: BinaryOp::MatMul,
             ..
         } => build_matmul(context, location, block, expression, scope, lowering),
+        // A comparison or a mask operator answers a mask, whatever its operands hold.
+        HirExprKind::Binary { op, .. }
+            if op.is_comparison()
+                || matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) =>
+        {
+            build_mask(context, location, block, expression, scope, lowering)
+        }
         HirExprKind::Binary { .. } => {
             build_elementwise(context, location, block, expression, scope, lowering)
         }
@@ -315,11 +332,33 @@ pub(crate) fn build_expression<'c, 'a>(
         HirExprKind::Literal(literal) => {
             scalar_constant(context, location, block, literal, &expression.ty)
         }
+        // `-1.0` is a negation over the literal's magnitude, folded the same way.
+        HirExprKind::Unary {
+            op: UnaryOp::Negate,
+            operand,
+        } => match &operand.kind {
+            HirExprKind::Literal(Literal::Float(value, suffix)) => scalar_constant(
+                context,
+                location,
+                block,
+                &Literal::Float(-value, *suffix),
+                &expression.ty,
+            ),
+            HirExprKind::Literal(Literal::Integer(value, suffix)) => scalar_constant(
+                context,
+                location,
+                block,
+                &Literal::Integer(-value, *suffix),
+                &expression.ty,
+            ),
+            _ => Ok(None),
+        },
         _ => Ok(None),
     }
 }
 
-/// A scalar constant of an `f32`, `f64` or integer type, the operand a scalar broadcast reads.
+/// A scalar constant of an `f32`, `f64`, integer or `bool` type, the operand a scalar broadcast
+/// reads.
 /// A half-precision one is left to the LLVM backend, which rounds it as a scalar's own value.
 fn scalar_constant<'c, 'a>(
     context: &'c Context,
@@ -335,6 +374,9 @@ fn scalar_constant<'c, 'a>(
         }
         (Literal::Integer(value, _), HirType::F32 | HirType::F64) => {
             FloatAttribute::new(context, element_type, *value as f64).into()
+        }
+        (Literal::Boolean(value), HirType::Bool) => {
+            IntegerAttribute::new(element_type, i64::from(*value)).into()
         }
         // The low 64 bits are the constant's two's-complement pattern at every width,
         // `u64` values past `i64::MAX` included.

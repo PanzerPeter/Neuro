@@ -295,8 +295,12 @@ impl Lowerer {
                     let (method, result) = (method.clone(), result.clone());
                     return Ok(self.build_unary_operator_call(operand, method, result, *span));
                 }
+                // `~` on a borrowed mask reads it into a fresh one.
                 let ty = match op {
-                    UnaryOp::Negate | UnaryOp::BitNot => operand.ty.clone(),
+                    UnaryOp::Negate | UnaryOp::BitNot => match operand.ty.referent() {
+                        tensor @ HirType::Tensor { .. } => tensor.clone(),
+                        _ => operand.ty.clone(),
+                    },
                     UnaryOp::Not => HirType::Bool,
                 };
                 Ok(HirExpr::new(
@@ -963,7 +967,7 @@ fn is_literal_arithmetic(expr: &Expr) -> bool {
 
 /// An unsuffixed numeric literal, possibly negated or parenthesised, as the checker's
 /// operator rule recognizes it: lowering it again has no effect beyond its type.
-fn is_bare_literal(expr: &Expr) -> bool {
+pub(crate) fn is_bare_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(Literal::Integer(_, None) | Literal::Float(_, None), _) => true,
         Expr::Paren(inner, _) => is_bare_literal(inner),

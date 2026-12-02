@@ -678,8 +678,11 @@ way a device tensor comes to exist, so a backend may give it a device body too, 
 
 An operation is outlined when its tensors have an element with arithmetic (a number, or `f16` /
 `bf16`), static or dynamic shape alike; a slice or a permutation also takes a `bool` tensor, since
-it moves elements without computing them. A maximal tree becomes one function over its leaves:
-`+ - * / % @` and a permuting shape cast take their operands as written, elementwise math, a
+it moves elements without computing them, and a mask operation (`mask_node`: a comparison,
+`&` / `|` / `^` / `~`, `.is_nan()`, `.select`) produces or reads one. A mask reduction is one
+function over its receiver like the other reductions, with no empty-run guard, and a mask target
+takes `&=` / `|=` / `^=` as a compound call. A maximal tree becomes one function over its leaves:
+`+ - * / % @`, the mask operators, `.select` and a permuting shape cast take their operands as written, elementwise math, a
 slice and an `einsum` with output letters only read theirs, so each takes another node of the
 tree or a leaf lent as `&leaf`. A reduction, a `.sort()` / `.argsort()` / `.topk()`, a full
 `einsum` and a `.map` / `.zip` / `.reduce` are each one function over their receiver (and
@@ -862,10 +865,11 @@ compiler bug, not a diagnostic.
   Construction lives in `tensors.rs`. An array literal lowered against a
   `HirType::Tensor` expectation becomes `HirExprKind::TensorLiteral` whose `elements` are
   **flattened row-major**: the nesting carried the shape and the shape is on the node's type,
-  so no backend re-derives it. The six constructors take the tensor type from the turbofish's
+  so no backend re-derives it. The eight constructors take the tensor type from the turbofish's
   single `type_args` entry, or from the expectation when the call was written without one, and
   pick a node: `zeros`/`ones` become `TensorFill` over a literal of the element type,
-  `identity` becomes `TensorIdentity`, `random_normal` becomes `TensorRandomNormal`, and
+  `identity`, `lower_triangle` and `upper_triangle` become `TensorSquare` with their
+  `HirSquareKind`, `random_normal` becomes `TensorRandomNormal`, and
   `scalar`/`from` become `TensorLiteral`. The first four carry `dims` for their open axes (see
   Dynamic extents). Shape, rank, arity, and applicability were settled by
   the type checker, so a violation here is a `LoweringError::Malformed`, not a diagnostic.
@@ -937,6 +941,13 @@ compiler bug, not a diagnostic.
   `.sqrt()` / `.tanh()` / `.abs()` / `.pow(p)` to a `HirMathOp`, and a tensor receiver (owned
   or borrowed) or an `f32` / `f64` value lowers to one `HirExprKind::Math` typed as the
   receiver's value, `.pow`'s exponent lowered against the element type.
+  The mask methods live in `tensor_masks.rs`: on a `bool` tensor `.any()` / `.all()` /
+  `.count()` become a whole-tensor `TensorReduce` (`HirReduceOp::{Any, All, Count}`, typed `bool`,
+  `bool`, `u64`) and `.select(a, b)` a `TensorSelect` typed by `broadcast_type` over all three
+  operands, a bare literal value lowered at the element; a float tensor's `.is_nan()` is
+  `Math { op: IsNan }` typed as the receiver's shape over `bool`. A comparison on tensors is the
+  ordinary `Binary`, `binary_result_type` giving it a `bool` element, and `~` on a borrowed mask
+  is typed as the referent.
   Einstein notation lives in `tensor_einsum.rs`: `einsum("bij,bjk->bik", a, b)` is intercepted
   in `lower_plain_call` AFTER the user-declared functions, so a program's own `einsum` shadows
   it the way it shadows the panic and standard-output builtins. `lower_tensor_einsum` re-reads

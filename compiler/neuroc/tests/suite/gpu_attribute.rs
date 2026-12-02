@@ -229,6 +229,53 @@ func main() -> i32 {
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
 }
 
+/// A `@gpu` body builds masks, joins them and selects through them, and may return one; a
+/// negative scalar literal is a constant there as a positive one is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_body_builds_and_selects_through_masks() {
+    const SOURCE: &str = r#"
+@gpu
+func clip(x: &Tensor<f32, [4]>, limit: &Tensor<f32, [4]>) -> Tensor<f32, [4]> {
+    val outside = (x > limit) | (x < -1.0f32)
+    outside.select(limit, x)
+}
+
+@gpu
+func finite(x: &Tensor<f64, [4]>) -> Tensor<bool, [4]> {
+    ~((x - x).is_nan())
+}
+
+func main() -> i32 {
+    val x: Tensor<f32, [4]> = [0.5, 2.0, -3.0, -0.5]
+    val limit = Tensor::<f32, [4]>::ones()
+    val c = clip(&x, &limit)
+    val inf = 1.0 / 0.0
+    val y: Tensor<f64, [4]> = [1.0, inf, inf - inf, -2.0]
+    val f = finite(&y)
+    println("{c[0]} {c[1]} {c[2]} {c[3]} {f[0]} {f[1]} {f[2]} {f[3]}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let exe = test
+        .compile(&test.write_source("masks.nr", SOURCE))
+        .expect("mask operations lower to kernels");
+    let output = std::process::Command::new(&exe)
+        .output()
+        .expect("the program should start");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("none is usable") {
+        assert_aborted_at_startup(&output);
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "0.5 1.0 1.0 -0.5 true false false true\n"
+    );
+}
+
 /// A `@gpu` body can sort, and return `.topk`'s values and indices as a pair. Equal
 /// elements keep their order, as on the host.
 #[cfg(target_os = "linux")]

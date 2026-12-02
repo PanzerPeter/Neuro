@@ -24,11 +24,7 @@ impl TypeChecker {
             .check_expr(condition, Some(&Type::Bool))
             .unwrap_or(Type::Unknown);
         if !matches!(cond_ty, Type::Unknown) && !cond_ty.is_bool() {
-            self.record_error(TypeError::Mismatch {
-                expected: Type::Bool,
-                found: cond_ty,
-                span: condition.span(),
-            });
+            self.report_condition_type(cond_ty, condition.span());
         }
 
         // Each arm runs on its own path, so a move inside one arm must not leak onto
@@ -61,11 +57,7 @@ impl TypeChecker {
                 .check_expr(elif_cond, Some(&Type::Bool))
                 .unwrap_or(Type::Unknown);
             if !matches!(elif_cond_ty, Type::Unknown) && !elif_cond_ty.is_bool() {
-                self.record_error(TypeError::Mismatch {
-                    expected: Type::Bool,
-                    found: elif_cond_ty,
-                    span: elif_cond.span(),
-                });
+                self.report_condition_type(elif_cond_ty, elif_cond.span());
             }
             let elif_ty = self.arm_value_type(elif_block, hint.as_ref());
             if !stmts_diverge(elif_block) {

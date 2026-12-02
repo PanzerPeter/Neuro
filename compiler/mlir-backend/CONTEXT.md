@@ -42,8 +42,9 @@ caches.
   between two kernels through `_mlir_memref_to_llvm_alloc` / `_mlir_memref_to_llvm_free`, which
   the caller defines. It also admits every `FollowsOperands` function (a tensor operation lowering
   outlined out of host code) the same way, but leniently: one it cannot lower keeps its host body
-  alone and is no error. A body over a half-precision or `bool` tensor is kept off the GPU
-  (`exact_on_gpu`): neither has a device kernel checked against it. A float `%` counts as a math
+  alone and is no error. A body over a half-precision tensor is kept off the GPU
+  (`exact_on_gpu`): not every chip has its conversions. A `bool` tensor is one `i1` per byte on a
+  device as on the host, so a mask runs on either. A float `%` counts as a math
   call (`math_functions`): the vendor conversion turns `arith.remf` into the device library's
   exact `fmod`, so it needs that library exactly as `exp` does. A `@gpu` body with one is refused
   as before. One whose body is a compound assignment or a `.map` / `.zip` / `.reduce` becomes a
@@ -319,6 +320,20 @@ checked, since a GPU body cannot stop the program. A `Whole` axis survives at th
 extent, and a constant range on a dynamic axis keeps its static extent (its end is checked by the
 call site). A literal position on a dynamic axis is refused here: nothing can check it, and an
 outlined body never carries one (the call site passes every position as a checked parameter).
+
+**Masks.** `tensor_mask.rs` lowers what produces or reads a `bool` tensor. `build_mask` (reached
+from `build_expression`) makes a comparison, `&` / `|` / `^`, `~`, `.select` and a float tensor's
+`.is_nan()` one `linalg.generic` each, every operand read with the trailing-axis broadcast and a
+scalar read at every point (`scalar_constant` takes a `bool` literal, and a negated numeric
+literal folds to a constant). A comparison is in the operands' own type, a half-precision one
+widened to `f32` first; a float one is ordered, so NaN compares false, `!=` included, as the scalar
+operators do. `.is_nan()` is `cmpf uno` of the element with itself. `build_mask_reduce` (reached
+first from `tensor_reduce.rs`) folds a whole mask in row-major order into the outlined body's `[1]`
+box: `ori` from `false` for `.any()`, `andi` from `true` for `.all()`, a `u64` count from 0 for
+`.count()`. Each is exact in any order, so none takes lanes. `mask_logic` is the element body
+`tensor_compound.rs` writes for `&=` / `|=` / `^=`, and a device compound launcher uses
+`andi` / `ori` / `xori` the same way. A `@kernel` body refuses `IsNan` on a tensor; a scalar
+`.is_nan()` there is the LLVM backend's arithmetic as before.
 
 **Per-thread launchers for outlined bodies.** A `FollowsOperands` function whose body is a compound
 assignment (through `*__operand1`) or a traversal is written as MLIR text like a `@kernel`

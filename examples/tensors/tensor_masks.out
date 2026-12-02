@@ -1,0 +1,6 @@
+above: true false true false true false
+any true, all false, count 3
+equal to itself: true
+kept sum 5.5, relu sum 5.5
+non-finite readings: 2, NaN readings: 1
+visible pairs 10.0, row 1 sees 1.0 1.0 0.0

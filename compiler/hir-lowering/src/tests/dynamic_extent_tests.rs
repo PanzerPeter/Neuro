@@ -50,7 +50,7 @@ pub(super) fn show(e: &HirExpr) -> String {
             show(value),
             dims.iter().map(show).collect::<Vec<_>>().join(", ")
         ),
-        HirExprKind::TensorIdentity { dims } => format!(
+        HirExprKind::TensorSquare { dims, .. } => format!(
             "identity(dims=[{}])",
             dims.iter().map(show).collect::<Vec<_>>().join(", ")
         ),
@@ -400,7 +400,7 @@ fn an_identity_over_one_name_repeats_its_value_for_both_axes() {
     );
     let init = binding_init(stmts(&program, "make"), "eye");
     let node = tail(init);
-    let HirExprKind::TensorIdentity { dims } = &node.kind else {
+    let HirExprKind::TensorSquare { dims, .. } = &node.kind else {
         panic!("expected an identity, got {node:?}");
     };
     assert_eq!(dims.len(), 2);

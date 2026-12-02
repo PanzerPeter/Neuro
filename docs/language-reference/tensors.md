@@ -154,6 +154,34 @@ val shrunk = 0.5 * matrix                   // and so is 0.5
 
 The scalar takes the tensor's **element type**, the same way `val x: f32 = 0.01` types its literal. A scalar that already has a type is not converted for the operator's benefit, so an `f64` value beside an `f32` tensor is a type mismatch. A bare literal takes the element type on either side of any tensor expression, including a call result such as `0.5 * make_matrix()`.
 
+## Comparisons and masks
+
+The six comparison operators on tensors work element by element and return a **mask**, a `Tensor<bool, S>` holding one answer per element. They broadcast like the arithmetic operators, and a scalar on either side broadcasts.
+
+```neuro
+val scores: Tensor<f32, [2, 3]> = [[0.5, -1.0, 2.0], [-0.25, 3.0, 0.0]]
+val threshold: Tensor<f32, [3]> = [0.0, 0.0, 1.0]
+
+val above = &scores > &threshold            // Tensor<bool, [2, 3]>
+val count = (&above).count()                // 3, a u64
+val kept = (&above).select(&scores, 0.0)    // scores where above, 0.0 elsewhere
+val causal = Tensor::<bool, [4, 4]>::lower_triangle()
+```
+
+- `&`, `|`, `^` and `~` combine masks element by element, and `&=`, `|=`, `^=` update one in place. A `bool` scalar broadcasts beside a mask. `!` stays a `bool` operator and is refused on a mask.
+- `.any()` and `.all()` reduce a mask to one `bool`, and `.count()` returns how many elements are `true` as a `u64`. An empty mask answers `false`, `true` and `0`.
+- `mask.select(a, b)` takes `a` where the mask is `true` and `b` where it is `false`. `a` and `b` are tensors or scalars of one element type, and all three broadcast together.
+- `.is_nan()` on a float tensor returns its mask of NaN elements.
+- `Tensor::<bool, [N, N]>::lower_triangle()` and `upper_triangle()` build the square masks that hold where row `>=` column and where row `<=` column, the diagonal included in both. Their element type must be `bool`.
+
+An ordering (`<`, `>`, `<=`, `>=`) needs numeric elements. `==` and `!=` also compare two masks. A float comparison with NaN is `false`, `!=` included, as for scalars.
+
+Operands follow the operator rule: a borrowed operand is read and an owned one is moved, `.select`'s three included. The reductions and `.is_nan()` read their receiver.
+
+Because `==` is element-wise, whole-tensor equality is `(&a == &b).all()`. A mask cannot be a condition, so `if &a == &b { }` is a compile error that names the reductions: ``a condition must be a `bool`, found the mask Tensor<bool, [3]>: a tensor comparison answers one `bool` per element, so reduce it with `.all()` or `.any()` ``.
+
+[examples/tensors/tensor_masks.nr](../../examples/tensors/tensor_masks.nr) uses each of these.
+
 ## Matrix multiplication
 
 `@` is the matrix product. It is the one tensor operator that is not element-wise: it **contracts** an axis rather than walking one, so element `[i, j]` of the result is the dot product of row `i` of the left operand and column `j` of the right.
@@ -776,7 +804,7 @@ func main() -> i32 {
 
 Like a reduction, all three **read** their operands. Each allocates its own result and leaves the walked buffers in place, so all three are offered on `&Tensor<T, S>`, and a chain such as `t.map(f).map(g)` releases its intermediate. The result has the walked shape, so a traversal works over extent and shape parameters, and each instance walks its own length. A dynamic axis is walked at its run-time length.
 
-There is deliberately **no `.filter`**. A filter's output length depends on the values in the buffer, so its result would have no shape the type system can name. Use a `Vec<T>` where a data-dependent length is what you want. The shape-preserving alternative is a boolean mask. A `Tensor<bool, S>` is a tensor like any other and already selects as the second operand of a `.zip`. Nothing produces one yet, though: a traversal cannot answer `bool`, and `a > b` is not defined on two tensors, so a mask must be written out by hand.
+There is deliberately **no `.filter`**. A filter's output length depends on the values in the buffer, so its result would have no shape the type system can name. Use a `Vec<T>` where a data-dependent length is what you want. The shape-preserving alternative is a [mask](#comparisons-and-masks): `(&t > 0.0).select(&t, 0.0)` keeps the positive elements and zeroes the rest.
 
 ## Elementwise math
 
@@ -877,7 +905,7 @@ A compound assignment updates its target where the target lives, in its own buff
 
 Reading or writing one element copies only that element between the host and the GPU, and waits for the copy to finish. A loop over the elements of a device tensor therefore pays one copy per element. Move the tensor back with `.to(Device::CPU)` before reading many of them.
 
-Some operations have no device form. These are an operation on an `f16`, `bf16` or `bool` tensor, `.map`, `.zip` or `.reduce` whose function uses a construct the GPU path lacks (a tuple, say), calls a function (a function passed by name does), or is passed through a local, and elementwise math or a float `%` when the compiler found no device math library. A tensor reached through a struct field works like any other: `layer.w.sum()` and `layer.w -= g` run where `layer.w` lives. Given a device tensor, each of these aborts at the operation with ``panic: this tensor lives on a GPU, where host code cannot read it: move it back with `.to(Device::CPU)` first``, plus its location. Moving a device tensor, passing it, returning it, storing it in a struct and dropping it all work as they do for a host tensor.
+Some operations have no device form. These are an operation on an `f16` or `bf16` tensor, `.map`, `.zip` or `.reduce` whose function uses a construct the GPU path lacks (a tuple, say), calls a function (a function passed by name does), or is passed through a local, and elementwise math or a float `%` when the compiler found no device math library. A tensor reached through a struct field works like any other: `layer.w.sum()` and `layer.w -= g` run where `layer.w` lives. Given a device tensor, each of these aborts at the operation with ``panic: this tensor lives on a GPU, where host code cannot read it: move it back with `.to(Device::CPU)` first``, plus its location. Moving a device tensor, passing it, returning it, storing it in a struct and dropping it all work as they do for a host tensor.
 
 A transfer needs a usable GPU of the vendor the program was built for: NVIDIA, unless [`--gpu-arch`](../guides/cli-usage.md#choosing-a-gpu) names an AMD chip. A program whose only GPU use is `.to` looks for one at its first transfer, not at startup. If none is usable, the transfer aborts with ``panic: `Device::GPU` needs an NVIDIA GPU, and none is usable:`` (or `an AMD GPU`), followed by the reason. `Device::GPU(n)` for a GPU the machine does not have aborts with ``panic: `Device::GPU(n)` names no GPU: this machine has <count>``. Any `neuroc` compiles a transfer, but on Windows a transfer to a GPU aborts.
 
@@ -916,7 +944,7 @@ func blend(a: &Tensor<f32, [4, 6]>, b: &Tensor<f32, [4, 6]>, t: f32) -> Tensor<f
 }
 ```
 
-Bare `@gpu` requires a GPU, and the compiler never runs the body anywhere else. A body the GPU path cannot lower is a compile error at the function: `` `@gpu` function 'f' cannot become a GPU kernel ``. The GPU path takes straight-line tensor code over `f32`, `f64` or integer tensors of static shape and rank 1 or more. It accepts element-wise `+ - * /`, `@`, `.sum()` / `.mean()` / `.max()` / `.min()`, `.sort()` / `.argsort()` / `.topk()`, the elementwise math methods, slices at literal positions, `.t()` / `.permute(...)` and `einsum`. Parameters may be scalars or tensors, owned or `&`, and the result is a tensor. A generic function qualifies per instance. Integer arithmetic keeps the host's overflow and zero-divisor checks. Elementwise math other than `.abs()` also needs the GPU vendor's device math library when compiling (libdevice from the CUDA toolkit, or ROCm's).
+Bare `@gpu` requires a GPU, and the compiler never runs the body anywhere else. A body the GPU path cannot lower is a compile error at the function: `` `@gpu` function 'f' cannot become a GPU kernel ``. The GPU path takes straight-line tensor code over `f32`, `f64`, integer or `bool` tensors of static shape and rank 1 or more. It accepts element-wise `+ - * /`, `@`, the comparisons, mask operators and `.select`, `.sum()` / `.mean()` / `.max()` / `.min()`, `.sort()` / `.argsort()` / `.topk()`, the elementwise math methods, slices at literal positions, `.t()` / `.permute(...)` and `einsum`. Parameters may be scalars or tensors, owned or `&`, and the result is a tensor. A generic function qualifies per instance. Integer arithmetic keeps the host's overflow and zero-divisor checks. Elementwise math other than `.abs()` also needs the GPU vendor's device math library when compiling (libdevice from the CUDA toolkit, or ROCm's).
 
 A program with a `@gpu` function checks for a usable GPU when it starts, before `main`. If there is none, it prints ``panic: `@gpu` needs an NVIDIA GPU, and none is usable:`` (or `an AMD GPU`), followed by the reason, and aborts.
 
@@ -1003,9 +1031,9 @@ The attribute goes on a free function, never beside `@gpu` or `@grad`. A kernel 
 These are the limits a reader is most likely to hit. Each one is described in full in the section linked.
 
 - On a GPU tensor with a dynamic axis, compound assignment and `.map` / `.zip` / `.reduce` run on the host only, so they panic; every other operation runs on the device. A `@grad`, `@gpu` or `@kernel` signature cannot name a dynamic axis (see [Dynamic shapes](#dynamic-shapes)).
-- There is no `.filter`, and no operation produces a `Tensor<bool, S>` mask, so a mask is written by hand (see [Functional traversals](#functional-traversals)).
+- There is no `.filter`; a mask and `.select` keep the shape instead (see [Comparisons and masks](#comparisons-and-masks)).
 - `@gpu` is not accepted on a method (see [Running on a GPU](#running-on-a-gpu-gpu)).
-- Operations on `f16`, `bf16` and `bool` tensors have no device form (see [Device transfer](#device-transfer)).
+- Operations on `f16` and `bf16` tensors have no device form (see [Device transfer](#device-transfer)).
 
 ## See also
 

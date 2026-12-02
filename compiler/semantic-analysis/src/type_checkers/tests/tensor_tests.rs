@@ -1474,22 +1474,21 @@ func main() -> i32 {
 }
 
 #[test]
-fn a_comparison_has_no_tensor_meaning() {
+fn a_comparison_answers_a_mask_and_an_ordering_of_masks_is_refused() {
     let errors = semantic_errors(
         r#"
 func main() -> i32 {
     val a: Tensor<i32, [2]> = [1, 2]
     val b: Tensor<i32, [2]> = [3, 4]
-    val worse = &a < &b
+    val worse: Tensor<bool, [2]> = &a < &b
+    val nonsense = &worse < &worse
     return 0
 }
 "#,
     );
     assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, TypeError::InvalidBinaryOperator { .. })),
-        "only the arithmetic family is defined; got {errors:?}"
+        matches!(errors.as_slice(), [TypeError::TensorMaskOperand { op, .. }] if op == "<"),
+        "a comparison answers a mask, which has no order; got {errors:?}"
     );
 }
 

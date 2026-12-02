@@ -6,7 +6,7 @@
 // parameter names, and the generic's destination is that buffer itself. The target keeps the
 // buffer it had, as the statement promises. The value is read with the host's trailing-axis
 // broadcast, a scalar at every element, and each element is computed with the host's checks,
-// the target's element on the left.
+// the target's element on the left. A mask's `&=`, `|=` and `^=` are its logical operators.
 
 use crate::{
     errors::MlirError,
@@ -16,6 +16,7 @@ use crate::{
         OperandAxes, broadcast_axes, indexing_maps, iterator_types, read_type, result_extents,
         row_major, tensor_parts,
     },
+    tensor_mask::mask_logic,
     tensor_reduce::yield_value,
 };
 
@@ -58,20 +59,28 @@ pub(crate) fn build_compound<'c>(
     let Some((element, shape)) = tensor_parts(ty) else {
         return Ok(None);
     };
-    let (Some(kind), Some(axes)) = (
-        Element::computed(element),
-        broadcast_axes(&value.ty, element, shape),
-    ) else {
+    // A mask's `&=`, `|=` and `^=` are its logical operators; a number's compound forms
+    // are arithmetic, with the host's checks.
+    let mask = *element == HirType::Bool;
+    let kind = match mask {
+        true => Some(Element::Unsigned(1)),
+        false => Element::computed(element),
+    };
+    let (Some(kind), Some(axes)) = (kind, broadcast_axes(&value.ty, element, shape)) else {
         return Ok(None);
     };
-    if !matches!(
-        op,
-        BinaryOp::Add
-            | BinaryOp::Subtract
-            | BinaryOp::Multiply
-            | BinaryOp::Divide
-            | BinaryOp::Modulo
-    ) {
+    let admitted = match mask {
+        true => matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor),
+        false => matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Subtract
+                | BinaryOp::Multiply
+                | BinaryOp::Divide
+                | BinaryOp::Modulo
+        ),
+    };
+    if !admitted {
         return Ok(None);
     }
     let position = |name: &String| function.params.iter().position(|param| param.name == *name);
@@ -114,9 +123,12 @@ pub(crate) fn build_compound<'c>(
             },
         };
         let operands = (body.argument(1)?.into(), body.argument(0)?.into());
-        let updated = lowering
-            .arith(&body, *op, kind, operands, at)?
-            .ok_or(MlirError::ModuleVerificationFailed)?;
+        let updated = match mask {
+            true => mask_logic(&body, location, *op, operands)?,
+            false => lowering
+                .arith(&body, *op, kind, operands, at)?
+                .ok_or(MlirError::ModuleVerificationFailed)?,
+        };
         yield_value(&body, location, updated)?;
 
         let region = Region::new();

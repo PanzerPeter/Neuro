@@ -6,7 +6,7 @@
 //! here is flattening the literal into row-major buffer order and picking the node.
 
 use ast_types::{Expr, GenericArg};
-use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirType};
+use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirSquareKind, HirType};
 use shared_types::Literal;
 
 use crate::{Lowerer, LoweringError};
@@ -18,6 +18,8 @@ pub(crate) const TENSOR_TYPE_NAME: &str = "Tensor";
 const CTOR_ZEROS: &str = "zeros";
 const CTOR_ONES: &str = "ones";
 const CTOR_IDENTITY: &str = "identity";
+const CTOR_LOWER_TRIANGLE: &str = "lower_triangle";
+const CTOR_UPPER_TRIANGLE: &str = "upper_triangle";
 const CTOR_RANDOM_NORMAL: &str = "random_normal";
 const CTOR_SCALAR: &str = "scalar";
 const CTOR_FROM: &str = "from";
@@ -26,7 +28,14 @@ const CTOR_FROM: &str = "from";
 pub(crate) fn is_tensor_constructor(ctor: &str) -> bool {
     matches!(
         ctor,
-        CTOR_ZEROS | CTOR_ONES | CTOR_IDENTITY | CTOR_RANDOM_NORMAL | CTOR_SCALAR | CTOR_FROM
+        CTOR_ZEROS
+            | CTOR_ONES
+            | CTOR_IDENTITY
+            | CTOR_LOWER_TRIANGLE
+            | CTOR_UPPER_TRIANGLE
+            | CTOR_RANDOM_NORMAL
+            | CTOR_SCALAR
+            | CTOR_FROM
     )
 }
 
@@ -157,16 +166,22 @@ impl Lowerer {
         // The open axes of a constructor take their extents from `dims:`, the last argument
         // after the ones the constructor fixes. `from` and `scalar` take static shapes only.
         match ctor {
-            CTOR_ZEROS | CTOR_ONES | CTOR_IDENTITY => {
+            CTOR_ZEROS | CTOR_ONES | CTOR_IDENTITY | CTOR_LOWER_TRIANGLE | CTOR_UPPER_TRIANGLE => {
                 let value = match ctor {
                     CTOR_ONES => 1.0,
                     _ => 0.0,
                 };
                 let (stmts, dims) =
                     self.constructor_dims(&written, &open_shape, dims_argument(args, 0), span)?;
-                let node = match ctor {
-                    CTOR_IDENTITY => HirExprKind::TensorIdentity { dims },
-                    _ => HirExprKind::TensorFill {
+                let square = match ctor {
+                    CTOR_IDENTITY => Some(HirSquareKind::Identity),
+                    CTOR_LOWER_TRIANGLE => Some(HirSquareKind::LowerTriangle),
+                    CTOR_UPPER_TRIANGLE => Some(HirSquareKind::UpperTriangle),
+                    _ => None,
+                };
+                let node = match square {
+                    Some(kind) => HirExprKind::TensorSquare { kind, dims },
+                    None => HirExprKind::TensorFill {
                         value: Box::new(self.tensor_fill_constant(&element, value, span)?),
                         dims,
                     },

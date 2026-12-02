@@ -9,6 +9,7 @@ use crate::type_checkers::backward::{
     BACKWARD_METHOD, GRAD_METHOD, HESSIAN_METHOD, ZERO_GRAD_METHOD,
 };
 use crate::type_checkers::tensor_apply::is_apply_method;
+use crate::type_checkers::tensor_masks::{SELECT_METHOD, is_mask_reduction};
 use crate::type_checkers::tensor_reduce::is_reduce_method;
 use crate::type_checkers::tensor_shape::{
     AS_SHAPE_METHOD, FLATTEN_METHOD, RESHAPE_METHOD, TRANSPOSE_METHOD, is_shape_method,
@@ -61,6 +62,9 @@ const RESULT_ENUM: &str = "Result";
 const RESULT_VARIANTS: [&str; 2] = ["Ok", "Err"];
 const PARSE_ERROR_ENUM: &str = "ParseError";
 const PARSE_ERROR_VARIANTS: [&str; 3] = ["Empty", "Invalid", "OutOfRange"];
+
+/// The NaN test: `bool` on a float scalar, a mask on a float tensor.
+const IS_NAN_METHOD: &str = "is_nan";
 
 /// The one elementwise math method with an argument, its exponent.
 const POW_METHOD: &str = "pow";
@@ -254,7 +258,7 @@ impl TypeChecker {
             // IEEE-754 NaN test. Nullary, yields `bool`. Matched on `recv` (not the
             // referent) like the integer intrinsics below: reading a scalar through `&T`
             // needs the deref operator.
-            (_, "is_nan") if self.is_floating(recv) => {
+            (_, IS_NAN_METHOD) if self.is_floating(recv) => {
                 if !args.is_empty() {
                     self.record_error(TypeError::ArgumentCountMismatch {
                         expected: 0,
@@ -354,6 +358,27 @@ impl TypeChecker {
             (Type::Tensor { element, shape }, m) if is_reduce_method(m) => {
                 let (element, shape) = (element.clone(), shape.clone());
                 Some(self.check_tensor_reduce(&element, &shape, m, args, call_span))
+            }
+            // The mask methods. A reduction of a mask reads it as any reduction does;
+            // `.select` takes its operands as an operator does.
+            (Type::Tensor { element, .. }, m)
+                if **element == Type::Bool && is_mask_reduction(m) =>
+            {
+                Some(self.check_mask_reduction(m, args, call_span))
+            }
+            (Type::Tensor { element, shape }, SELECT_METHOD) if **element == Type::Bool => {
+                let shape = shape.clone();
+                Some(self.check_mask_select((object, recv, &shape), args, call_span))
+            }
+            // `.is_nan()` on a float tensor is its mask of NaN elements, a fresh tensor read
+            // from the receiver as elementwise math reads one.
+            (Type::Tensor { element, shape }, IS_NAN_METHOD) if self.is_floating(element) => {
+                let shape = shape.clone();
+                self.check_call_args(args, &[], call_span);
+                Some(Type::Tensor {
+                    element: Box::new(Type::Bool),
+                    shape,
+                })
             }
             // Elementwise math reads the receiver for the same reason a reduction does: the
             // result is a fresh buffer of the receiver's shape, so `&Tensor<T, S>` is

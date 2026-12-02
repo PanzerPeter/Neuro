@@ -51,6 +51,7 @@ mod statements;
 mod tensor_apply;
 mod tensor_einsum;
 mod tensor_index;
+mod tensor_masks;
 mod tensor_ops;
 mod tensor_reduce;
 mod tensor_shape;

@@ -1185,3 +1185,60 @@ func main() -> i32 {
     );
     assert_ran(&on_device, 0, &expected);
 }
+
+/// Every mask producer and consumer on device tensors gives the host's elements: the
+/// comparisons, `&` / `|` / `^` / `~` and their compound forms, `.select`, `.is_nan()`, a
+/// triangle moved to the device and the three mask reductions.
+#[cfg(target_os = "linux")]
+#[test]
+fn masks_on_the_device_match_the_host() {
+    const SOURCE: &str = r#"
+func main() -> i32 {
+    mut a: Tensor<f32, [37, 19]> = Tensor::zeros()
+    mut i = 0
+    while i < 37 {
+        mut j = 0
+        while j < 19 {
+            a[i, j] = ((i * 19 + j) % 23) as f32 - 7.5
+            j += 1
+        }
+        i += 1
+    }
+    val g = a.clone().to(Device::GPU(0))
+    val gm = &g > 0.0f32
+    val gz = (&g <= &g) ^ (&g >= 3.0f32)
+    mut gw = &gm & &gz
+    gw |= &gm
+    val gs = (&gw).select(&g, -1.0f32)
+    val gn = (&g / 0.0f32 - &g / 0.0f32).is_nan()
+    val gt = Tensor::<bool, [19, 19]>::lower_triangle().to(Device::GPU(0))
+    val hm = &a > 0.0f32
+    val hz = (&a <= &a) ^ (&a >= 3.0f32)
+    mut hw = &hm & &hz
+    hw |= &hm
+    val hs = (&hw).select(&a, -1.0f32)
+    val count = (&gw).count()
+    val back = gs.to(Device::CPU)
+    val backw = gw.to(Device::CPU)
+    mut wrong = 0
+    i = 0
+    while i < 37 {
+        mut j = 0
+        while j < 19 {
+            if back[i, j] != hs[i, j] { wrong += 1 }
+            if backw[i, j] != hw[i, j] { wrong += 1 }
+            j += 1
+        }
+        i += 1
+    }
+    println("{gm.any()} {gn.all()} {count} {hw.count()} {(~gt).count()} {wrong}")
+    wrong
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "masks.nr", SOURCE, false);
+    if without_gpu(&output) {
+        return;
+    }
+    assert_ran(&output, 0, "true true 455 455 171 0\n");
+}

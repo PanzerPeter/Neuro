@@ -753,7 +753,7 @@ impl<'f> Linearizer<'f> {
             {
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(expr.clone())))
             }
-            HirExprKind::TensorIdentity { dims } if dims.is_empty() => {
+            HirExprKind::TensorSquare { dims, .. } if dims.is_empty() => {
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(expr.clone())))
             }
             HirExprKind::TensorIndex { object, axes } if is_scalar(&expr.ty) => {
