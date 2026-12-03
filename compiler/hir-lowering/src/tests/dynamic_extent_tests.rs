@@ -71,7 +71,7 @@ pub(super) fn show(e: &HirExpr) -> String {
                     HirTensorAxis::Range {
                         start, end, step, ..
                     } => format!("{start}..{end} step {step}"),
-                    HirTensorAxis::Whole => "..".to_string(),
+                    HirTensorAxis::From { start } => format!("{start}.."),
                 })
                 .collect::<Vec<_>>()
                 .join(", ")

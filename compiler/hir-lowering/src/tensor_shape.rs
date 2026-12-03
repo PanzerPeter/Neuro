@@ -441,7 +441,7 @@ impl Lowerer {
     /// A `.reshape` extent's value, mirroring the checker: a literal, a constant or an
     /// extent parameter of the instance, or arithmetic over these. A local binding
     /// shadows both and is a run-time value. Checked, like the checker's fold.
-    fn reshape_extent(&self, expr: &Expr, depth: u32) -> Option<i128> {
+    pub(crate) fn reshape_extent(&self, expr: &Expr, depth: u32) -> Option<i128> {
         let depth = depth.checked_sub(1)?;
         match expr {
             Expr::Literal(Literal::Integer(value, _), _) => Some(*value),

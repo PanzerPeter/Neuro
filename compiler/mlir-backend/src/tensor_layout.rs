@@ -7,20 +7,20 @@
 // reversed), and a position axis reads one fixed index. A position is either a literal in
 // range, or, in a function outlined to follow its operands, a parameter the call site has
 // already checked against its extent with the host's own guard; a GPU body cannot stop the
-// program, so it never reads a position nothing checked. A dynamic axis is read at run time: a
-// whole one survives at the source's extent, a constant range keeps its static extent (its end
-// is checked by the call site), and a literal position on a dynamic axis is left to the caller
-// since nothing here can check it.
+// program, so it never reads a position nothing checked. A dynamic axis is read at run time: an
+// open one survives at the source's extent less its start, a constant range keeps its static
+// extent (the call site checks where either ends or starts), and a literal position on a
+// dynamic axis is left to the caller since nothing here can check it.
 
 use crate::{
     errors::MlirError,
     guards::Lowering,
     lower::map_type,
     tensor_arithmetic::{
-        Generic, OperandAxes, build_expression, dynamic_sizes, empty_tensor, fill_block,
+        Extent, Generic, OperandAxes, build_expression, dynamic_sizes, empty_tensor, fill_block,
         indexing_maps, iterator_types, result_extents, tensor_parts,
     },
-    tensor_reduce::{append, apply, yield_value},
+    tensor_reduce::{append, apply, index_constant, yield_value},
 };
 
 use melior::{
@@ -80,12 +80,15 @@ pub(crate) fn build_slice<'c, 'a>(
     let mut dimension = 0;
     for (axis, extent) in axes.iter().zip(source_shape) {
         let read = match axis {
-            HirTensorAxis::Whole => {
+            HirTensorAxis::From { start } => {
+                let Ok(first) = i64::try_from(*start) else {
+                    return Ok(None);
+                };
                 walked.push(Some(dimension));
                 dimension += 1;
                 Read::Walk {
                     dimension: dimension - 1,
-                    first: 0,
+                    first,
                     stride: 1,
                 }
             }
@@ -140,7 +143,7 @@ pub(crate) fn build_slice<'c, 'a>(
     // A surviving whole axis is dynamic in the result exactly when it is in the source, and its
     // extent is the source's.
     let walked_axes: OperandAxes = Some(walked);
-    let Some(extents) = result_extents(
+    let Some(mut extents) = result_extents(
         context,
         location,
         block,
@@ -150,6 +153,17 @@ pub(crate) fn build_slice<'c, 'a>(
     else {
         return Ok(None);
     };
+    // An open axis survives at the source's extent less where it starts.
+    for (axis, read) in axes.iter().zip(walked_axes.iter().flatten()) {
+        if let (HirTensorAxis::From { start }, Some(dimension)) = (axis, read)
+            && *start > 0
+            && let Some(Extent::Dynamic(size)) = extents.get(*dimension).copied()
+        {
+            let start = index_constant(context, location, block, *start)?;
+            extents[*dimension] =
+                Extent::Dynamic(append(block, arith::subi(size, start, location))?);
+        }
+    }
     let empty = append(
         block,
         empty_tensor(location, tensor_type, &dynamic_sizes(&extents))?,
@@ -581,7 +595,7 @@ mod tests {
             HirExprKind::TensorIndex {
                 object: Box::new(operand("a", &source)),
                 axes: vec![
-                    HirTensorAxis::Whole,
+                    HirTensorAxis::From { start: 0 },
                     HirTensorAxis::Range {
                         start: 1,
                         end: 3,

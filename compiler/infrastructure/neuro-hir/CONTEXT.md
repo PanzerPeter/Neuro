@@ -61,8 +61,10 @@ it the *typed* contract:
    is `.rev()`, which changes the traversal order and not the extent; `step`, at least 1, keeps
    every `step`th element of that walk, so the extent is `(end - start).div_ceil(step)`), and the expression's own
    `ty` is what says which happened: an element type when every axis was a position, a
-   `HirType::Tensor` of the survivors otherwise. A `..` full axis has no variant of its own: the
-   checker resolved it to the range over the whole extent.
+   `HirType::Tensor` of the survivors otherwise. A `..` full static axis has no variant of its own:
+   the checker resolved it to the range over the whole extent. `HirTensorAxis::From { start }`
+   keeps a dynamic axis from `start` on, at its run-time extent less `start` (`start` 0 is `..`
+   over that axis); `.split_at` on a dynamic axis builds its second half from it.
    `HirExprKind::TensorShapeCast { receiver, permutation }` is `.t()` / `.reshape(...)` /
    `.permute(...)` / `.flatten(...)`: the result shape is the expression's own type, the
    receiver's is on `receiver.ty`. An owned receiver is consumed, so one buffer moves into the
@@ -100,6 +102,11 @@ it the *typed* contract:
    for `Indices`, and the `Tuple` of both at a `k`-long selected axis for `TopK`. It READS the
    receiver like the reduction does: the result is freshly allocated. The three are one node
    because they compute the same per-axis ordering and differ only in what they write.
+   `HirExprKind::TensorJoin { parts, axis, new_axis }` is `Tensor::concat` (`new_axis` false:
+   the parts meet along an existing axis of the result) and `Tensor::stack` (`new_axis` true:
+   each part fills one position of a new axis, so it has the result's shape without `axis`).
+   `axis` is a resolved index into the result. Every part is READ and the result is a fresh
+   buffer. `.split_at` has no node: lowering turns it into a pair of `TensorIndex` slices.
    `HirExprKind::TensorEinsum { operands, inputs, output, extents }` is the Einstein-notation
    contraction beside them, and the one tensor node with no single receiver. The subscript
    string does not survive lowering: each letter is interned to an index into `extents`, which

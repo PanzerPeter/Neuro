@@ -808,7 +808,7 @@ fn not<'c, 'a>(
     append(block, arith::xori(value, every, location))
 }
 
-fn scf_yield<'c>(
+pub(crate) fn scf_yield<'c>(
     block: &Block<'c>,
     location: Location<'c>,
     values: &[Value<'c, '_>],

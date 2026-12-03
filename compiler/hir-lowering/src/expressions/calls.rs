@@ -182,6 +182,16 @@ impl Lowerer {
             {
                 self.lower_tensor_construction(&member.name, type_args, args, expected, span)
             }
+            // `Tensor::concat(...)` / `Tensor::stack(...)`, under the same proviso.
+            Expr::Path {
+                type_name, member, ..
+            } if type_name.name == crate::tensors::TENSOR_TYPE_NAME
+                && crate::tensor_join::is_join_function(&member.name)
+                && !self.structs.contains_key(&type_name.name)
+                && !self.enums.contains_key(&type_name.name) =>
+            {
+                self.lower_tensor_join(&member.name, args, span)
+            }
             // `Vec::new()` and friends build an empty standard collection, unless the
             // program declares its own type of that name; `Vec::with_capacity(n)` also
             // reserves room for `n` elements.
@@ -1396,6 +1406,13 @@ impl Lowerer {
             && matches!(recv.referent(), HirType::Tensor { .. })
         {
             return self.lower_tensor_apply(object, method, args, span);
+        }
+
+        // `.split_at` takes its receiver as a shape cast does, and its arguments are constants.
+        if method == crate::tensor_join::SPLIT_AT_METHOD
+            && matches!(recv.referent(), HirType::Tensor { .. })
+        {
+            return self.lower_split_at(object, args, span);
         }
 
         // A selection reads its receiver too, and its arguments are never lowered as

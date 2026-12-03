@@ -129,7 +129,7 @@ pub(super) fn slice_sources(object_ty: &HirType, axes: &[HirTensorAxis]) -> Opti
                     .ok()
                     .filter(|index| index < extent)?,
             ],
-            HirTensorAxis::Position(_) | HirTensorAxis::Whole => return None,
+            HirTensorAxis::Position(_) | HirTensorAxis::From { .. } => return None,
             HirTensorAxis::Range {
                 start,
                 end,
@@ -206,6 +206,7 @@ pub(super) fn describe_expr(expr: &HirExpr) -> &'static str {
         HirExprKind::TensorShapeCast { .. } => "a shape change",
         HirExprKind::TensorIndex { .. } => "a tensor slice at a computed position",
         HirExprKind::TensorSort { .. } => "a sort",
+        HirExprKind::TensorJoin { .. } => "a `Tensor::concat` / `Tensor::stack`",
         HirExprKind::TensorRandomNormal { .. } => "a random tensor",
         HirExprKind::Cast { .. } => "a cast",
         HirExprKind::Math { .. } => "elementwise math on half-precision elements",

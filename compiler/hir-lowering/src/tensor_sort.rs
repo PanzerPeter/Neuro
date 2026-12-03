@@ -151,7 +151,7 @@ impl Lowerer {
 
 /// The receiver axis an `axis:` argument names: a dimension name, a non-negative index,
 /// or a negative index counting from the end. The last axis when the call names none.
-fn resolve_axis(
+pub(crate) fn resolve_axis(
     rank: usize,
     names: &AxisNames,
     entry: Option<&Expr>,

@@ -336,6 +336,19 @@ pub enum HirExprKind {
         operand: Option<Box<HirExpr>>,
         callee: Box<HirExpr>,
     },
+    /// `Tensor::concat(parts, axis:)` and `Tensor::stack(parts, axis:)`: the parts laid end
+    /// to end along `axis` of the result. A concat joins along an existing axis, so every
+    /// part has the result's rank; a stack (`new_axis`) joins along a new one, each part
+    /// filling one position of it, so every part has the shape of the result without
+    /// `axis`. Parts share the element type, and every axis but the joined one agrees.
+    ///
+    /// Every part is READ, not consumed: the result is a fresh buffer, so the tensors it
+    /// was built from stay alive and usable.
+    TensorJoin {
+        parts: Vec<HirExpr>,
+        axis: usize,
+        new_axis: bool,
+    },
     /// `mask.select(on_true, on_false)`: each element is `on_true`'s where the mask holds
     /// and `on_false`'s where it does not. The mask is a `bool` tensor; the other two are
     /// tensors or scalars of one element type, and all three broadcast together to the
@@ -545,9 +558,10 @@ pub enum HirTensorAxis {
         reversed: bool,
         step: usize,
     },
-    /// Every element of a dynamic axis, in order: the axis survives at its run-time
-    /// extent. A whole static axis is the `Range` covering it instead.
-    Whole,
+    /// The elements of a dynamic axis from `start` on, in order: the axis survives at its
+    /// run-time extent less `start`. `start` 0 is the whole axis; a whole static axis is
+    /// the `Range` covering it instead.
+    From { start: usize },
 }
 
 /// A run-time extent computed from an operation's operands: one dynamic axis of a

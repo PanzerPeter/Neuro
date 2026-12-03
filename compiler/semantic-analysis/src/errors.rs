@@ -752,6 +752,32 @@ pub enum TypeError {
     #[error("`.topk(k: 0)` selects no elements; ask for at least one")]
     TensorTopKZero { span: Span },
 
+    #[error("{function} {reason}")]
+    TensorJoinInvalid {
+        function: String,
+        reason: String,
+        span: Span,
+    },
+
+    #[error(
+        "the `{label}:` argument of {function} has to be a constant, because it decides the result's shape; write it as a constant expression, e.g. `{example}`"
+    )]
+    TensorJoinArgNotConstant {
+        function: String,
+        label: String,
+        example: String,
+        span: Span,
+    },
+
+    #[error(
+        "`.split_at(at: {at})` splits past the end of the axis, whose extent is {extent}; `at` lies between 0 and the extent"
+    )]
+    TensorSplitOutOfRange {
+        at: String,
+        extent: String,
+        span: Span,
+    },
+
     #[error(
         "`einsum` reads its subscripts at compile time, so they have to be a string literal, e.g. `einsum(\"ij,jk->ik\", a, b)`; a value computed at run time cannot decide the result's shape"
     )]
@@ -1941,6 +1967,9 @@ impl TypeError {
             | Self::TensorSortArgNotConstant { span, .. }
             | Self::TensorTopKOutOfRange { span, .. }
             | Self::TensorTopKZero { span, .. }
+            | Self::TensorJoinInvalid { span, .. }
+            | Self::TensorJoinArgNotConstant { span, .. }
+            | Self::TensorSplitOutOfRange { span, .. }
             | Self::TensorApplyNotCallable { span, .. }
             | Self::TensorApplyArity { span, .. }
             | Self::TensorApplyParamType { span, .. }

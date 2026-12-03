@@ -485,7 +485,7 @@ impl TypeChecker {
     /// array", so beyond a literal an extent may name a `const` or an extent parameter in
     /// scope, or combine them with arithmetic. A local binding shadows both and is a
     /// run-time value, so it does not fold. `None` when the extent is not a constant.
-    fn reshape_extent(&self, expr: &Expr, depth: u32) -> Option<ExtentExpr> {
+    pub(crate) fn reshape_extent(&self, expr: &Expr, depth: u32) -> Option<ExtentExpr> {
         let depth = depth.checked_sub(1)?;
         match expr {
             Expr::Literal(Literal::Integer(value, _), _) => Some(ExtentExpr::constant(*value)),
@@ -541,7 +541,7 @@ enum ReshapePart {
 
 /// How many constants deep an extent folds. A constant naming itself through a cycle
 /// would otherwise never bottom out.
-const CONST_FOLD_DEPTH: u32 = 64;
+pub(crate) const CONST_FOLD_DEPTH: u32 = 64;
 
 /// The value of an integer constant expression written in an axis list: a literal, or a
 /// literal under a negation (`-1`) or parentheses.

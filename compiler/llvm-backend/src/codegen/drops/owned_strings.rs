@@ -51,6 +51,7 @@ pub(crate) fn builds_its_own_buffer(expr: &HirExpr) -> bool {
             | HirExprKind::TensorEinsum { .. }
             | HirExprKind::TensorApply { .. }
             | HirExprKind::TensorSort { .. }
+            | HirExprKind::TensorJoin { .. }
             | HirExprKind::Math { .. }
     )
 }

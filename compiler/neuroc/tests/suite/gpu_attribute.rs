@@ -325,6 +325,40 @@ func main() -> i32 {
     );
 }
 
+/// A `@gpu` body joins its parameters with `Tensor::concat` and computes on the result.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_body_joins_tensors() {
+    const SOURCE: &str = r#"
+@gpu
+func joined(x: &Tensor<f32, [4, 3]>, y: &Tensor<f32, [2, 3]>) -> Tensor<f32, [6, 3]> {
+    Tensor::concat([x, y], axis: 0) * 2.0f32
+}
+
+func main() -> i32 {
+    val x: Tensor<f32, [4, 3]> = [[3.0, 1.0, 2.0], [0.5, 0.5, 9.0], [-1.0, -2.0, -2.0], [4.0, 4.0, 4.0]]
+    val y: Tensor<f32, [2, 3]> = [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]
+    val k = joined(&x, &y)
+    println("{k[0, 0]} {k[5, 2]} {k.sum()}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let exe = test
+        .compile(&test.write_source("joined.nr", SOURCE))
+        .expect("a join lowers to a kernel");
+    let output = std::process::Command::new(&exe)
+        .output()
+        .expect("the program should start");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("none is usable") {
+        assert_aborted_at_startup(&output);
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "6.0 4.0 64.0\n");
+}
+
 /// A `@gpu` body can sort, and return `.topk`'s values and indices as a pair. Equal
 /// elements keep their order, as on the host.
 #[cfg(target_os = "linux")]

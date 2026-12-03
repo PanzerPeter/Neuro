@@ -610,6 +610,35 @@ val b = m.reshape([4, -1])                // error: `-1` cannot be inferred: the
 
 Other rejected forms: `.t()` on a vector (``it needs at least two``), a `.permute` that names an axis twice (`` `.permute` names axis 0 twice ``), and a `.flatten` whose axes are not adjacent. Flattening re-describes the element order rather than moving elements, so the axes must be named in shape order.
 
+## Joining and splitting
+
+`Tensor::concat([parts], axis:)` lays tensors end to end along an axis they all have. `Tensor::stack([parts], axis:)` puts tensors of one shape side by side along a new axis, inserted at that position of the result. `.split_at(axis:, at:)` cuts a tensor in two at a constant position and returns the halves as a pair.
+
+```neuro
+val a: Tensor<f32, [2, 3]> = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+val b: Tensor<f32, [1, 3]> = [[7.0, 8.0, 9.0]]
+
+val rows = Tensor::concat([&a, &b], axis: 0)          // [3, 3]
+val wide = Tensor::concat([&a, &a * 10.0], axis: -1)  // [2, 6]
+val batch = Tensor::stack([&a, &a + 1.0], axis: 0)    // [2, 2, 3]
+val (first, rest) = (&rows).split_at(axis: 0, at: 1)  // [1, 3] and [2, 3]
+```
+
+The parts are an array literal of tensors with one element type and one rank. A join reads its parts and builds a new tensor, so a part written by value stays usable afterwards. Every axis except a concat's joined one must agree across the parts the way operator operands do, so an anonymous `?` axis agrees with nothing: write `?B` in each part or narrow with `.as_shape`.
+
+`axis:` is a position, negative counting from the end, or a dimension name. A stack's axis is a position in the result and must be an integer, since the new axis has no name. Each axis keeps the name the parts give it, and parts that name one axis differently are an error. Over extent parameters a concat's joined extent is the sum, so joining `[N, D]` and `[M, D]` gives `[N + M, D]`.
+
+`at:` is a constant, as a `.reshape` extent is, from 0 to the axis's extent, so either half may be empty. An owned receiver is consumed and a borrowed one read. On a dynamic axis the first half is `[at]` and the second keeps the axis dynamic; `at` past the run-time extent panics with `tensor index out of bounds`.
+
+The errors are compile-time:
+
+```neuro
+val p = Tensor::concat([&a, (&a).t()], axis: 0)   // error: joins tensors whose axes agree except the joined one; axis 1 is `2` in this part and `3` in the first
+val q = (&a).split_at(axis: 0, at: 3)             // error: `.split_at(at: 3)` splits past the end of the axis, whose extent is 2
+```
+
+Joins and splits work on device tensors and inside `@gpu` bodies.
+
 ## Reductions
 
 A reduction folds a tensor's elements. With no argument it folds all of them into one scalar of the element type. With `axis:` it folds along that axis alone, which drops that axis from the result and leaves every other axis, extent and dimension name included, as it was.

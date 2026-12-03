@@ -103,6 +103,7 @@ tensors/tensor_functional.nr          24
 tensors/tensor_math.nr                10
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
+tensors/tensor_join.nr                55
 tensors/tensor_gpu.nr                 2  gpu
 tensors/tensor_device.nr              11  gpu
 tensors/tensor_kernel.nr              2  gpu
@@ -217,6 +218,7 @@ integration/tensors/batched_heads.nr                80
 integration/tensors/classifier_metrics.nr           10
 integration/tensors/dynamic_batches.nr              53
 integration/tensors/head_split.nr                   10
+integration/tensors/holdout_split.nr                1
 integration/tensors/mixed_precision.nr              6
 integration/tensors/model_shapes.nr                 232
 integration/tensors/optimizer_step.nr               32

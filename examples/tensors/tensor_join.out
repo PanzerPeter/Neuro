@@ -1,0 +1,6 @@
+rows: 7.0 45.0, wide: 60.0
+batch: 2.0, pairs: 3.0 4.0
+first: 6.0, rest: 39.0, right: 10.0, same: true
+named: 3.0
+generic: 10.0
+dynamic: 2.0 3.0

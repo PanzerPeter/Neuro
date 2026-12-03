@@ -167,14 +167,14 @@ fn index_is_checked(object_ty: &HirType, axes: &[HirTensorAxis]) -> bool {
     };
     axes.iter()
         .zip(shape)
-        .any(|(axis, extent)| extent.is_none() && !matches!(axis, HirTensorAxis::Whole))
+        .any(|(axis, extent)| extent.is_none() && !matches!(axis, HirTensorAxis::From { start: 0 }))
 }
 
 /// A node of an outlinable operator tree: an operation producing a tensor out of tensors the
 /// same function can compute or read. Element-wise arithmetic, `@` and a permuting shape cast
-/// take their operands as written; elementwise math, a slice and an `einsum` only read
-/// theirs, so each must be another node or a tensor that is lent. A slice or a permutation
-/// moves elements without computing them, so it takes a `bool` tensor too.
+/// take their operands as written; elementwise math, a slice, a join and an `einsum` only read
+/// theirs, so each must be another node or a tensor that is lent. A slice, a join or a
+/// permutation moves elements without computing them, so it takes a `bool` tensor too.
 fn operator_node(expr: &HirExpr) -> bool {
     let layout = matches!(
         expr.kind,
@@ -182,6 +182,7 @@ fn operator_node(expr: &HirExpr) -> bool {
             permutation: Some(_),
             ..
         } | HirExprKind::TensorIndex { .. }
+            | HirExprKind::TensorJoin { .. }
     );
     if !computed_tensor(&expr.ty) && !(layout && walked_tensor(&expr.ty)) && !mask_node(expr) {
         return false;
@@ -217,7 +218,10 @@ fn operator_node(expr: &HirExpr) -> bool {
         | HirExprKind::TensorSelect { .. } => true,
         HirExprKind::Math { operand, .. } => readable(operand),
         HirExprKind::TensorIndex { object, .. } => readable(object),
-        HirExprKind::TensorEinsum { operands, .. } => operands.iter().all(readable),
+        HirExprKind::TensorEinsum { operands, .. }
+        | HirExprKind::TensorJoin {
+            parts: operands, ..
+        } => operands.iter().all(readable),
         _ => false,
     }
 }
@@ -680,7 +684,8 @@ impl Outliner {
                 // A constant range over a dynamic axis is checked before the object is lent.
                 let mut range_checks = Vec::new();
                 for (index, (axis, extent)) in axes.iter().zip(extents.iter()).enumerate() {
-                    if let (HirTensorAxis::Range { .. }, None) = (axis, extent)
+                    if let (HirTensorAxis::Range { .. } | HirTensorAxis::From { .. }, None) =
+                        (axis, extent)
                         && let Some(check) = dynamic_axis_check(axis, &source, index, span)
                     {
                         range_checks.push(check);
@@ -708,7 +713,8 @@ impl Outliner {
             }
             HirExprKind::TensorEinsum {
                 operands: inputs, ..
-            } => {
+            }
+            | HirExprKind::TensorJoin { parts: inputs, .. } => {
                 for input in inputs.iter_mut() {
                     *input = self.take_read(std::mem::replace(input, unit(span)), operands);
                 }
@@ -1102,6 +1108,9 @@ impl Outliner {
             }
             | HirExprKind::TensorEinsum {
                 operands: elements, ..
+            }
+            | HirExprKind::TensorJoin {
+                parts: elements, ..
             } => self.rewrite_all(elements),
             HirExprKind::TensorRandomNormal { mean, std, dims } => {
                 self.rewrite(mean);
@@ -1308,7 +1317,11 @@ fn extent_of(expr: &HirExpr, axis: usize) -> Option<HirExtent> {
                 }
                 if survivor == axis {
                     return match index {
-                        HirTensorAxis::Whole => extent_of(object, position),
+                        HirTensorAxis::From { start: 0 } => extent_of(object, position),
+                        HirTensorAxis::From { start } => Some(HirExtent::Sub(
+                            Box::new(extent_of(object, position)?),
+                            Box::new(HirExtent::Constant(*start as u64)),
+                        )),
                         _ => None,
                     };
                 }
@@ -1338,9 +1351,45 @@ fn extent_of(expr: &HirExpr, axis: usize) -> Option<HirExtent> {
             axis: Some(reduced),
             ..
         } => extent_of(receiver, if axis < *reduced { axis } else { axis + 1 }),
+        // The joined axis of a concat is the parts' extents added up; any other axis is one
+        // every part has, at its own position.
+        HirExprKind::TensorJoin {
+            parts,
+            axis: joined,
+            new_axis,
+        } => {
+            if axis == *joined && !new_axis {
+                return parts.iter().try_fold(HirExtent::Constant(0), |sum, part| {
+                    let extent = match part_extent(part, axis) {
+                        Some(Some(value)) => HirExtent::Constant(value as u64),
+                        Some(None) => extent_of(part, axis)?,
+                        None => return None,
+                    };
+                    Some(HirExtent::Add(Box::new(sum), Box::new(extent)))
+                });
+            }
+            let position = if *new_axis && axis > *joined {
+                axis - 1
+            } else {
+                axis
+            };
+            let part = parts
+                .iter()
+                .find(|part| part_extent(part, position) == Some(None))?;
+            extent_of(part, position)
+        }
         HirExprKind::TensorSort { receiver, .. } | HirExprKind::TensorApply { receiver, .. } => {
             extent_of(receiver, axis)
         }
+        _ => None,
+    }
+}
+
+/// The extent a tensor operand has at `axis`: `Some(None)` when it is dynamic, `None` when the
+/// operand has no such axis.
+fn part_extent(part: &HirExpr, axis: usize) -> Option<Option<usize>> {
+    match part.ty.referent() {
+        HirType::Tensor { shape, .. } => shape.get(axis).copied(),
         _ => None,
     }
 }

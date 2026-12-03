@@ -20,6 +20,9 @@ const DESCENDING_LABEL: &str = "descending";
 /// The label a reduction along an axis keeps that axis at extent 1 under.
 const KEEP_LABEL: &str = "keep";
 
+/// The label `.split_at` takes the position it splits at under.
+const AT_LABEL: &str = "at";
+
 /// The label `.topk` takes its selection width under.
 const K_LABEL: &str = "k";
 
@@ -244,6 +247,25 @@ impl SignatureTable {
                 },
             );
         }
+        // `Tensor::concat([a, b], axis: 0)` and `Tensor::stack(...)` take their parts
+        // positionally and the axis under its label.
+        for join in ["concat", "stack"] {
+            self.assoc.insert(
+                ("Tensor".to_string(), join.to_string()),
+                Signature {
+                    params: vec![
+                        ParamBinding {
+                            name: None,
+                            internal: "parts".to_string(),
+                            required: false,
+                            ty: None,
+                            default: None,
+                        },
+                        optional(AXIS_LABEL, None),
+                    ],
+                },
+            );
+        }
         // `tensor.flatten(dims: [...])` is compiler-known too, and is the one builtin
         // *method* spelled with a label. It goes through `record_method` rather than a
         // direct insert so a program declaring its own `flatten` with different
@@ -285,6 +307,13 @@ impl SignatureTable {
                 },
             );
         }
+        // `.split_at(axis:, at:)`: both are constants the type checker requires.
+        self.record_method(
+            "split_at",
+            Signature {
+                params: vec![optional(AXIS_LABEL, None), optional(AT_LABEL, None)],
+            },
+        );
         // The order-based selections take two labels each, and the specification spells
         // calls that give only one of them (`.argsort(axis: -1)`, `.topk(k: 5)`). The
         // omitted one is filled from the default recorded here, so the type checker only

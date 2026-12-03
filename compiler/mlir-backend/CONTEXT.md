@@ -313,6 +313,14 @@ A `.topk` body returns two tensors, so a defined function's tuple of tensors
 is one MLIR result per tensor, each its own out-param after bufferization, and `linkable_result`
 admits it, as it admits the `i32` indices tensor a sort writes.
 
+**Joins.** `tensor_join::build_join` lowers `Tensor::concat` / `Tensor::stack` to one
+all-parallel `linalg.generic` with no inputs over the result. The body compares the position
+along the joined axis with where each part ends, in order, and an `scf.if` nest reads the one part
+that holds the element with `tensor.extract`: a concat at that position less where the part
+starts, a stack with the joined axis dropped. A part of extent 0 is never read, and a dynamic
+part's extent is read with `tensor.dim`. Only `arith`, `scf` and `tensor` ops, so a GPU body takes
+it too. `.split_at` arrives as two slices and needs nothing here.
+
 **Casts.** `.cast::<U>()` arrives as `HirExprKind::Cast` with tensor types, and
 `tensor_cast::build_cast` lowers it to one all-parallel `linalg.generic` whose body is `convert`,
 the conversion `as` performs on a scalar. Integers widen by sign, narrow by truncation, and share
@@ -337,8 +345,8 @@ to right and added to the accumulator, the LLVM backend's order exactly; a full 
 arrives boxed in `[1]` and gets one leading parallel dimension of extent 1, while one typed as a
 rank-0 tensor, a `...` over no axes, needs no box). A slice position is a
 literal inside its axis, or, only for an outlined target, an integer parameter the call site has
-checked, since a GPU body cannot stop the program. A `Whole` axis survives at the source's run-time
-extent, and a constant range on a dynamic axis keeps its static extent (its end is checked by the
+checked, since a GPU body cannot stop the program. A `From { start }` axis is read from `start` on
+and survives at the source's run-time extent less `start`, and a constant range on a dynamic axis keeps its static extent (its end is checked by the
 call site). A literal position on a dynamic axis is refused here: nothing can check it, and an
 outlined body never carries one (the call site passes every position as a checked parameter).
 

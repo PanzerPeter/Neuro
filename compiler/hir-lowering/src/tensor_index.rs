@@ -110,7 +110,7 @@ impl Lowerer {
                     kept.push(Some((end - start).div_ceil(*step)));
                     kept_names.push(names.0.get(position).cloned().flatten());
                 }
-                (HirTensorAxis::Whole, _) => {
+                (HirTensorAxis::From { .. }, _) => {
                     kept.push(None);
                     kept_names.push(names.0.get(position).cloned().flatten());
                 }
@@ -161,7 +161,7 @@ impl Lowerer {
                     reversed: false,
                     step: 1,
                 },
-                None => HirTensorAxis::Whole,
+                None => HirTensorAxis::From { start: 0 },
             }),
             TensorIndexArg::Position(expr) => {
                 Ok(HirTensorAxis::Position(self.lower_expr(expr, None)?))
@@ -202,9 +202,9 @@ impl Lowerer {
 }
 
 /// The run-time check of one axis of an index over a dynamic extent: a position must lie
-/// inside the axis, and a constant range must end inside it. `object` is read as a borrow,
-/// so the check consumes nothing; `axis_index` is the axis's position in the object's shape.
-/// `None` for a whole axis, which needs no check.
+/// inside the axis, a constant range must end inside it, and an open one start inside it or at
+/// its end. `object` is read as a borrow, so the check consumes nothing; `axis_index` is the
+/// axis's position in the object's shape. `None` for a whole axis, which needs no check.
 pub(crate) fn dynamic_axis_check(
     axis: &HirTensorAxis,
     object: &HirExpr,
@@ -233,7 +233,14 @@ pub(crate) fn dynamic_axis_check(
             HirType::Bool,
             span,
         ),
-        HirTensorAxis::Whole => return None,
+        HirTensorAxis::From { start: 0 } => return None,
+        HirTensorAxis::From { start } => binary(
+            BinaryOp::LessEqual,
+            u64_value(*start as u64, span),
+            bound,
+            HirType::Bool,
+            span,
+        ),
     };
     Some(guard(inside, panic_text(INDEX_OUT_OF_BOUNDS, span), span))
 }

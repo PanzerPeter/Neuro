@@ -8,6 +8,7 @@
 
 use super::TypeChecker;
 use super::resolution::NameSlot;
+use super::tensor_join::is_join_function;
 use crate::errors::TypeError;
 use crate::types::{ArrayLen, TensorAxis, Type, spliced_param};
 use ast_types::{BinaryOp, Expr, GenericArg, Place};
@@ -223,6 +224,9 @@ impl TypeChecker {
         written: bool,
         span: Span,
     ) -> Type {
+        if is_join_function(&ctor.name) {
+            return self.check_tensor_join(ctor, type_args, args, span);
+        }
         if !is_tensor_constructor(&ctor.name) {
             self.record_error(TypeError::UnknownTensorConstructor {
                 ctor: ctor.name.clone(),

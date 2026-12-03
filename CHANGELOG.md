@@ -11,6 +11,18 @@ means.
 
 ## [Unreleased]
 
+## [5.63.0] - 2026-12-03
+
+### Added
+
+- `Tensor::concat([parts], axis:)` joins tensors along an axis they share, and
+  `Tensor::stack([parts], axis:)` along a new axis inserted at that position of the result.
+  The parts are read, so they stay usable. Over extent parameters a concat's joined extent is
+  the sum (`[N + M, D]`), and the axis may be a dimension name.
+- `.split_at(axis:, at:)` cuts a tensor in two at a constant position and returns the halves as
+  a pair; either may be empty. On a dynamic axis the position is checked when the program runs.
+- Joins and splits run on device tensors and inside `@gpu` bodies.
+
 ## [5.62.0] - 2026-12-03
 
 ### Added

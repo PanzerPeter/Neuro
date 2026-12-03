@@ -7,6 +7,7 @@ use crate::{
     tensor_cast::{build_cast, convert},
     tensor_compound::build_compound,
     tensor_einsum::build_einsum,
+    tensor_join::build_join,
     tensor_layout::{build_permute, build_slice, build_unit_reshape, linalg_index},
     tensor_mask::build_mask,
     tensor_math::build_math,
@@ -309,6 +310,9 @@ pub(crate) fn build_expression<'c, 'a>(
         }
         HirExprKind::TensorIndex { .. } => {
             build_slice(context, location, block, expression, scope, lowering)
+        }
+        HirExprKind::TensorJoin { .. } => {
+            build_join(context, location, block, expression, scope, lowering)
         }
         HirExprKind::TensorShapeCast {
             permutation: Some(_),
@@ -1101,7 +1105,7 @@ pub(crate) fn empty_tensor<'c>(
 }
 
 /// The run-time extent of `axis` of `value`, a tensor or a memref, read back off the value.
-fn dim_of<'c, 'a>(
+pub(crate) fn dim_of<'c, 'a>(
     context: &'c Context,
     location: Location<'c>,
     block: &'a Block<'c>,

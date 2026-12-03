@@ -683,7 +683,7 @@ it moves elements without computing them, and a mask operation (`mask_node`: a c
 function over its receiver like the other reductions, with no empty-run guard, and a mask target
 takes `&=` / `|=` / `^=` as a compound call. A maximal tree becomes one function over its leaves:
 `+ - * / % @`, the mask operators, `.select`, a tensor `.cast::<U>()` and a permuting shape cast take their operands as written, elementwise math, a
-slice and an `einsum` with output letters only read theirs, so each takes another node of the
+slice, a `Tensor::concat` / `Tensor::stack` and an `einsum` with output letters only read theirs, so each takes another node of the
 tree or a leaf lent as `&leaf`. A reduction, a `.sort()` / `.argsort()` / `.topk()`, a full
 `einsum` and a `.map` / `.zip` / `.reduce` are each one function over their receiver (and
 `.zip`'s second tensor or `.reduce`'s seed). Parameters are the operands exactly as written (`&a`
@@ -716,7 +716,8 @@ operation or a matrix product takes the operand that walks the axis, counted fro
 axis, so a dynamic axis is never stretched; a matrix product's rows come from the left operand,
 its columns from the right, and its batch axes from whichever has them. A permutation takes
 receiver axis `permutation[d]`, a reduction the receiver axes other than the reduced one, a sort
-or a map the receiver's own, a slice the `Whole` axes of its object, and an `einsum` the operand
+or a map the receiver's own, a slice the `From` axes of its object, a join its parts' extents
+added up along a concat's axis and a dynamic part's extent along any other, and an `einsum` the operand
 carrying the output letter. Each run-time check is emitted where the call evaluates its operands:
 a position or a constant range on a dynamic axis (`checked_position`, `dynamic_axis_check`), `.topk(k)`
 past a dynamic axis, and `.argmax` / `.argmin` over a dynamic axis longer than an `i32`
@@ -935,6 +936,17 @@ compiler bug, not a diagnostic.
   the `i32` index tensor. The receiver is read, not moved, so a borrowed one lowers here too.
   An instance of a shape-generic body is where an empty sorted axis, or `k` past its extent,
   first has a number, so both are `InstanceCheck` errors here.
+  Joins and splits live in `tensor_join.rs`: `Tensor::concat` / `Tensor::stack` are intercepted
+  before their arguments are lowered (an `axis:` may be a dimension name) and become one
+  `HirExprKind::TensorJoin` with the axis resolved into the result and the type rebuilt from the
+  parts: a concat's joined extents added (`None` when any is dynamic), a stack's new axis as long
+  as the part count and unnamed, every other axis the first part's extent, and each axis the first
+  name any part gives it. `.split_at(axis:, at:)` has
+  no node: the receiver is bound to a temporary and the call becomes the tuple of two
+  `TensorIndex` slices of it, `[..at]` and `[at..]` along the axis. On a dynamic axis the second
+  half is `HirTensorAxis::From { start: at }` and `at <= extent` is checked first
+  (`dynamic_axis_check`'s message). `at` past a static extent in a shape-generic instance is an
+  `InstanceCheck` error.
   The functional traversals live in `tensor_apply.rs`: `.map(f)`, `.zip(other, f)` and
   `.reduce(init, f)` become one `HirExprKind::TensorApply` whose `kind` says which. Every
   argument is lowered as a VALUE here, unlike a reduction's axis, and the function is always
@@ -963,8 +975,9 @@ compiler bug, not a diagnostic.
   writes it, and the output takes those indices where it writes its own. What it emits is `HirExprKind::TensorEinsum` carrying only those
   indices, so the notation stops existing here and no backend parses a string. The operands
   are left alone rather than moved: a contraction reads them, so borrowed ones lower here too.
-  Slicing and indexing live in `tensor_index.rs`: on a dynamic axis `..` is `HirTensorAxis::Whole`
-  (the axis survives at its run-time extent), a position is bound to a temporary and checked against
+  Slicing and indexing live in `tensor_index.rs`: on a dynamic axis `..` is `HirTensorAxis::From`
+  at start 0 (the axis survives at its run-time extent; a non-zero start is checked to be at most
+  the extent and taken off it), a position is bound to a temporary and checked against
   the extent (`dynamic_axis_check`, the same message as the backends'), and a constant range keeps
   its static extent with `end <= extent` checked. An element write (`place[i, j] = v`) binds and
   checks its positions before the store. `lower_tensor_index` folds each range bound to

@@ -815,7 +815,7 @@ number.
 
 **No tensor loops.** Every operation over a tensor's elements (the operators, `@`, compound
 assignment, slices, permuting shape casts, reductions, sorts, `einsum`, elementwise math, the
-mask operations and `.select`, `.cast::<U>()`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
+mask operations and `.select`, `.cast::<U>()`, `Tensor::concat` / `Tensor::stack`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
 whose body `mlir-backend` computes. Their HIR arms here answer `computed_in_mlir`, an internal
 error. What stays is what has no loop: building a handle, reading or writing one element,
 re-describing a handle, cloning, moving between devices, and the grad slots.
@@ -830,7 +830,7 @@ an overflow a defined result and an index past the storage has none). One `getel
 is freed afterwards through `release_receiver_temporary`.
 
 `release_receiver_temporary` frees the buffer of a value built for its one consumer (an operator
-result, a call's return, a tensor constructor, a reduction, a slice) that otherwise has nothing to
+result, a call's return, a tensor constructor, a reduction, a slice, a join) that otherwise has nothing to
 release it. The predicate (`builds_its_own_buffer`) is a whitelist of shapes that provably
 allocate their own buffer, not "anything that is not a place": an `if`, a `match` or a block
 yields whatever its branch yields, which may be a buffer a binding still owns. A shape cast and a

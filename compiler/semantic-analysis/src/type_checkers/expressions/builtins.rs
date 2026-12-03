@@ -9,6 +9,7 @@ use crate::type_checkers::backward::{
     BACKWARD_METHOD, GRAD_METHOD, HESSIAN_METHOD, ZERO_GRAD_METHOD,
 };
 use crate::type_checkers::tensor_apply::is_apply_method;
+use crate::type_checkers::tensor_join::SPLIT_AT_METHOD;
 use crate::type_checkers::tensor_masks::{SELECT_METHOD, is_mask_reduction};
 use crate::type_checkers::tensor_reduce::is_reduce_method;
 use crate::type_checkers::tensor_shape::{
@@ -414,6 +415,11 @@ impl TypeChecker {
             (Type::Tensor { element, shape }, m) if is_sort_method(m) => {
                 let (element, shape) = (element.clone(), shape.clone());
                 Some(self.check_tensor_sort(&element, &shape, m, args, call_span))
+            }
+            // `.split_at` takes its receiver as a shape cast does: an owned one is consumed
+            // and a borrowed one read.
+            (Type::Tensor { .. }, SPLIT_AT_METHOD) => {
+                Some(self.check_split_at(recv, object, args, call_span))
             }
             (Type::Tensor { .. }, TENSOR_TO_METHOD) if !matches!(recv, Type::Reference { .. }) => {
                 // A transfer allocates the destination buffer, so it needs the size the

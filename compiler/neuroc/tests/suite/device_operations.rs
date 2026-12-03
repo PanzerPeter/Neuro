@@ -1280,3 +1280,43 @@ func main() -> i32 {
     }
     assert_ran(&output, 0, "true true 455 455 171 0\n");
 }
+
+/// `Tensor::concat`, `Tensor::stack` and `.split_at` on device tensors give the host's
+/// elements, masks included.
+#[cfg(target_os = "linux")]
+#[test]
+fn joins_and_splits_on_the_device_match_the_host() {
+    const SOURCE: &str = r#"
+func main() -> i32 {
+    mut a: Tensor<f32, [37, 19]> = Tensor::zeros()
+    mut i = 0
+    while i < 37 {
+        mut j = 0
+        while j < 19 {
+            a[i, j] = ((i * 7 + j * 5) % 23) as f32 - 7.5
+            j += 1
+        }
+        i += 1
+    }
+    val g = a.clone().to(Device::GPU(0))
+    val gc = Tensor::concat([&g, &g * 2.0], axis: 1).to(Device::CPU)
+    val gs = Tensor::stack([&g, &g], axis: 2).to(Device::CPU)
+    val (gl, gh) = g.split_at(axis: 0, at: 5)
+    val hc = Tensor::concat([&a, &a * 2.0], axis: 1)
+    val hs = Tensor::stack([&a, &a], axis: 2)
+    val (hl, hh) = (&a).split_at(axis: 0, at: 5)
+    val m = (&a > 0.0).to(Device::GPU(0))
+    val gm = Tensor::stack([&m, &m], axis: 0).to(Device::CPU)
+    val hm = Tensor::stack([&a > 0.0, &a > 0.0], axis: 0)
+    val wrong = (&gc != &hc).count() + (&gs != &hs).count() + (gl.to(Device::CPU) != &hl).count() + (gh.to(Device::CPU) != &hh).count() + (&gm != &hm).count()
+    println("{wrong} {hc[0, 20]}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "joins.nr", SOURCE, false);
+    if without_gpu(&output) {
+        return;
+    }
+    assert_ran(&output, 0, "0 -5.0\n");
+}

@@ -1774,6 +1774,23 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   splice at its instance, in lowering. Around a splice the sorted axis, the default last one
   included, must be a written one counted from its own side (`axis_clear_of_splice`, shared with
   the reductions), so the sorts are rank-free in `resolve_builtin_method`.
+- **Joins and splits, in `type_checkers/tensor_join.rs`.** `Tensor::concat(parts, axis:)` and
+  `Tensor::stack(parts, axis:)` reach `check_tensor_join` at the top of
+  `check_tensor_construction`; `.split_at(axis:, at:)` reaches `check_split_at` from the builtin
+  arm. The parts must be an array literal of at least one tensor of one element type and rank,
+  no `[..S]` splice among them, and no turbofish on the call (`TensorJoinInvalid`). A join READS
+  its parts, allocating its own result, so a borrowed part is accepted and an owned one stays
+  usable. Every axis but a concat's joined one must line up across the parts the way operator
+  operands do (`aligns_with`), and names the parts both write must match. The joined extent is the
+  parts' added up (over extent parameters where some are, dynamic when any is); a stack inserts an
+  unnamed axis as long as the part count. `axis:` is read as syntax (`join_axis`): a dimension name
+  or an integer, negative counting from the end; a stack's is a position in its result and must be
+  an integer. `at:` is a constant expression folded like a `.reshape` entry
+  (`TensorJoinArgNotConstant` otherwise) and must lie in `0..=extent` on a concrete axis
+  (`TensorSplitOutOfRange`). A split takes its receiver as a shape cast does (owned consumed,
+  borrowed read) and answers the pair of halves; on a dynamic axis the first half is `[at]` and
+  the second `?`, checked at run time, and over an extent parameter `extent - at` is held at the
+  instance.
 - **Functional traversals, in `type_checkers/tensor_apply.rs`.** `.map(f)`,
   `.zip(other, f)`, and `.reduce(init, f)` reach `check_tensor_apply` from
   `resolve_builtin_method`, matched on the REFERENT for the reason the reductions are: the

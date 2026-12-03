@@ -168,6 +168,7 @@ mod tensor_dynamic_shapes;
 mod tensor_einsum;
 mod tensor_indexing;
 mod tensor_item;
+mod tensor_join;
 mod tensor_loops;
 mod tensor_masks;
 mod tensor_matmul;

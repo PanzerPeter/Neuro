@@ -1,0 +1,2 @@
+inputs: 1.0 17.0
+train: 1.0, held out: 0.5
