@@ -1729,11 +1729,16 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   `.flatten(dims: ...)` is bound by the `argument-binding` slice, whose seeded builtin
   signature is the one method entry it carries.
 - **Tensor reductions, in `type_checkers/tensor_reduce.rs`.** `.sum()`, `.mean()`,
-  `.max()` and `.min()` reach `check_tensor_reduce` from the builtin arm, matched on the
-  REFERENT rather than on `recv`: a reduction reads the buffer it summarises, records no
-  move, and so accepts `&Tensor<T, S>` where the consuming shape casts do not. With no
-  argument the result is the element type; with an `axis:` argument it is the tensor of the
-  remaining axes, each keeping its name. The argument is read as syntax for the same reason
+  `.max()`, `.min()` and the positions `.argmax()` / `.argmin()` reach `check_tensor_reduce`
+  from the builtin arm, matched on the REFERENT rather than on `recv`: a reduction reads the
+  buffer it summarises, records no move, and so accepts `&Tensor<T, S>` where the consuming
+  shape casts do not. With no argument the result is the element type; with an `axis:`
+  argument it is the tensor of the remaining axes, each keeping its name, and with
+  `keep: true` (the second argument, a `bool` literal, `TensorKeepNotConstant` otherwise) the
+  reduced axis stays at extent 1 under its own name. A position needs its axis
+  (`TensorArgReduceNeedsAxis`), takes no `keep:` and answers `i32` (`INDEX_ELEMENT`); a concrete
+  axis longer than `i32::MAX` is `TensorIndexAxisTooLong`, a symbolic one is measured at the
+  instance and a dynamic one at run time. The argument is read as syntax for the same reason
   `.permute`'s is (a dimension NAME resolves against the receiver's shape and no value
   scope declares it) and a negative index counts from the end, which is how the
   specification spells the last axis. The element must be an integer or `f32`/`f64`
@@ -1742,8 +1747,15 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   elements has no value to produce, `.max()` least of all, so the whole family reports
   `TensorReduceEmpty` rather than each inventing an identity. Every extent must be a number
   here: an extent parameter or a splice is reduced per instance, and a dynamic axis is reduced at
-  run time, where its run length decides whether the reduction has a value. The `axis:` label is bound by the `argument-binding` slice's seeded builtin
-  signatures.
+  run time, where its run length decides whether the reduction has a value. The `axis:` and
+  `keep:` labels are bound by the `argument-binding` slice's seeded builtin signatures.
+- **Element casts, `check_tensor_cast` in `type_checkers/expressions/builtins.rs`.**
+  `t.cast::<U>()` reads its turbofish like `.to_checked` (`calls.rs` lists it among the methods
+  that do) and answers `Tensor<U, S>`. It takes the receiver as a shape cast does: an owned one is
+  recorded as moved, a borrowed one read. The pair must be one `as` converts
+  (`Type::is_valid_cast`) with a numeric `U`, so a `bool` element reaches integers only; a type
+  parameter bounded by `Numeric` on either side is admitted, every number converting to every
+  other at each instance. Anything else is `TensorCastUnsupported`.
 - **Tensor order-based selections, in `type_checkers/tensor_sort.rs`.** `.sort()`,
   `.argsort()` and `.topk()` reach `check_tensor_sort` from the builtin arm, matched on the
   REFERENT for the reason the reductions are: each allocates its own result, records no move,

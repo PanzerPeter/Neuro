@@ -59,6 +59,9 @@ use crate::extents::{
 };
 use crate::tensor_index::dynamic_axis_check;
 
+/// The longest axis an `i32` position reaches into, as the `u64` an extent is read as.
+const INDEX_AXIS_MAX: u64 = i32::MAX as u64;
+
 /// Outline every tensor operation in the program's host code into a function of `target`,
 /// appended to `items`: `FollowsOperands` in a program that moves a tensor to a device,
 /// `HostOperation` in one that does not.
@@ -205,6 +208,8 @@ fn operator_node(expr: &HirExpr) -> bool {
                 )
         }
         HirExprKind::Unary { .. } => mask_node(expr),
+        // `.cast::<U>()`: a tensor converted element by element. A scalar `as` is no node.
+        HirExprKind::Cast { value } => matches!(value.ty.referent(), HirType::Tensor { .. }),
         HirExprKind::TensorShapeCast {
             permutation: Some(_),
             ..
@@ -314,6 +319,7 @@ impl Outliner {
                 let whole = axis.is_none();
                 let span = expr.span;
                 let method = reduce_method(*op);
+                let position = position_reduction(*op);
                 // The run a reduction folds is every axis, or the one it names. A static empty
                 // run was refused before lowering; a dynamic one is refused here, at run time.
                 // A mask's reductions have an answer over no elements, so they refuse none.
@@ -333,20 +339,34 @@ impl Outliner {
                     .collect();
                 if !dynamic.is_empty() {
                     operand = guarded_operand(operand, span, |tensor| {
-                        dynamic
-                            .iter()
-                            .map(|&axis| {
-                                let filled = binary(
-                                    BinaryOp::Greater,
-                                    extent_read(borrow(tensor.clone()), axis, span),
-                                    u64_value(0, span),
+                        let mut checks = Vec::new();
+                        for &axis in &dynamic {
+                            let extent = || extent_read(borrow(tensor.clone()), axis, span);
+                            let filled = binary(
+                                BinaryOp::Greater,
+                                extent(),
+                                u64_value(0, span),
+                                HirType::Bool,
+                                span,
+                            );
+                            let message = format!("`.{method}()` reduces over no elements");
+                            checks.push(guard(filled, panic_text(&message, span), span));
+                            // A position is an `i32`, so it reaches only so far along the axis.
+                            if position {
+                                let reachable = binary(
+                                    BinaryOp::LessEqual,
+                                    extent(),
+                                    u64_value(INDEX_AXIS_MAX, span),
                                     HirType::Bool,
                                     span,
                                 );
-                                let message = format!("`.{method}()` reduces over no elements");
-                                guard(filled, panic_text(&message, span), span)
-                            })
-                            .collect()
+                                let message = format!(
+                                    "`.{method}()` reads an axis longer than an `i32` position reaches"
+                                );
+                                checks.push(guard(reachable, panic_text(&message, span), span));
+                            }
+                        }
+                        checks
                     });
                 }
                 *expr = match whole {
@@ -635,7 +655,8 @@ impl Outliner {
                         self.take_tree(std::mem::replace(operand_slot, unit(span)), operands);
                 }
             }
-            HirExprKind::TensorShapeCast { receiver, .. } => {
+            HirExprKind::TensorShapeCast { receiver, .. }
+            | HirExprKind::Cast { value: receiver } => {
                 **receiver = self.take_tree(std::mem::replace(receiver, unit(span)), operands);
             }
             HirExprKind::Math {
@@ -1177,7 +1198,14 @@ fn reduce_method(op: HirReduceOp) -> &'static str {
         HirReduceOp::Any => "any",
         HirReduceOp::All => "all",
         HirReduceOp::Count => "count",
+        HirReduceOp::ArgMax => "argmax",
+        HirReduceOp::ArgMin => "argmin",
     }
+}
+
+/// Whether `op` answers with positions rather than values.
+fn position_reduction(op: HirReduceOp) -> bool {
+    matches!(op, HirReduceOp::ArgMax | HirReduceOp::ArgMin)
 }
 
 /// Whether `op` reduces a mask.
@@ -1288,7 +1316,9 @@ fn extent_of(expr: &HirExpr, axis: usize) -> Option<HirExtent> {
             }
             None
         }
-        HirExprKind::Math { operand, .. } => extent_of(operand, axis),
+        HirExprKind::Math { operand, .. } | HirExprKind::Cast { value: operand } => {
+            extent_of(operand, axis)
+        }
         HirExprKind::TensorEinsum {
             operands,
             inputs,

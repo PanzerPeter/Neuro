@@ -815,7 +815,7 @@ number.
 
 **No tensor loops.** Every operation over a tensor's elements (the operators, `@`, compound
 assignment, slices, permuting shape casts, reductions, sorts, `einsum`, elementwise math, the
-mask operations and `.select`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
+mask operations and `.select`, `.cast::<U>()`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
 whose body `mlir-backend` computes. Their HIR arms here answer `computed_in_mlir`, an internal
 error. What stays is what has no loop: building a handle, reading or writing one element,
 re-describing a handle, cloning, moving between devices, and the grad slots.

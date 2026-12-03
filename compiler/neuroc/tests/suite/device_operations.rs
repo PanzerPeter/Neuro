@@ -1186,6 +1186,44 @@ func main() -> i32 {
     assert_ran(&on_device, 0, &expected);
 }
 
+/// A cast, a kept reduction and a position on a device tensor give the host's elements.
+#[cfg(target_os = "linux")]
+#[test]
+fn casts_and_positions_on_the_device_match_the_host() {
+    const SOURCE: &str = r#"
+func main() -> i32 {
+    mut a: Tensor<f32, [37, 19]> = Tensor::zeros()
+    mut i = 0
+    while i < 37 {
+        mut j = 0
+        while j < 19 {
+            a[i, j] = ((i * 7 + j * 5) % 23) as f32 - 7.5
+            j += 1
+        }
+        i += 1
+    }
+    val g = a.clone().to(Device::GPU(0))
+    val gp = (&g).argmax(axis: 1).to(Device::CPU)
+    val gq = (&g).argmin(axis: 0).to(Device::CPU)
+    val gc = (&g).cast::<i16>().to(Device::CPU)
+    val gk = (&g - (&g).max(axis: 0, keep: true)).to(Device::CPU)
+    val hp = (&a).argmax(axis: 1)
+    val hq = (&a).argmin(axis: 0)
+    val hc = (&a).cast::<i16>()
+    val hk = &a - (&a).max(axis: 0, keep: true)
+    val wrong = (&gp != &hp).count() + (&gq != &hq).count() + (&gc != &hc).count() + (&gk != &hk).count()
+    println("{wrong} {hp[0]} {hq[0]}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "positions.nr", SOURCE, false);
+    if without_gpu(&output) {
+        return;
+    }
+    assert_ran(&output, 0, "0 9 0\n");
+}
+
 /// Every mask producer and consumer on device tensors gives the host's elements: the
 /// comparisons, `&` / `|` / `^` / `~` and their compound forms, `.select`, `.is_nan()`, a
 /// triangle moved to the device and the three mask reductions.

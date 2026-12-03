@@ -262,6 +262,15 @@ extent 1. An integer `.sum()` seeds 0, folds left to right with the overflow che
 and never in lanes, since the host folds an integer run in order and where an overflow is caught
 depends on that order.
 
+**Positions.** `.argmax()` / `.argmin()` arrive as a `TensorReduce` whose op is `ArgMax` /
+`ArgMin`, and `tensor_reduce::build_reduce` hands them to `tensor_position::build_position`. It
+writes two destinations in one `linalg.generic`: the best element and its run position, seeded
+with the run's first element and position 0. The fold takes a later element only if it strictly
+precedes the best one under `precedes` (reversed for `.argmax`), so a tie keeps the first
+position and NaN never wins over a number. The position is `index_cast` to `i32`. A
+half-precision source is widened to `f32` first. Host and GPU share the body; only the index space
+differs, as for the reductions above.
+
 **Sorts.** `tensor_sort::build_sort` lowers `.sort()` / `.argsort()` / `.topk()` by building
 the stable order of every run (a tensor of run positions shaped like the source), then one
 all-parallel gather per output that reads through it: the element, or the position as
@@ -304,13 +313,25 @@ A `.topk` body returns two tensors, so a defined function's tuple of tensors
 is one MLIR result per tensor, each its own out-param after bufferization, and `linkable_result`
 admits it, as it admits the `i32` indices tensor a sort writes.
 
+**Casts.** `.cast::<U>()` arrives as `HirExprKind::Cast` with tensor types, and
+`tensor_cast::build_cast` lowers it to one all-parallel `linalg.generic` whose body is `convert`,
+the conversion `as` performs on a scalar. Integers widen by sign, narrow by truncation, and share
+their bits when only the sign differs. A float becomes an integer truncated toward zero and
+saturated at the type's ends, NaN giving 0: an `fptosi` / `fptoui` wrapped in `cmpf` and `select`,
+so only `arith` is needed and a GPU body takes it too. A half converts through the `f32` that holds
+it exactly, and `f16` and `bf16` convert to each other the same way. `cast_elements`, which widens
+a half-precision operand elsewhere in this crate, calls `convert` as well.
+
 **Math, layouts and contractions.** `build_expression` also lowers elementwise math
 (`tensor_math.rs`: one `linalg.generic` whose body is the `math` dialect op of the function's
 name, `.pow`'s exponent a scalar every point reads, `sign` two compares; a half-precision operand
 is widened to `f32` and the result rounded back, as the LLVM backend computed a scalar one), slices and permuting
 shape casts (`tensor_layout.rs`: a permute is an input map; a slice is a generic with no inputs
 whose body reads the source with `tensor.extract` at `start + d * step`, from `end - 1` down when
-reversed, and a position axis at one index) and `einsum` (`tensor_einsum.rs`: output letters
+reversed, and a position axis at one index; an order-preserving shape cast that only inserts or
+drops extent-1 axes, such as a reduction's `keep: true`, is a copy whose input map reads a
+dropped axis at 0 (`build_unit_reshape`), and any other reshape is not lowered, so a `@gpu` body
+refuses it) and `einsum` (`tensor_einsum.rs`: output letters
 `parallel`, contracted letters `reduction` in letter order, a `+0.0` fill, operands multiplied left
 to right and added to the accumulator, the LLVM backend's order exactly; a full contraction
 arrives boxed in `[1]` and gets one leading parallel dimension of extent 1, while one typed as a

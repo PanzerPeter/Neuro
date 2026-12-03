@@ -104,6 +104,9 @@ const GRAD_METHOD: &str = "grad";
 const HESSIAN_METHOD: &str = "hessian";
 const ZERO_GRAD_METHOD: &str = "zero_grad";
 const DETACH_METHOD: &str = "detach";
+
+/// `tensor.cast::<U>()`, the element conversion.
+const CAST_METHOD: &str = "cast";
 const ITEM_METHOD: &str = "item";
 const AS_SHAPE_METHOD: &str = "as_shape";
 const FLAT_METHOD: &str = "flat";
@@ -1314,6 +1317,23 @@ impl Lowerer {
             let ty = receiver.ty.clone();
             let kind = HirExprKind::TensorDetach {
                 receiver: Box::new(receiver),
+            };
+            return Ok(HirExpr::new(kind, ty, span));
+        }
+
+        // `.cast::<U>()` converts each element as `as` does. Its receiver is taken as an
+        // operator takes an operand: an owned tensor is consumed and a borrowed one read.
+        if method == CAST_METHOD
+            && let HirType::Tensor { shape, names, .. } = recv.referent()
+            && let [ast_types::GenericArg::Type(target)] = type_args
+        {
+            let ty = HirType::Tensor {
+                element: Box::new(self.resolve_type(target)?),
+                shape: shape.clone(),
+                names: names.clone(),
+            };
+            let kind = HirExprKind::Cast {
+                value: Box::new(object),
             };
             return Ok(HirExpr::new(kind, ty, span));
         }

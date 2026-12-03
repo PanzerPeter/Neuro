@@ -682,7 +682,7 @@ it moves elements without computing them, and a mask operation (`mask_node`: a c
 `&` / `|` / `^` / `~`, `.is_nan()`, `.select`) produces or reads one. A mask reduction is one
 function over its receiver like the other reductions, with no empty-run guard, and a mask target
 takes `&=` / `|=` / `^=` as a compound call. A maximal tree becomes one function over its leaves:
-`+ - * / % @`, the mask operators, `.select` and a permuting shape cast take their operands as written, elementwise math, a
+`+ - * / % @`, the mask operators, `.select`, a tensor `.cast::<U>()` and a permuting shape cast take their operands as written, elementwise math, a
 slice and an `einsum` with output letters only read theirs, so each takes another node of the
 tree or a leaf lent as `&leaf`. A reduction, a `.sort()` / `.argsort()` / `.topk()`, a full
 `einsum` and a `.map` / `.zip` / `.reduce` are each one function over their receiver (and
@@ -718,8 +718,9 @@ its columns from the right, and its batch axes from whichever has them. A permut
 receiver axis `permutation[d]`, a reduction the receiver axes other than the reduced one, a sort
 or a map the receiver's own, a slice the `Whole` axes of its object, and an `einsum` the operand
 carrying the output letter. Each run-time check is emitted where the call evaluates its operands:
-a position or a constant range on a dynamic axis (`checked_position`, `dynamic_axis_check`), and
-`.topk(k)` past a dynamic axis (`guarded_operand`). The checks borrow the object, so an object that
+a position or a constant range on a dynamic axis (`checked_position`, `dynamic_axis_check`), `.topk(k)`
+past a dynamic axis, and `.argmax` / `.argmin` over a dynamic axis longer than an `i32`
+position reaches (`guarded_operand`). The checks borrow the object, so an object that
 is a temporary is bound first (`outline_temporary_index`) and the checks read that binding.
 
 ### Dynamic extents (`extents.rs`)
@@ -914,12 +915,17 @@ compiler bug, not a diagnostic.
   `permutation[d]`, a flatten the product of its run. A `.reshape` of a dynamic receiver, or into a
   dynamic name, is a block that binds the receiver, checks the element count (`dynamic_reshape`)
   and then casts.
-  Reductions live in `tensor_reduce.rs`: `.sum()`, `.mean()`, `.max()` and `.min()` are
-  intercepted in the same place and for the same reason (an `axis:` argument may be a
-  dimension name), and `lower_tensor_reduce` emits `HirExprKind::TensorReduce` carrying the
-  resolved `HirReduceOp` and the axis as an index, with a negative one already counted from
-  the end. The receiver is left alone rather than moved: a reduction reads it, so a borrowed
-  receiver lowers here too.
+  Reductions live in `tensor_reduce.rs`: `.sum()`, `.mean()`, `.max()`, `.min()`,
+  `.argmax()` and `.argmin()` are intercepted in the same place and for the same reason (an
+  `axis:` argument may be a dimension name), and `lower_tensor_reduce` emits
+  `HirExprKind::TensorReduce` carrying the resolved `HirReduceOp` and the axis as an index,
+  with a negative one already counted from the end. A position's type is the `i32` tensor of
+  the other axes, and an axis an instance makes longer than `i32::MAX` is an `InstanceCheck`
+  error. `keep: true` wraps the reduction in an order-preserving `TensorShapeCast` back to
+  extent 1 at the axis, its name kept, with `dims` reading each dynamic axis off the reduced
+  tensor. The receiver is left alone rather than moved: a reduction reads it, so a borrowed
+  receiver lowers here too. `.cast::<U>()` lowers in `expressions/calls.rs` to a
+  `HirExprKind::Cast` of the receiver as written, typed `Tensor<U, S>`.
   Order-based selections live in `tensor_sort.rs`: `.sort()`, `.argsort()` and `.topk()` are
   intercepted in the same place and for the same reason, and `lower_tensor_sort` emits
   `HirExprKind::TensorSort` carrying the `HirSortKind`, the resolved axis (the last one when

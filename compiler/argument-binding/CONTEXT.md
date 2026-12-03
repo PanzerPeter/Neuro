@@ -29,8 +29,10 @@ Reads and rewrites the AST it is handed; touches no files.
   `identity(dims:)` (`dims:` carries the run-time extents of a shape's open axes), and the
   labelled builtin *methods*
   `tensor.flatten(dims:)`, the four tensor reductions
-  `.sum(axis:)` / `.mean(axis:)` / `.max(axis:)` / `.min(axis:)`, and the three order-based
-  selections `.sort(axis:, descending:)` / `.argsort(axis:, descending:)` / `.topk(k:, axis:)`.
+  `.sum(axis:, keep:)` / `.mean(axis:, keep:)` / `.max(axis:, keep:)` / `.min(axis:, keep:)`
+  (`keep:` defaulting to `false`, `axis:` to nothing, so a `keep:` written alone is reported
+  as the missing `axis:`), the positions `.argmax(axis:)` / `.argmin(axis:)`, and the three
+  order-based selections `.sort(axis:, descending:)` / `.argsort(axis:, descending:)` / `.topk(k:, axis:)`.
   Seeding first means a program declaring its own
   `Tensor` overwrites the associated entry instead of competing with it. The methods are seeded
   through `record_method` rather than inserted, so a program whose own `flatten` or `min`

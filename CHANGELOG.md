@@ -11,6 +11,20 @@ means.
 
 ## [Unreleased]
 
+## [5.62.0] - 2026-12-03
+
+### Added
+
+- `.cast::<U>()` converts every element of a tensor the way `as` converts a scalar: integers
+  widen or wrap, floats become integers truncated toward zero and saturated at the type's ends
+  (NaN gives 0), and a mask's `bool`s become `0` and `1`. It works on the host, on device
+  tensors and inside `@gpu` bodies.
+- `keep: true` on `.sum`, `.mean`, `.max` and `.min` along an axis keeps that axis at extent 1,
+  with its dimension name, so `x - x.max(axis: -1, keep: true)` broadcasts back against `x`.
+- `.argmax(axis:)` and `.argmin(axis:)` return the `i32` position of the largest or smallest
+  element along an axis, the lowest one at a tie, with the same NaN rule as `.max()` and `.min()`.
+  An axis longer than an `i32` reaches is refused at compile time, or panics when it is dynamic.
+
 ## [5.61.0] - 2026-12-02
 
 ### Added

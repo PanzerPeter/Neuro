@@ -17,6 +17,9 @@ const DIMS_LABEL: &str = "dims";
 /// The label `.sort` / `.argsort` take their direction under.
 const DESCENDING_LABEL: &str = "descending";
 
+/// The label a reduction along an axis keeps that axis at extent 1 under.
+const KEEP_LABEL: &str = "keep";
+
 /// The label `.topk` takes its selection width under.
 const K_LABEL: &str = "k";
 
@@ -43,8 +46,9 @@ fn last_axis() -> Expr {
     }
 }
 
-/// The default `descending:` of `.sort` / `.argsort`: ascending order.
-fn ascending() -> Expr {
+/// The default `false` of `.sort` / `.argsort`'s `descending:` (ascending order) and of a
+/// reduction's `keep:` (the reduced axis is dropped).
+fn literal_false() -> Expr {
     Expr::Literal(Literal::Boolean(false), Span::new(0, 0))
 }
 
@@ -259,10 +263,23 @@ impl SignatureTable {
         );
         // The four tensor reductions take their axis under a label in the
         // specification (`matrix.sum(axis: 1)`), and are compiler-known for the same
-        // reason `flatten` is.
+        // reason `flatten` is. `keep:` defaults to `false`; `axis:` has no default, so a
+        // `keep:` written without it is reported as the missing `axis:` it is.
         for reduction in ["sum", "mean", "max", "min"] {
             self.record_method(
                 reduction,
+                Signature {
+                    params: vec![
+                        optional(AXIS_LABEL, None),
+                        optional(KEEP_LABEL, Some(literal_false())),
+                    ],
+                },
+            );
+        }
+        // `.argmax` / `.argmin` take only an axis, which the type checker requires.
+        for position in ["argmax", "argmin"] {
+            self.record_method(
+                position,
                 Signature {
                     params: vec![optional(AXIS_LABEL, None)],
                 },
@@ -279,7 +296,7 @@ impl SignatureTable {
                 Signature {
                     params: vec![
                         optional(AXIS_LABEL, Some(last_axis())),
-                        optional(DESCENDING_LABEL, Some(ascending())),
+                        optional(DESCENDING_LABEL, Some(literal_false())),
                     ],
                 },
             );

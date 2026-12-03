@@ -57,6 +57,9 @@ pub(super) const TO_CHECKED_METHOD: &str = "to_checked";
 /// `string.parse::<T>()`, which reads the text as a value of `T`.
 pub(super) const PARSE_METHOD: &str = "parse";
 
+/// `tensor.cast::<U>()`, the element conversion `as` performs on a scalar.
+pub(super) const CAST_METHOD: &str = "cast";
+
 /// The prelude types `.parse` answers with, and the variants the backend builds.
 const RESULT_ENUM: &str = "Result";
 const RESULT_VARIANTS: [&str; 2] = ["Ok", "Err"];
@@ -440,6 +443,19 @@ impl TypeChecker {
                 self.check_call_args(args, &[Type::U64], call_span);
                 Some(element)
             }
+            // `.cast::<U>()` takes its receiver as a shape cast does: an owned one is consumed
+            // and a borrowed one read.
+            (Type::Tensor { element, shape }, CAST_METHOD) => {
+                let (element, shape) = ((**element).clone(), shape.clone());
+                if !matches!(recv, Type::Reference { .. }) {
+                    self.record_move(object);
+                }
+                let converted = self.check_tensor_cast(&element, type_args, args, call_span);
+                Some(converted.map_or(Type::Unknown, |target| Type::Tensor {
+                    element: Box::new(target),
+                    shape,
+                }))
+            }
             // `.detach()` takes its receiver as a shape cast does: an owned buffer is handed
             // on with empty derivative slots rather than shared, because two tensors owning
             // one buffer would release it twice, and a borrow is read into a fresh one.
@@ -812,6 +828,41 @@ impl TypeChecker {
             return Type::Unknown;
         }
         self.option_of(target, span)
+    }
+
+    /// The element type `.cast::<U>()` converts `element` to: `U`, when `as` converts every
+    /// value of `element` to it. `None` once an error is recorded, which types the call as
+    /// unknown.
+    ///
+    /// A type parameter bounded by `Numeric` converts to and from every number at each
+    /// instance, so it is admitted where a concrete pair is checked against `as` itself.
+    fn check_tensor_cast(
+        &mut self,
+        element: &Type,
+        type_args: &[GenericArg],
+        args: &[Expr],
+        span: Span,
+    ) -> Option<Type> {
+        let target = self.nullary_turbofish_target(CAST_METHOD, type_args, args, span)?;
+        if matches!(target, Type::Unknown) || matches!(element, Type::Unknown) {
+            return None;
+        }
+        let converts = match (element, &target) {
+            (Type::Bool, to) => self.is_integral(to),
+            (Type::Generic(_), _) | (_, Type::Generic(_)) => {
+                self.is_arithmetic(element) && self.is_arithmetic(&target)
+            }
+            (from, to) => self.is_arithmetic(to) && to.is_valid_cast(from),
+        };
+        if !converts {
+            self.record_error(TypeError::TensorCastUnsupported {
+                from: element.clone(),
+                to: target,
+                span,
+            });
+            return None;
+        }
+        Some(target)
     }
 
     /// `string.parse::<T>()`: nullary, `T` an integer, a float, `bool` or a type parameter

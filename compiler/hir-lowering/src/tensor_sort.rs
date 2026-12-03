@@ -191,7 +191,7 @@ fn resolve_axis(
 }
 
 /// The value of a boolean constant expression written as an argument.
-fn const_boolean(expr: &Expr) -> Option<bool> {
+pub(crate) fn const_boolean(expr: &Expr) -> Option<bool> {
     match expr {
         Expr::Literal(Literal::Boolean(value), _) => Some(*value),
         Expr::Paren(inner, _) => const_boolean(inner),

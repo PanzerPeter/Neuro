@@ -36,7 +36,7 @@ Design goals:
 |---|---|
 | [Types](language-reference/types.md) | Primitives, literals and suffixes, casts, arrays, slices, tuples, newtypes, aliases, the standard collections, type inference |
 | [Strings](language-reference/strings.md) | The `string` slice type and its escape sequences, the growable `StringBuilder` buffer, interpolation, triple-quoted literals, codepoint iteration |
-| [Tensors](language-reference/tensors.md) | `Tensor<T, [dims]>`, construction, element-wise arithmetic and broadcasting, comparisons and masks, matrix multiplication, indexing and slicing, `for` loops, shape and element-type generics, named dimensions, reshaping, reductions, sorting, Einstein notation, functional traversals, elementwise math, dynamic shapes, devices |
+| [Tensors](language-reference/tensors.md) | `Tensor<T, [dims]>`, construction, element-wise arithmetic and broadcasting, comparisons and masks, element casts, matrix multiplication, indexing and slicing, `for` loops, shape and element-type generics, named dimensions, reshaping, reductions, sorting, Einstein notation, functional traversals, elementwise math, dynamic shapes, devices |
 | [Automatic Differentiation](language-reference/autodiff.md) | `@grad` on functions and methods, `wrt:` selection, `.backward()` / `.grad()` / `.zero_grad()`, second derivatives with `order: 2`, `.detach()` and `@no_grad`, what a differentiated body may contain |
 | [Variables](language-reference/variables.md) | `const`, `val`, `mut`, reassignment, destructuring, scoping and shadowing |
 | [Functions](language-reference/functions.md) | Declarations, parameters, named arguments, returns, recursion, the panic and output builtins, closures |

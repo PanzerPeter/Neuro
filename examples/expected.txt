@@ -102,6 +102,7 @@ tensors/tensor_einsum.nr              40
 tensors/tensor_functional.nr          24
 tensors/tensor_math.nr                10
 tensors/tensor_masks.nr               32
+tensors/tensor_casts_positions.nr     8
 tensors/tensor_gpu.nr                 2  gpu
 tensors/tensor_device.nr              11  gpu
 tensors/tensor_kernel.nr              2  gpu
@@ -213,6 +214,7 @@ integration/gpu/gpu_layer.nr                        3  gpu
 
 # --- integration/tensors: tensor surface beyond the feature examples --------
 integration/tensors/batched_heads.nr                80
+integration/tensors/classifier_metrics.nr           10
 integration/tensors/dynamic_batches.nr              53
 integration/tensors/head_split.nr                   10
 integration/tensors/mixed_precision.nr              6

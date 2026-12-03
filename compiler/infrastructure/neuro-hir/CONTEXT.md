@@ -74,13 +74,19 @@ it the *typed* contract:
    shape cast. It is a node of its own only so the derivative transform can stop a gradient
    at it.
    `HirExprKind::TensorReduce { receiver, op, axis }` is the reduction beside them:
-   `HirReduceOp::{Sum, Mean, Max, Min, Any, All, Count}` says which fold (the last three only
-   on a `bool` tensor, whole-tensor only, answering `bool`, `bool` and `u64`), `axis` is `None` for a
+   `HirReduceOp::{Sum, Mean, Max, Min, Any, All, Count, ArgMax, ArgMin}` says which fold (`Any`,
+   `All` and `Count` only on a `bool` tensor, whole-tensor only, answering `bool`, `bool` and
+   `u64`; `ArgMax` / `ArgMin` along an axis only, answering `i32` positions), `axis` is `None` for a
    whole-tensor reduction (whose `ty` is the element type) and `Some(k)` for one along an
    axis (whose `ty` is the tensor of the surviving axes, names kept). It READS the
    receiver where a shape cast consumes it: the result is a scalar or a fresh, smaller
    buffer, so the tensor it summarises stays alive. The four folds are one node because
-   they differ only in the element operation, never in the traversal.
+   they differ only in the element operation, never in the traversal. A reduction that keeps
+   its axis (`keep: true`) is this node under an order-preserving `TensorShapeCast` that puts
+   the axis back at extent 1.
+   `HirExprKind::Cast { value }` serves a tensor as `Math` does: with tensor types on both
+   sides it is `.cast::<U>()`, each element converted as `as` converts a scalar, its operand
+   taken as an operator takes one.
    `HirExprKind::TensorSelect { mask, on_true, on_false }` is `mask.select(a, b)`: the mask is a
    `bool` tensor, the other two tensors or scalars of one element type, and all three broadcast
    to the node's own `ty`. Each operand is taken as an operator takes it, an owned tensor consumed

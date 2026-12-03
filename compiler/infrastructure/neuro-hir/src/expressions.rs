@@ -77,6 +77,11 @@ pub enum HirExprKind {
         member: String,
     },
     /// `value as T` cast. The target type is the expression's `ty`.
+    ///
+    /// One node for a scalar and a tensor, as [`HirExprKind::Math`] is: `tensor.cast::<U>()`
+    /// is this node with tensor types on both sides, converting each element as `as` does.
+    /// A tensor `value` is taken as an operator takes its operands: an owned one is
+    /// consumed and a borrowed one read.
     Cast {
         value: Box<HirExpr>,
     },
@@ -255,7 +260,8 @@ pub enum HirExprKind {
     TensorDetach {
         receiver: Box<HirExpr>,
     },
-    /// A reduction over a tensor's elements: `.sum()`, `.mean()`, `.max()`, `.min()`.
+    /// A reduction over a tensor's elements: `.sum()`, `.mean()`, `.max()`, `.min()`, and the
+    /// positions `.argmax()` / `.argmin()`, whose element type is `i32`.
     ///
     /// `axis` is `None` for a whole-tensor reduction, whose type is the element type,
     /// and `Some(k)` for a reduction along one axis, whose type is an
@@ -606,6 +612,11 @@ pub enum HirReduceOp {
     All,
     /// A `bool` tensor's `.count()`: how many elements hold. Whole-tensor only, `u64`.
     Count,
+    /// `.argmax(axis:)`: the position along the axis of the element `.max()` picks, the lowest
+    /// at a tie, as an `i32`. Along an axis only.
+    ArgMax,
+    /// `.argmin(axis:)`: the position of the element `.min()` picks, as [`HirReduceOp::ArgMax`].
+    ArgMin,
 }
 
 /// Which square a [`HirExprKind::TensorSquare`] builds: the element at row `i`, column `j`

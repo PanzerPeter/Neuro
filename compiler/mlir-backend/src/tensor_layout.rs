@@ -360,6 +360,81 @@ pub(crate) fn build_permute<'c, 'a>(
     )?))
 }
 
+/// Lower an order-preserving shape cast that only inserts or drops axes of extent 1 (a
+/// reduction's `keep: true`, a reshape that adds a unit axis) into a copy whose input map
+/// reads each source axis at the result axis of the same extent, and a dropped unit axis at
+/// index 0. Any other reshape regroups elements across axes and is not lowered here.
+pub(crate) fn build_unit_reshape<'c, 'a>(
+    context: &'c Context,
+    location: Location<'c>,
+    block: &'a Block<'c>,
+    cast: &HirExpr,
+    scope: &[(String, Value<'c, 'a>)],
+    lowering: &Lowering<'c, 'a>,
+) -> Result<Option<Value<'c, 'a>>, MlirError> {
+    let HirExprKind::TensorShapeCast {
+        receiver,
+        permutation: None,
+        ..
+    } = &cast.kind
+    else {
+        return Ok(None);
+    };
+    let (Some((element, result_shape)), Some((_, source_shape))) =
+        (tensor_parts(&cast.ty), tensor_parts(&receiver.ty))
+    else {
+        return Ok(None);
+    };
+    let Some(read) = unit_axes_map(source_shape, result_shape) else {
+        return Ok(None);
+    };
+    let Some(source) = build_expression(context, location, block, receiver, scope, lowering)?
+    else {
+        return Ok(None);
+    };
+    let rank = result_shape.len();
+    let tensor_type = map_type(context, &cast.ty)?;
+    let empty = append(block, empty_tensor(location, tensor_type, &[])?)?;
+    let own: OperandAxes = Some((0..rank).map(Some).collect());
+    Ok(Some(apply(
+        context,
+        location,
+        block,
+        Generic {
+            inputs: &[source],
+            destination: empty,
+            indexing_maps: indexing_maps(context, rank, &[&Some(read), &own])?,
+            iterators: iterator_types(context, rank, 0)?,
+        },
+        tensor_type,
+        fill_block(location, map_type(context, element)?)?,
+    )?))
+}
+
+/// For each source axis, the result axis it is read at, or `None` for a unit axis read at 0:
+/// the axes of extent other than 1 pair up in order. `None` when the two static shapes
+/// differ in anything but unit axes, or either has a dynamic extent.
+fn unit_axes_map(source: &[Option<usize>], result: &[Option<usize>]) -> Option<Vec<Option<usize>>> {
+    let mut walked = result
+        .iter()
+        .enumerate()
+        .filter(|(_, extent)| **extent != Some(1));
+    let mut read = Vec::with_capacity(source.len());
+    for extent in source {
+        let extent = (*extent)?;
+        if extent == 1 {
+            read.push(None);
+            continue;
+        }
+        let (axis, matched) = walked.next()?;
+        if *matched != Some(extent) {
+            return None;
+        }
+        read.push(Some(axis));
+    }
+    walked.next().is_none().then_some(read)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -382,6 +457,24 @@ mod tests {
         parse(&format!(
             "enum Device {{\n    CPU,\n    GPU(i32)\n}}\n\nfunc main() -> i32 {{\n    val m: Tensor<f32, [37, 19]> = Tensor::ones()\n    val g = m.clone().to(Device::GPU(0))\n{body}\n    return 0\n}}\n"
         ))
+    }
+
+    #[test]
+    fn a_unit_axis_reshape_pairs_the_other_axes_in_order() {
+        use super::unit_axes_map;
+        // `keep: true` on axis 1 of a `[4, 3]`: the `[4]` reads its axis at result axis 0.
+        assert_eq!(
+            unit_axes_map(&[Some(4)], &[Some(4), Some(1)]),
+            Some(vec![Some(0)])
+        );
+        // A unit axis dropped is read at 0.
+        assert_eq!(
+            unit_axes_map(&[Some(1), Some(3)], &[Some(3)]),
+            Some(vec![None, Some(0)])
+        );
+        // Regrouping elements, or a dynamic extent, is not a unit-axis reshape.
+        assert_eq!(unit_axes_map(&[Some(4), Some(3)], &[Some(12)]), None);
+        assert_eq!(unit_axes_map(&[None], &[None, Some(1)]), None);
     }
 
     fn nvidia() -> GpuTarget {

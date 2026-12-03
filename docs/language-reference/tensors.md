@@ -182,6 +182,23 @@ Because `==` is element-wise, whole-tensor equality is `(&a == &b).all()`. A mas
 
 [examples/tensors/tensor_masks.nr](../../examples/tensors/tensor_masks.nr) uses each of these.
 
+## Converting elements
+
+`.cast::<U>()` converts every element to `U` and keeps the shape and its dimension names. Each element converts exactly as `as` converts a scalar ([Type Conversion](types.md#type-conversion)): an integer widens or wraps, a float becomes an integer truncated toward zero and saturated at the type's ends, with `NaN` giving `0`, and a mask's `bool`s become `0` and `1`.
+
+```neuro
+val logits: Tensor<f32, [3]> = [0.5, 2.75, -1.5]
+val rounded = (&logits).cast::<i32>()          // (0, 2, -1)
+
+val wide: Tensor<f64, [3]> = [300.0, -5.0, 0.0 / 0.0]
+val bytes = wide.cast::<u8>()                  // (255, 0, 0)
+
+val hits = (&rounded == 2).cast::<i32>()       // (0, 1, 0)
+val share = hits.cast::<f32>().mean()          // a fraction of a mask
+```
+
+A borrowed receiver is read and an owned one is moved, as for the operators. The target must be a number, and a `bool` element converts to an integer only, so a mask reaches a float through one: `` `.cast::<f32>()` converts each element as `as` does, and `as` has no conversion from `bool` to `f32` ``. The cast runs on a GPU too, with the same answers.
+
 ## Matrix multiplication
 
 `@` is the matrix product. It is the one tensor operator that is not element-wise: it **contracts** an axis rather than walking one, so element `[i, j]` of the result is the dot product of row `i` of the left operand and column `j` of the right.
@@ -487,7 +504,7 @@ The element type may be a type parameter, and its bound says what the body may d
 | Bound on `T` | Operations on a `Tensor<T, S>` |
 |---|---|
 | none | moving, indexing, `.to` and the shape casts |
-| `Numeric` | element-wise arithmetic and broadcasting against a `T`, `@`, compound assignment, `.sum()` / `.max()` / `.min()` and the sorts, `einsum` |
+| `Numeric` | element-wise arithmetic and broadcasting against a `T`, `@`, compound assignment, `.sum()` / `.max()` / `.min()`, `.argmax` / `.argmin` and the sorts, `.cast::<U>()`, `einsum` |
 | `Float` | everything `Numeric` gives, plus `.mean()` and the elementwise math methods |
 
 ```neuro
@@ -610,8 +627,20 @@ val col_totals: Tensor<i32, [3]> = grid.sum(axis: 0)   // (5, 7, 9)
 | Method | Result |
 |---|---|
 | `.sum()` / `.sum(axis: k)` | the elements added |
-| `.mean()` / `.mean(axis: k)` | the arithmetic mean; `f32` and `f64` elements only |
+| `.mean()` / `.mean(axis: k)` | the arithmetic mean; an integer mean truncates, as below |
 | `.max()` / `.min()`, with or without `axis:` | the largest or smallest element. A float `NaN` never wins, so a run that is all `NaN` is the only one answering `NaN` |
+| `.argmax(axis: k)` / `.argmin(axis: k)` | the `i32` position of that element along the axis, the lowest one at a tie |
+
+`keep: true` beside `axis:` leaves the reduced axis in the result at extent 1, with its dimension name, instead of dropping it. The result then broadcasts back against the receiver, which is what a row-wise normalisation needs:
+
+```neuro
+val logits: Tensor<f32, [2, 3]> = [[1.0, 2.0, 3.0], [0.5, 0.0, -1.0]]
+val peak = (&logits).max(axis: 1, keep: true)       // Tensor<f32, [2, 1]>
+val shifted = &logits - peak                        // every row's maximum is now 0.0
+val probabilities = (&shifted).exp() / shifted.exp().sum(axis: 1, keep: true)
+```
+
+`keep:` must be the literal `true` or `false`, because it decides the result's shape, and it needs `axis:`: a whole-tensor reduction answers a scalar. `.sum`, `.mean`, `.max` and `.min` take it.
 
 Unlike the rearranging methods, a reduction **reads** its receiver. It produces a scalar or a fresh, smaller tensor, and leaves the buffer it summarised in place. It is offered on `&Tensor<T, S>` too, so a weight can be summarised without being moved out of its owner.
 
@@ -635,6 +664,16 @@ val frame: Tensor<f64, [height: 2, width: 3]> = [[0.0, 3.0, 6.0], [1.0, 4.0, 9.0
 
 val column_means: Tensor<f64, [width: 3]> = frame.mean(axis: height)
 val row_peaks: Tensor<f64, [height: 2]> = frame.max(axis: -1)
+```
+
+`.argmax` and `.argmin` answer *where* the extreme sits rather than what it is. They need `axis:`, since a position in the whole tensor is `.flatten().argmax(axis: 0)`, and they take no `keep:`. The comparator is the one `.max()` and `.min()` use, so a float `NaN` is never chosen over a number. The position is an `i32`, so an axis longer than `i32::MAX` is refused: at compile time for a static extent, at the instance for an extent parameter, and with a panic for a dynamic axis.
+
+```neuro
+val logits: Tensor<f32, [3, 4]> = [[0.5, 2.0, -1.0, 2.0], [3.5, 0.0, 1.0, -2.0], [0.0, 0.25, 4.0, 1.5]]
+val predicted = (&logits).argmax(axis: 1)               // (1, 0, 2): row 0's tie takes position 1
+val labels: Tensor<i32, [3]> = [1, 0, 3]
+val hits = (&predicted == &labels).cast::<i32>()       // (1, 1, 0)
+val accuracy = hits.cast::<f32>().mean()                // 2/3
 ```
 
 Reducing a rank-1 tensor along its only axis leaves the rank-0 `Tensor<T, []>`, the shape `Tensor::scalar` builds. `.item()` reads its one element back as a plain `T`. It does not consume the tensor, so it works through a borrow and the tensor stays usable. On a tensor of any other rank it is a compile error, and one should index a single element with `t[i, j]` instead.
@@ -680,7 +719,7 @@ val (top, at) = scores.topk(k: 3)     // top = (9, 7, 5), at = (2, 4, 0)
 
 `axis:` takes a position, a dimension **name** the receiver's type declares, or a negative index counting from the end. It defaults to the last axis, which is the row of a matrix. `.topk` selects the `n` **greatest**, so it has no `descending:` of its own. Its selected axis is `n` long in both results and carries no dimension name, since a truncated axis is no longer the thing its name documented.
 
-An `argsort` entry is an ordinary integer, so it reads back into the tensor that produced it. A reduction cannot do that: `.max()` answers *what* the best element was, never *where*.
+An `argsort` entry is an ordinary integer, so it reads back into the tensor that produced it, as an `.argmax` position does.
 
 ```neuro
 val v: Tensor<i32, [4]> = [4, 9, 2, 7]
@@ -944,7 +983,7 @@ func blend(a: &Tensor<f32, [4, 6]>, b: &Tensor<f32, [4, 6]>, t: f32) -> Tensor<f
 }
 ```
 
-Bare `@gpu` requires a GPU, and the compiler never runs the body anywhere else. A body the GPU path cannot lower is a compile error at the function: `` `@gpu` function 'f' cannot become a GPU kernel ``. The GPU path takes straight-line tensor code over `f32`, `f64`, integer or `bool` tensors of static shape and rank 1 or more. It accepts element-wise `+ - * /`, `@`, the comparisons, mask operators and `.select`, `.sum()` / `.mean()` / `.max()` / `.min()`, `.sort()` / `.argsort()` / `.topk()`, the elementwise math methods, slices at literal positions, `.t()` / `.permute(...)` and `einsum`. Parameters may be scalars or tensors, owned or `&`, and the result is a tensor. A generic function qualifies per instance. Integer arithmetic keeps the host's overflow and zero-divisor checks. Elementwise math other than `.abs()` also needs the GPU vendor's device math library when compiling (libdevice from the CUDA toolkit, or ROCm's).
+Bare `@gpu` requires a GPU, and the compiler never runs the body anywhere else. A body the GPU path cannot lower is a compile error at the function: `` `@gpu` function 'f' cannot become a GPU kernel ``. The GPU path takes straight-line tensor code over `f32`, `f64`, integer or `bool` tensors of static shape and rank 1 or more. It accepts element-wise `+ - * /`, `@`, the comparisons, mask operators and `.select`, `.cast::<U>()`, `.sum()` / `.mean()` / `.max()` / `.min()` (with `keep:`), `.argmax()` / `.argmin()`, `.sort()` / `.argsort()` / `.topk()`, the elementwise math methods, slices at literal positions, `.t()` / `.permute(...)`, a reshape that only adds or drops axes of extent 1, and `einsum`. Parameters may be scalars or tensors, owned or `&`, and the result is a tensor. A generic function qualifies per instance. Integer arithmetic keeps the host's overflow and zero-divisor checks. Elementwise math other than `.abs()` also needs the GPU vendor's device math library when compiling (libdevice from the CUDA toolkit, or ROCm's).
 
 A program with a `@gpu` function checks for a usable GPU when it starts, before `main`. If there is none, it prints ``panic: `@gpu` needs an NVIDIA GPU, and none is usable:`` (or `an AMD GPU`), followed by the reason, and aborts.
 

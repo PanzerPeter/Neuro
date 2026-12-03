@@ -3,7 +3,7 @@
 // Reached from the `check_expr` dispatch in this module's `mod.rs`. Every file
 // here adds methods to the same `impl TypeChecker` block.
 
-use super::builtins::{PARSE_METHOD, TO_CHECKED_METHOD};
+use super::builtins::{CAST_METHOD, PARSE_METHOD, TO_CHECKED_METHOD};
 use super::lending::Lend;
 use super::{COLLECTION_CTOR, TypeChecker, VEC_WITH_CAPACITY, declarations, eval_const_predicate};
 use crate::errors::TypeError;
@@ -1393,7 +1393,8 @@ impl TypeChecker {
                 let reads_turbofish = (field.name == TO_CHECKED_METHOD
                     && (receiver.is_float() || receiver.is_half_float()))
                     || (field.name == PARSE_METHOD && matches!(receiver, Type::String))
-                    || (field.name == AS_SHAPE_METHOD && matches!(receiver, Type::Tensor { .. }));
+                    || (field.name == AS_SHAPE_METHOD && matches!(receiver, Type::Tensor { .. }))
+                    || (field.name == CAST_METHOD && matches!(receiver, Type::Tensor { .. }));
                 if !type_args.is_empty()
                     && !reads_turbofish
                     && !matches!(receiver, Type::Generic(_))

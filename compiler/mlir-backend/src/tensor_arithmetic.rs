@@ -4,9 +4,10 @@ use crate::{
     lower::{dynamic_extent, map_type},
     schedule,
     tensor_apply::build_traversal,
+    tensor_cast::{build_cast, convert},
     tensor_compound::build_compound,
     tensor_einsum::build_einsum,
-    tensor_layout::{build_permute, build_slice, linalg_index},
+    tensor_layout::{build_permute, build_slice, build_unit_reshape, linalg_index},
     tensor_mask::build_mask,
     tensor_math::build_math,
     tensor_reduce::{append, build_reduce, index_constant},
@@ -303,6 +304,9 @@ pub(crate) fn build_expression<'c, 'a>(
         HirExprKind::Math { .. } => {
             build_math(context, location, block, expression, scope, lowering)
         }
+        HirExprKind::Cast { .. } => {
+            build_cast(context, location, block, expression, scope, lowering)
+        }
         HirExprKind::TensorIndex { .. } => {
             build_slice(context, location, block, expression, scope, lowering)
         }
@@ -310,6 +314,9 @@ pub(crate) fn build_expression<'c, 'a>(
             permutation: Some(_),
             ..
         } => build_permute(context, location, block, expression, scope, lowering),
+        HirExprKind::TensorShapeCast { .. } => {
+            build_unit_reshape(context, location, block, expression, scope, lowering)
+        }
         // `@` contracts an axis instead of walking the result element for element, so it
         // is a different index space rather than a different body.
         HirExprKind::Binary {
@@ -1025,8 +1032,8 @@ pub(crate) fn with_element(tensor: &HirType, element: &HirType) -> HirType {
     }
 }
 
-/// `source`, a tensor of `from` floats, converted element by element to the float tensor
-/// `target`: widened exactly from a half-precision one, or rounded to one to the nearest.
+/// `source`, a tensor of `from` elements, converted element by element to the tensor
+/// `target` as `as` converts a scalar (see `tensor_cast.rs`).
 pub(crate) fn cast_elements<'c, 'a>(
     context: &'c Context,
     location: Location<'c>,
@@ -1042,13 +1049,7 @@ pub(crate) fn cast_elements<'c, 'a>(
     let rank = shape.len();
     let body = Block::new(&[(map_type(context, from)?, location), (to, location)]);
     let value = body.argument(0)?.into();
-    let converted = body
-        .append_operation(match half_precision(from) {
-            true => arith::extf(value, to, location),
-            false => arith::truncf(value, to, location),
-        })
-        .result(0)?
-        .into();
+    let converted = convert(context, location, &body, value, (from, element))?;
     body.append_operation(
         OperationBuilder::new("linalg.yield", location)
             .add_operands(&[converted])

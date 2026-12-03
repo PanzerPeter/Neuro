@@ -5,6 +5,36 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-185: `.argsort` and `.topk` accept an axis longer than an `i32` position reaches
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (`type_checkers/tensor_sort.rs`); `hir-lowering` (`tensor_ops.rs`,
+  the guards beside `.topk(k)`)
+- **Severity**: moderate. Positions past `i32::MAX` would be wrong without a diagnostic, but only an
+  axis of more than 2147483647 elements reaches it
+
+**Minimal repro**
+
+```neuro
+func order(t: &Tensor<i8, [2147483648]>) -> Tensor<i32, [2147483648]> {
+    t.argsort()
+}
+
+func main() -> i32 {
+    0
+}
+```
+
+Expected: a compile error at the call, as the index-tensor rule says and as `.argmax(axis: 0)` on
+the same receiver gives (`` `.argmax()` answers with `i32` positions, which reach 2147483647 ``).
+Observed: `neuroc check` accepts it. `.topk` is accepted the same way, and a dynamic axis gets no
+run-time check.
+
+**Workaround**: none needed below 2147483648 elements on the sorted axis.
+
+**Fix sketch**: reuse the `.argmax` checks: `TensorIndexAxisTooLong` for a static or instantiated
+extent in the sort checker, and the `INDEX_AXIS_MAX` guard of `tensor_ops.rs` for a dynamic axis.
+
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed

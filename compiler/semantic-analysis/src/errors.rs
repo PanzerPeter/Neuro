@@ -687,6 +687,30 @@ pub enum TypeError {
     TensorReduceEmpty { method: String, span: Span },
 
     #[error(
+        "the `keep:` argument of `.{method}()` has to be the literal `true` or `false`, because it decides the result's shape"
+    )]
+    TensorKeepNotConstant { method: String, span: Span },
+
+    #[error(
+        "`.{method}()` gives a position along one axis, so it needs that axis: write `.{method}(axis: -1)`, or `.flatten().{method}(axis: 0)` for a position in the whole tensor"
+    )]
+    TensorArgReduceNeedsAxis { method: String, span: Span },
+
+    #[error(
+        "`.{method}()` answers with `i32` positions, which reach 2147483647, and the axis it reads holds {extent} elements"
+    )]
+    TensorIndexAxisTooLong {
+        method: String,
+        extent: u64,
+        span: Span,
+    },
+
+    #[error(
+        "`.cast::<{to}>()` converts each element as `as` does, and `as` has no conversion from `{from}` to `{to}`; the target must be a number, and a `bool` element converts to an integer only"
+    )]
+    TensorCastUnsupported { from: Type, to: Type, span: Span },
+
+    #[error(
         "`.{method}()` orders a tensor's elements, which requires an integer or float element type; this tensor holds {element}"
     )]
     TensorSortElementType {
@@ -1907,6 +1931,10 @@ impl TypeError {
             | Self::TensorReduceElementType { span, .. }
             | Self::TensorReduceEmpty { span, .. }
             | Self::TensorSortElementType { span, .. }
+            | Self::TensorKeepNotConstant { span, .. }
+            | Self::TensorArgReduceNeedsAxis { span, .. }
+            | Self::TensorIndexAxisTooLong { span, .. }
+            | Self::TensorCastUnsupported { span, .. }
             | Self::TensorItemRank { span, .. }
             | Self::TensorSortRankZero { span, .. }
             | Self::TensorSortEmpty { span, .. }

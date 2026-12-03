@@ -809,6 +809,32 @@ fn topk_requires_its_width_to_be_named() {
 }
 
 #[test]
+fn a_reduction_along_a_named_axis_drops_it_by_default() {
+    let mut items = builtin_program("sum", vec![named("axis", 1)]);
+    bind_arguments(&mut items).expect("binding failed");
+    assert_eq!(bound_words(&items), vec!["1", "false"]);
+}
+
+#[test]
+fn keep_without_an_axis_is_reported_as_the_missing_axis() {
+    let mut items = builtin_program(
+        "max",
+        vec![(
+            Some(ident("keep")),
+            Expr::Literal(Literal::Boolean(true), span()),
+        )],
+    );
+    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [ArgumentError::MissingArgumentLabel { label, .. }] if label == "axis"
+        ),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn a_builtin_with_defaults_still_rejects_a_surplus_argument() {
     // Both parameters filled, then one more. The label is what brings the call here: an
     // all-positional call is left to the type checker, and a named argument ahead of a

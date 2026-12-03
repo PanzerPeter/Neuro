@@ -1,7 +1,7 @@
 //! Compile-time positions: literal indices, strides and slice sources a tensor read is
 //! resolved to, the scalar type predicates, and what a refused construct is called.
 
-use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirTensorAxis, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirReduceOp, HirStmt, HirTensorAxis, HirType};
 use shared_types::{Literal, Span};
 
 use crate::autodiff::emit::tensor_parts;
@@ -197,6 +197,10 @@ pub(super) fn describe_expr(expr: &HirExpr) -> &'static str {
         HirExprKind::Binary { .. } | HirExprKind::Unary { .. } => {
             "an operator on a value that has no derivative"
         }
+        HirExprKind::TensorReduce {
+            op: HirReduceOp::ArgMax | HirReduceOp::ArgMin,
+            ..
+        } => "an `.argmax()` / `.argmin()` position",
         HirExprKind::TensorReduce { .. } => "a `.max()` / `.min()` reduction",
         HirExprKind::TensorEinsum { .. } => "an `einsum` contraction",
         HirExprKind::TensorShapeCast { .. } => "a shape change",

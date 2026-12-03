@@ -23,11 +23,13 @@ mod schedule;
 mod smoke;
 mod tensor_apply;
 mod tensor_arithmetic;
+mod tensor_cast;
 mod tensor_compound;
 mod tensor_einsum;
 mod tensor_layout;
 mod tensor_mask;
 mod tensor_math;
+mod tensor_position;
 mod tensor_reduce;
 mod tensor_sort;
 

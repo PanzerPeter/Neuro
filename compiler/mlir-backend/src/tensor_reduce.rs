@@ -49,6 +49,7 @@ use crate::{
     },
     tensor_layout::linalg_index,
     tensor_mask::build_mask_reduce,
+    tensor_position::build_position,
     tensor_sort::precedes,
 };
 
@@ -93,6 +94,9 @@ pub(crate) fn build_reduce<'c, 'a>(
     };
     if matches!(op, HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count) {
         return build_mask_reduce(context, location, block, reduce, result, scope, lowering);
+    }
+    if matches!(op, HirReduceOp::ArgMax | HirReduceOp::ArgMin) {
+        return build_position(context, location, block, reduce, result, scope, lowering);
     }
     let (Some((element, source_shape)), Some((_, extents))) =
         (tensor_parts(&receiver.ty), tensor_parts(result))
@@ -223,7 +227,11 @@ pub(crate) fn build_reduce<'c, 'a>(
             (seed, None)
         }
         HirReduceOp::Max | HirReduceOp::Min => (source, Some(layout.first.clone())),
-        HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count => return Ok(None),
+        HirReduceOp::Any
+        | HirReduceOp::All
+        | HirReduceOp::Count
+        | HirReduceOp::ArgMax
+        | HirReduceOp::ArgMin => return Ok(None),
     };
     let seeded = apply(
         context,
@@ -297,7 +305,7 @@ pub(crate) fn build_reduce<'c, 'a>(
 
 /// The run-time extent of each axis of `source`, of shape `shape`: a static one as it is, a
 /// dynamic one read off `source` itself.
-fn source_extents<'c, 'a>(
+pub(crate) fn source_extents<'c, 'a>(
     context: &'c Context,
     location: Location<'c>,
     block: &'a Block<'c>,
@@ -311,7 +319,10 @@ fn source_extents<'c, 'a>(
 
 /// The extents a reduction's result keeps: the source's, but the reduced axis. A whole-tensor
 /// reduction keeps none, its result being one static element.
-fn kept_extents<'c, 'a>(dims: &[Extent<'c, 'a>], axis: Option<usize>) -> Vec<Extent<'c, 'a>> {
+pub(crate) fn kept_extents<'c, 'a>(
+    dims: &[Extent<'c, 'a>],
+    axis: Option<usize>,
+) -> Vec<Extent<'c, 'a>> {
     match axis {
         None => Vec::new(),
         Some(axis) => dims
@@ -394,15 +405,15 @@ struct Fold<'l, 'c, 'a> {
 }
 
 /// Where one reduction's index space puts each axis.
-struct ReduceLayout {
+pub(crate) struct ReduceLayout {
     /// The index space's rank: the result's axes, then the reduced ones.
-    space: usize,
-    result_rank: usize,
+    pub(crate) space: usize,
+    pub(crate) result_rank: usize,
     /// The index-space dimension each source axis walks during the fold.
-    walk: Vec<Option<usize>>,
+    pub(crate) walk: Vec<Option<usize>>,
     /// Each source axis read over the result's index space when taking a run's first
     /// element: the result axis it matches, or element 0 of a reduced axis.
-    first: Vec<Option<usize>>,
+    pub(crate) first: Vec<Option<usize>>,
     /// The reduced source axis, `None` for a whole-tensor reduction.
     axis: Option<usize>,
     /// Where a run's elements sit, for folding a long run in lanes.
@@ -449,7 +460,7 @@ impl Run {
 
 impl ReduceLayout {
     /// `None` for a source that does not reduce to the result shape it implies.
-    fn new(
+    pub(crate) fn new(
         source: &[Option<usize>],
         result: &[Option<usize>],
         axis: Option<usize>,
@@ -946,8 +957,14 @@ fn fold_step<'c, 'a>(
                 .ok_or(MlirError::ModuleVerificationFailed);
         }
         HirReduceOp::Max => true,
-        // A mask's reductions fold in `tensor_mask.rs`, never here.
-        HirReduceOp::Min | HirReduceOp::Any | HirReduceOp::All | HirReduceOp::Count => false,
+        // A mask's reductions fold in `tensor_mask.rs`, and the positions in
+        // `tensor_position.rs`, never here.
+        HirReduceOp::Min
+        | HirReduceOp::Any
+        | HirReduceOp::All
+        | HirReduceOp::Count
+        | HirReduceOp::ArgMax
+        | HirReduceOp::ArgMin => false,
     };
     let wins = precedes(
         context,

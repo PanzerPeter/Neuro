@@ -1,10 +1,13 @@
-// The reductions `.sum()`, `.mean()`, `.max()`, and `.min()` on a tensor.
+// The reductions `.sum()`, `.mean()`, `.max()`, and `.min()` on a tensor, and the positions
+// of its extremes, `.argmax()` and `.argmin()`.
 //
-// Reached from the builtin-method arm of `check_call_expr`. Each takes either nothing,
-// reducing the whole buffer to one scalar, or a single axis, reducing along it and
-// dropping that axis from the result. The axis is read as syntax rather than as a value,
-// the way `.permute`'s is: a dimension NAME resolves against the receiver's own shape and
-// no value scope declares it.
+// Reached from the builtin-method arm of `check_call_expr`. A reduction takes either nothing,
+// reducing the whole buffer to one scalar, or a single axis, reducing along it and dropping
+// that axis from the result, or keeping it at extent 1 under `keep: true`. The argument-binding
+// pass hands a labelled call over as `[axis, keep]`; an all-positional one arrives as written.
+// `.argmax` / `.argmin` need their axis and answer with `i32` positions. The axis is read as
+// syntax rather than as a value, the way `.permute`'s is: a dimension NAME resolves against
+// the receiver's own shape and no value scope declares it.
 //
 // A reduction READS its receiver. Unlike the shape casts it neither re-describes nor
 // consumes the buffer it summarises, so nothing is moved and a borrowed receiver is
@@ -12,6 +15,7 @@
 
 use super::TypeChecker;
 use super::tensor_shape::{const_integer, declared_names};
+use super::tensor_sort::{INDEX_ELEMENT, const_boolean};
 use crate::errors::TypeError;
 use crate::types::{ArrayLen, TensorAxis, Type, shape_count};
 use ast_types::Expr;
@@ -21,10 +25,24 @@ pub(crate) const SUM_METHOD: &str = "sum";
 pub(crate) const MEAN_METHOD: &str = "mean";
 pub(crate) const MAX_METHOD: &str = "max";
 pub(crate) const MIN_METHOD: &str = "min";
+pub(crate) const ARGMAX_METHOD: &str = "argmax";
+pub(crate) const ARGMIN_METHOD: &str = "argmin";
 
-/// Whether `method` names one of the four reductions.
+/// The longest axis an `i32` position reaches into: `.argmax` along a longer one would have
+/// positions it cannot write.
+pub(crate) const INDEX_AXIS_MAX: u64 = i32::MAX as u64;
+
+/// Whether `method` names one of the four reductions or one of the two positions.
 pub(crate) fn is_reduce_method(method: &str) -> bool {
-    matches!(method, SUM_METHOD | MEAN_METHOD | MAX_METHOD | MIN_METHOD)
+    matches!(
+        method,
+        SUM_METHOD | MEAN_METHOD | MAX_METHOD | MIN_METHOD | ARGMAX_METHOD | ARGMIN_METHOD
+    )
+}
+
+/// Whether `method` answers with the position of an extreme rather than its value.
+fn is_position_method(method: &str) -> bool {
+    matches!(method, ARGMAX_METHOD | ARGMIN_METHOD)
 }
 
 impl TypeChecker {
@@ -47,24 +65,47 @@ impl TypeChecker {
             return Type::Unknown;
         }
 
+        let position = is_position_method(method);
         // A run whose length is a number here is checked for emptiness. An extent parameter,
         // a splice or a dynamic axis has none here: whether that run is empty is answered
         // at its instance or at run time, so only a concrete one is refused now.
         if args.is_empty() {
+            if position {
+                self.record_error(TypeError::TensorArgReduceNeedsAxis {
+                    method: method.to_string(),
+                    span: call_span,
+                });
+                return Type::Unknown;
+            }
             let count = shape_count(shape).and_then(|count| count.as_constant());
             if !self.reduced_run_is_populated(count, method, call_span) {
                 return Type::Unknown;
             }
             return element.clone();
         }
-        if args.len() > 1 {
+        // A position takes its axis alone; a reduction may add `keep:`.
+        let accepted = if position { 1 } else { 2 };
+        if args.len() > accepted {
             self.record_error(TypeError::ArgumentCountMismatch {
-                expected: 1,
+                expected: accepted,
                 found: args.len(),
                 span: call_span,
             });
             return Type::Unknown;
         }
+        let keep = match args.get(1) {
+            None => false,
+            Some(entry) => match const_boolean(entry) {
+                Some(keep) => keep,
+                None => {
+                    self.record_error(TypeError::TensorKeepNotConstant {
+                        method: method.to_string(),
+                        span: entry.span(),
+                    });
+                    return Type::Unknown;
+                }
+            },
+        };
 
         let Some(axis) = self.resolve_reduce_axis(shape, &args[0], method) else {
             return Type::Unknown;
@@ -77,9 +118,34 @@ impl TypeChecker {
             return Type::Unknown;
         }
         let mut result = shape.to_vec();
+        if !position {
+            // The kept axis is still the reduced one, so it keeps its dimension name.
+            match keep {
+                true => result[axis].extent = ArrayLen::Fixed(1),
+                false => {
+                    result.remove(axis);
+                }
+            }
+            return Type::Tensor {
+                element: Box::new(element.clone()),
+                shape: result,
+            };
+        }
+        // A dynamic or symbolic axis is measured where its extent is known: at run time, or
+        // at the instance.
+        if let Some(extent) = extent.and_then(|extent| u64::try_from(extent).ok())
+            && extent > INDEX_AXIS_MAX
+        {
+            self.record_error(TypeError::TensorIndexAxisTooLong {
+                method: method.to_string(),
+                extent,
+                span: call_span,
+            });
+            return Type::Unknown;
+        }
         result.remove(axis);
         Type::Tensor {
-            element: Box::new(element.clone()),
+            element: Box::new(INDEX_ELEMENT),
             shape: result,
         }
     }

@@ -276,6 +276,55 @@ func main() -> i32 {
     );
 }
 
+/// A `@gpu` body casts elements, takes positions along an axis and keeps a reduced axis to
+/// broadcast it back, giving the host's answers.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_body_casts_takes_positions_and_keeps_an_axis() {
+    const SOURCE: &str = r#"
+@gpu
+func picks(x: &Tensor<f32, [4, 3]>) -> Tensor<i32, [4]> {
+    x.argmin(axis: 1)
+}
+
+@gpu
+func doubled(x: &Tensor<f32, [4, 3]>) -> Tensor<i32, [4, 3]> {
+    (x * 2.0f32).cast::<i32>()
+}
+
+@gpu
+func centred(x: &Tensor<f32, [4, 3]>) -> Tensor<f32, [4, 3]> {
+    x - x.sum(axis: 1, keep: true)
+}
+
+func main() -> i32 {
+    val g: Tensor<f32, [4, 3]> = [[3.0, 1.0, 2.0], [0.5, 0.5, 9.0], [-1.0, -2.0, -2.0], [4.0, 4.0, 4.0]]
+    val p = picks(&g)
+    val d = doubled(&g)
+    val c = centred(&g)
+    println("{p[0]} {p[1]} {p[2]} {p[3]} {d[0, 0]} {d[2, 1]} {c[0, 0]} {c[3, 2]}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let exe = test
+        .compile(&test.write_source("positions.nr", SOURCE))
+        .expect("casts, positions and kept axes lower to kernels");
+    let output = std::process::Command::new(&exe)
+        .output()
+        .expect("the program should start");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("none is usable") {
+        assert_aborted_at_startup(&output);
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1 0 1 0 6 -4 -3.0 -8.0\n"
+    );
+}
+
 /// A `@gpu` body can sort, and return `.topk`'s values and indices as a pair. Equal
 /// elements keep their order, as on the host.
 #[cfg(target_os = "linux")]

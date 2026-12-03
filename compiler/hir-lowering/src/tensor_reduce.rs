@@ -1,4 +1,5 @@
-//! The tensor reductions `.sum()`, `.mean()`, `.max()`, and `.min()`.
+//! The tensor reductions `.sum()`, `.mean()`, `.max()`, and `.min()`, and the positions
+//! `.argmax()` and `.argmin()`.
 //!
 //! Reached from the method-call arm of `lower_expr`, before the arguments are lowered:
 //! an `axis:` argument may be a dimension NAME, which resolves against the receiver's own
@@ -9,20 +10,29 @@
 //! slice's CONTEXT.md requires.
 
 use ast_types::Expr;
-use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirReduceOp, HirType};
+use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirExtent, HirReduceOp, HirType};
 use shared_types::Span;
 
 use crate::tensor_shape::const_integer;
+use crate::tensor_sort::const_boolean;
 use crate::{Lowerer, LoweringError, instance_check, malformed};
 
 pub(crate) const SUM_METHOD: &str = "sum";
 pub(crate) const MEAN_METHOD: &str = "mean";
 pub(crate) const MAX_METHOD: &str = "max";
 pub(crate) const MIN_METHOD: &str = "min";
+pub(crate) const ARGMAX_METHOD: &str = "argmax";
+pub(crate) const ARGMIN_METHOD: &str = "argmin";
 
-/// Whether `method` names one of the four reductions.
+/// The longest axis an `i32` position reaches into.
+pub(crate) const INDEX_AXIS_MAX: usize = i32::MAX as usize;
+
+/// Whether `method` names one of the four reductions or one of the two positions.
 pub(crate) fn is_reduce_method(method: &str) -> bool {
-    matches!(method, SUM_METHOD | MEAN_METHOD | MAX_METHOD | MIN_METHOD)
+    matches!(
+        method,
+        SUM_METHOD | MEAN_METHOD | MAX_METHOD | MIN_METHOD | ARGMAX_METHOD | ARGMIN_METHOD
+    )
 }
 
 impl Lowerer {
@@ -70,15 +80,58 @@ impl Lowerer {
         if shape[axis] == Some(0) {
             return Err(empty_run(method, span));
         }
+        let position = matches!(op, HirReduceOp::ArgMax | HirReduceOp::ArgMin);
+        // The checker measures a concrete axis; one sized by an extent parameter is measured
+        // here, at its instance, and a dynamic one where the call runs.
+        if position && shape[axis].is_some_and(|extent| extent > INDEX_AXIS_MAX) {
+            return Err(instance_check(
+                format!(
+                    "`.{method}()` answers with `i32` positions, and the axis it reads is \
+                     longer than 2147483647 elements at this instance"
+                ),
+                span,
+            ));
+        }
+        let keep = args.get(1).and_then(const_boolean).unwrap_or(false);
+        let element = match position {
+            true => Box::new(HirType::I32),
+            false => element,
+        };
         let mut result_shape = shape;
         result_shape.remove(axis);
         let mut result_names = names.0;
-        result_names.remove(axis);
-        Ok(HirExpr::new(
+        let kept_name = result_names.remove(axis);
+        let reduce = HirExpr::new(
             HirExprKind::TensorReduce {
                 receiver: Box::new(receiver),
                 op,
                 axis: Some(axis),
+            },
+            HirType::Tensor {
+                element: element.clone(),
+                shape: result_shape.clone(),
+                names: AxisNames(result_names.clone()),
+            },
+            span,
+        );
+        if !keep {
+            return Ok(reduce);
+        }
+        // `keep: true` re-describes the reduced tensor with the axis back at extent 1, under
+        // its own name: the elements stay where they are, so no element moves.
+        let dims = result_shape
+            .iter()
+            .enumerate()
+            .filter(|(_, extent)| extent.is_none())
+            .map(|(axis, _)| HirExtent::Axis { operand: 0, axis })
+            .collect();
+        result_shape.insert(axis, Some(1));
+        result_names.insert(axis, kept_name);
+        Ok(HirExpr::new(
+            HirExprKind::TensorShapeCast {
+                receiver: Box::new(reduce),
+                permutation: None,
+                dims,
             },
             HirType::Tensor {
                 element,
@@ -108,6 +161,8 @@ fn reduce_op(method: &str) -> Result<HirReduceOp, LoweringError> {
         MEAN_METHOD => Ok(HirReduceOp::Mean),
         MAX_METHOD => Ok(HirReduceOp::Max),
         MIN_METHOD => Ok(HirReduceOp::Min),
+        ARGMAX_METHOD => Ok(HirReduceOp::ArgMax),
+        ARGMIN_METHOD => Ok(HirReduceOp::ArgMin),
         other => Err(malformed(format!("`.{other}` is not a reduction"))),
     }
 }

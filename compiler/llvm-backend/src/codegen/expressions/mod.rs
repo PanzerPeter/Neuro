@@ -67,6 +67,9 @@ impl<'ctx> CodegenContext<'ctx> {
         match &expr.kind {
             HirExprKind::TensorExtent { tensor, axis } => self.codegen_tensor_extent(tensor, *axis),
             HirExprKind::Cast { value } => {
+                if matches!(expr.ty, neuro_hir::HirType::Tensor { .. }) {
+                    return Err(computed_in_mlir("a tensor `.cast`"));
+                }
                 let target_ty = Type::from_hir(&expr.ty);
                 self.codegen_cast(value, &target_ty)
             }

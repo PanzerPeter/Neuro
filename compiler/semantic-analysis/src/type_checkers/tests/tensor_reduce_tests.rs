@@ -244,3 +244,82 @@ func main() -> i32 {
         "an argument should be rejected; got {errors:?}"
     );
 }
+
+/// `keep` leaves the reduced axis at extent 1 under its own name; `.argmax` / `.argmin`
+/// drop it and answer with `i32` positions. The arguments are positional here, as the
+/// argument-binding pass hands them over.
+#[test]
+fn a_kept_axis_and_a_position_have_their_specified_types() {
+    let errors = semantic_errors(
+        r#"
+func main() -> i32 {
+    val v: Tensor<f32, [rows: 2, cols: 3]> = Tensor::<f32, [2, 3]>::ones()
+    val kept: Tensor<f32, [rows: 2, cols: 1]> = v.max(cols, true)
+    val dropped: Tensor<f32, [cols: 3]> = v.sum(0, false)
+    val best: Tensor<i32, [rows: 2]> = v.argmax(-1)
+    val worst: Tensor<i32, [cols: 3]> = v.argmin(rows)
+    return 0
+}
+"#,
+    );
+    assert!(errors.is_empty(), "kept axes and positions; got {errors:?}");
+}
+
+/// A position has no whole-tensor form, takes no `keep`, and reads numbers only.
+#[test]
+fn a_position_needs_one_axis_of_numbers() {
+    let errors = semantic_errors(
+        r#"
+func main() -> i32 {
+    val v = Tensor::<f32, [2, 3]>::ones()
+    val m = (&v) > 0.0
+    val a = v.argmax()
+    val b = v.argmin(0, true)
+    val c = m.argmax(0)
+    return 0
+}
+"#,
+    );
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [
+                TypeError::TensorArgReduceNeedsAxis { .. },
+                TypeError::ArgumentCountMismatch {
+                    expected: 1,
+                    found: 2,
+                    ..
+                },
+                TypeError::TensorReduceElementType { .. },
+            ]
+        ),
+        "got {errors:?}"
+    );
+}
+
+/// `.cast::<U>()` keeps the shape and changes the element type where `as` would; a type
+/// parameter bounded by `Numeric` converts to and from every number.
+#[test]
+fn a_cast_keeps_the_shape_and_follows_as() {
+    let errors = semantic_errors(
+        r#"
+func widen<T: Numeric, N>(x: &Tensor<T, [N]>) -> Tensor<f64, [N]> {
+    x.cast::<f64>()
+}
+
+func main() -> i32 {
+    val v = Tensor::<f32, [2, 3]>::ones()
+    val m = (&v) > 0.0
+    val i: Tensor<i8, [2, 3]> = (&v).cast::<i8>()
+    val h: Tensor<bf16, [2, 3]> = (&v).cast::<bf16>()
+    val n: Tensor<u64, [2, 3]> = m.cast::<u64>()
+    val bad = (&v).cast::<bool>()
+    return 0
+}
+"#,
+    );
+    assert!(
+        matches!(errors.as_slice(), [TypeError::TensorCastUnsupported { .. }]),
+        "got {errors:?}"
+    );
+}
