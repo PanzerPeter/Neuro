@@ -1,13 +1,15 @@
-// Elementwise math (`.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)`) as `linalg`,
-// for GPU bodies.
+// Elementwise math (`.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`,
+// `.abs()`, `.pow(p)`, `.clamp(lo, hi)`) as `linalg`, on the host and for GPU bodies.
 //
-// One `linalg.generic` per call: the operand walked with the identity map, `.pow`'s exponent a
-// scalar every point reads, and the `math` dialect op of the function's name as the body. The
-// GPU conversion turns each into the vendor's device math library (libdevice on NVIDIA, ocml
-// on AMD). `sqrt` is exact there as on the host, and `abs` on a device is its cleared sign
-// bit, which needs no library. The four transcendental functions are the device library's,
-// which may differ from the host's C library in the last bits.
-// `sign`, which only a derivative writes, is two compares.
+// One `linalg.generic` per call: the operand walked with the identity map, `.pow`'s exponent and
+// `.clamp`'s bounds scalars every point reads, and the `math` dialect op of the function's name as
+// the body. On the host `erf` becomes the C library's `erff` / `erf`, the function a scalar
+// calls; the rest become LLVM intrinsics. The GPU conversion turns each into the vendor's device
+// math library (libdevice on NVIDIA, ocml on AMD), which `neuroc` embeds. `sqrt` is correctly
+// rounded there as on the host, and `abs` on a device is its cleared sign bit. The
+// transcendental functions are the device library's, which may differ from the host's C library
+// in the last bits. `clamp` is `arith.maximumf` then `arith.minimumf`, NaN-propagating and exact
+// on either side. `sign`, which only a derivative writes, is two compares.
 
 use crate::{
     errors::MlirError,
@@ -42,12 +44,7 @@ pub(crate) fn build_math<'c, 'a>(
     scope: &[(String, Value<'c, 'a>)],
     lowering: &Lowering<'c, 'a>,
 ) -> Result<Option<Value<'c, 'a>>, MlirError> {
-    let HirExprKind::Math {
-        op,
-        operand,
-        exponent,
-    } = &math.kind
-    else {
+    let HirExprKind::Math { op, operand, args } = &math.kind else {
         return Ok(None);
     };
     let Some((element, shape)) = tensor_parts(&math.ty) else {
@@ -56,7 +53,7 @@ pub(crate) fn build_math<'c, 'a>(
     if !matches!(
         element,
         HirType::F16 | HirType::BF16 | HirType::F32 | HirType::F64
-    ) || (*op == HirMathOp::Pow) != exponent.is_some()
+    ) || args.len() != arity(*op)
     {
         return Ok(None);
     }
@@ -80,16 +77,15 @@ pub(crate) fn build_math<'c, 'a>(
         false => source,
     };
     let mut inputs = vec![source];
-    if let Some(exponent) = exponent {
-        let Some(power) = build_expression(context, location, block, exponent, scope, lowering)?
-        else {
+    for arg in args {
+        let Some(scalar) = build_expression(context, location, block, arg, scope, lowering)? else {
             return Ok(None);
         };
-        let power = match half_precision(&exponent.ty) {
-            true => append(block, arith::extf(power, Type::float32(context), location))?,
-            false => power,
+        let scalar = match half_precision(&arg.ty) {
+            true => append(block, arith::extf(scalar, Type::float32(context), location))?,
+            false => scalar,
         };
-        inputs.push(power);
+        inputs.push(scalar);
     }
 
     let tensor_type = map_type(context, &with_element(&math.ty, element))?;
@@ -98,9 +94,7 @@ pub(crate) fn build_math<'c, 'a>(
     let own: OperandAxes = Some((0..rank).map(Some).collect());
     let scalar: OperandAxes = None;
     let mut maps = vec![&own];
-    if exponent.is_some() {
-        maps.push(&scalar);
-    }
+    maps.extend(args.iter().map(|_| &scalar));
     maps.push(&own);
     // The operand has the result's shape, so its own dimensions size the destination.
     let Some(extents) = result_extents(context, location, block, shape, &[(source, &own)])? else {
@@ -136,7 +130,16 @@ pub(crate) fn build_math<'c, 'a>(
     }))
 }
 
-/// The body over `(element[, exponent], destination)`: the function applied to the element.
+/// The scalar arguments `op` takes: `.pow`'s exponent, `.clamp`'s two bounds.
+fn arity(op: HirMathOp) -> usize {
+    match op {
+        HirMathOp::Pow => 1,
+        HirMathOp::Clamp => 2,
+        _ => 0,
+    }
+}
+
+/// The body over `(element, args..., destination)`: the function applied to the element.
 /// On a device, `abs` clears the sign bit, which is `fabs` exactly and needs no vendor math
 /// library.
 fn math_block<'c>(
@@ -159,12 +162,23 @@ fn math_block<'c>(
                 math_op("math.powf", &[value, power], element, location)?,
             )?
         }
+        HirMathOp::Clamp => {
+            let (lo, hi) = (block.argument(1)?.into(), block.argument(2)?.into());
+            let raised = append(
+                &block,
+                math_op("arith.maximumf", &[value, lo], element, location)?,
+            )?;
+            append(&block, arith::minimumf(raised, hi, location))?
+        }
         unary => {
             let name = match unary {
                 HirMathOp::Exp => "math.exp",
                 HirMathOp::Log => "math.log",
                 HirMathOp::Sqrt => "math.sqrt",
                 HirMathOp::Tanh => "math.tanh",
+                HirMathOp::Sin => "math.sin",
+                HirMathOp::Cos => "math.cos",
+                HirMathOp::Erf => "math.erf",
                 _ => "math.absf",
             };
             append(&block, math_op(name, &[value], element, location)?)?
@@ -249,14 +263,10 @@ fn sign<'c, 'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        GpuTarget, context::new_context, gpu::device_math, lower::build_linkable_module,
-        lower_for_gpu,
-    };
+    use crate::{GpuTarget, context::new_context, lower::build_linkable_module};
 
     use crate::bridge::tests::{
-        assert_host_only_on_gpu, assert_launches_on_gpu, assert_lowered, mlir_of, operand,
-        outlined, tensor_of,
+        assert_launches_on_gpu, assert_lowered, mlir_of, operand, outlined, tensor_of,
     };
 
     use neuro_hir::{HirExpr, HirExprKind, HirMathOp, HirProgram, HirTarget, HirType};
@@ -290,6 +300,9 @@ mod tests {
             ("g.log()", "math.log"),
             ("g.sqrt()", "math.sqrt"),
             ("g.tanh()", "math.tanh"),
+            ("g.sin()", "math.sin"),
+            ("g.cos()", "math.cos"),
+            ("g.erf()", "math.erf"),
         ] {
             let text = device_module(&program(&format!("    val r = {call}")));
             assert!(text.contains(op), "`{call}`:\n{text}");
@@ -314,18 +327,45 @@ mod tests {
     }
 
     #[test]
-    fn a_math_function_runs_on_a_gpu_exactly_when_its_library_is_there() {
-        let target = GpuTarget::Nvidia {
-            chip: "sm_80".to_string(),
-        };
-        let available = device_math(&new_context(), &target, "isa");
-        let bodies = lower_for_gpu(
-            &program("    val r = g.exp()"),
-            &target,
-            crate::Overflow::Checked,
-        )
-        .expect("no library is no error for an outlined body");
-        assert_eq!(bodies.functions.is_empty(), !available);
+    fn a_clamp_reads_both_bounds_at_every_point() {
+        let text = device_module(&program("    val r = g.clamp(-1.0f32, 2.5f32)"));
+        assert!(
+            text.contains("arith.maximumf") && text.contains("arith.minimumf"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[#map, #map1, #map1, #map]")
+                && text.contains("#map1 = affine_map<(d0, d1) -> ()>"),
+            "each bound is a scalar every point reads:\n{text}"
+        );
+    }
+
+    /// The device math library is embedded, so a math function runs on a GPU whatever the
+    /// machine has installed, an environment naming a toolkit without one included.
+    #[test]
+    fn a_math_function_runs_on_a_gpu_on_every_machine() {
+        for target in [
+            GpuTarget::Nvidia {
+                chip: "sm_80".to_string(),
+            },
+            GpuTarget::Amd {
+                chip: "gfx90a".to_string(),
+            },
+        ] {
+            let bodies = crate::gpu::lower_with_format(
+                &program("    val r = g.erf()\n    val s = g.sin().cos()"),
+                &target,
+                crate::Overflow::Checked,
+                "isa",
+            )
+            .expect("the embedded library links the calls");
+            assert_eq!(bodies.functions.len(), 2, "{target:?}");
+            assert!(
+                !bodies.llvm_ir.contains(".extern .func __nv_")
+                    && !bodies.llvm_ir.contains("__ocml_erf"),
+                "{target:?}: every library call is linked"
+            );
+        }
     }
 
     /// `a.exp()` over a dynamic axis: the result is sized from the operand, and the element
@@ -338,7 +378,7 @@ mod tests {
             HirExprKind::Math {
                 op: HirMathOp::Exp,
                 operand: Box::new(operand("a", &source)),
-                exponent: None,
+                args: Vec::new(),
             },
             source.clone(),
             span,
@@ -350,14 +390,6 @@ mod tests {
             "{mlir}"
         );
         assert_lowered(&program);
-        // The device keeps the body only where the vendor math library is installed.
-        let target = GpuTarget::Nvidia {
-            chip: "sm_80".to_string(),
-        };
-        if device_math(&new_context(), &target, "isa") {
-            assert_launches_on_gpu(&program);
-        } else {
-            assert_host_only_on_gpu(&program);
-        }
+        assert_launches_on_gpu(&program);
     }
 }

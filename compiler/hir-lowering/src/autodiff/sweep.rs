@@ -113,14 +113,10 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
         Op::Convert(operand) => HirExprKind::Cast {
             value: read(operand),
         },
-        Op::Math {
-            op,
-            operand,
-            exponent,
-        } => HirExprKind::Math {
+        Op::Math { op, operand, args } => HirExprKind::Math {
             op: *op,
             operand: read(operand),
-            exponent: exponent.as_ref().map(read),
+            args: args.iter().map(|arg| *read(arg)).collect(),
         },
         Op::Einsum {
             operands,

@@ -61,9 +61,6 @@ pub(crate) struct KernelLaunchers {
 /// the overflow ones where `overflow` says they panic, reported through a status word the
 /// launcher takes after its parameters, as a `linalg` body's are.
 ///
-/// `math` answers whether the GPU vendor's device math library is there to call; it is
-/// asked only of a body that calls a math function.
-///
 /// # Errors
 ///
 /// A body construct the lowering does not cover, one [`KernelRefusal`] per `@kernel`
@@ -72,7 +69,6 @@ pub(crate) fn kernel_launchers(
     program: &HirProgram,
     target: &GpuTarget,
     overflow: Overflow,
-    math: &dyn Fn() -> bool,
 ) -> Result<KernelLaunchers, Vec<KernelRefusal>> {
     let guard = GuardStyle::for_target(target);
     let mut text = String::from("module {\n");
@@ -85,7 +81,7 @@ pub(crate) fn kernel_launchers(
         };
         let symbol = format!("{DEVICE_SYMBOL_PREFIX}{}", function.name);
         if function.target == HirTarget::FollowsOperands {
-            let launched = follows_operands(program, function, &symbol, (guard, overflow), math);
+            let launched = follows_operands(program, function, &symbol, (guard, overflow));
             if let Some((launcher, checks)) = launched {
                 text.push_str(&launcher);
                 if !checks.is_empty() {
@@ -98,7 +94,7 @@ pub(crate) fn kernel_launchers(
         let HirTarget::Kernel { threads } = function.target else {
             continue;
         };
-        match launcher(program, function, &symbol, threads, (guard, overflow), math) {
+        match launcher(program, function, &symbol, threads, (guard, overflow)) {
             Ok(launcher) => {
                 text.push_str(&launcher);
                 functions.push((function.name.clone(), symbol));
@@ -128,7 +124,6 @@ fn launcher(
     symbol: &str,
     threads: [u32; 3],
     style: (GuardStyle, Overflow),
-    math: &dyn Fn() -> bool,
 ) -> Result<String, Refused> {
     let params = parameters(function)?;
     let Some(extents) = grid_extents(function) else {
@@ -144,10 +139,7 @@ fn launcher(
         return Ok(launch_text(symbol, &params, blocks, threads, ""));
     }
     let body = (program, function);
-    let mut region = BodyEmitter::new(body, style, threads, extents.clone(), true).emit()?;
-    if uses_math(&region) && !math() {
-        region = BodyEmitter::new(body, style, threads, extents, false).emit()?;
-    }
+    let region = BodyEmitter::new(body, style, threads, extents).emit()?;
     Ok(launch_text(symbol, &params, blocks, threads, &region))
 }
 
@@ -158,7 +150,6 @@ fn follows_operands(
     function: &HirFunction,
     symbol: &str,
     (guard, overflow): (GuardStyle, Overflow),
-    math: &dyn Fn() -> bool,
 ) -> Option<(String, Vec<Guard>)> {
     // A per-thread launch is sized when it is compiled: its grid and every index it computes
     // come from static extents, so a tensor with a run-time extent keeps the host body.
@@ -172,8 +163,8 @@ fn follows_operands(
         region,
         result,
         guards,
-    } = outlined_launch(program, function, guard, overflow, true).ok()??;
-    if (uses_math(&region) && !math()) || guards.len() > MAX_SITES {
+    } = outlined_launch(program, function, guard, overflow).ok()??;
+    if guards.len() > MAX_SITES {
         return None;
     }
     // The status word sits between the parameters and the result, where the caller passes
@@ -208,12 +199,6 @@ fn has_dynamic_tensor(function: &HirFunction) -> bool {
     std::iter::once(&function.return_type)
         .chain(function.params.iter().map(|param| &param.ty))
         .any(dynamic)
-}
-
-/// Whether a region calls a math function, which only the vendor's device math library
-/// can run.
-fn uses_math(region: &str) -> bool {
-    region.contains("math.")
 }
 
 /// Each parameter as the launcher declares it: a tensor, owned or borrowed, as its `memref`,
@@ -340,13 +325,8 @@ func main() -> i32 {
     fn a_kernel_launches_over_its_grid_behind_a_descriptor_signature() {
         let KernelLaunchers {
             text, functions, ..
-        } = kernel_launchers(
-            &program(KERNEL),
-            &nvidia(),
-            crate::Overflow::Checked,
-            &|| true,
-        )
-        .expect("the body lowers");
+        } = kernel_launchers(&program(KERNEL), &nvidia(), crate::Overflow::Checked)
+            .expect("the body lowers");
         assert_eq!(
             functions,
             vec![("add_relu".to_string(), "__neuro_gpu_add_relu".to_string())]
@@ -386,7 +366,7 @@ func main() -> i32 {
             .replace("0.0f32", "0")
             .replace("0.0", "0")
             .replace("2.0i32", "2");
-        let checked = kernel_launchers(&program(&source), &nvidia(), Overflow::Checked, &|| true)
+        let checked = kernel_launchers(&program(&source), &nvidia(), Overflow::Checked)
             .expect("the body lowers")
             .text;
         assert!(
@@ -394,7 +374,7 @@ func main() -> i32 {
                 && checked.contains("integer overflow in a `@kernel` body"),
             "{checked}"
         );
-        let wrapping = kernel_launchers(&program(&source), &nvidia(), Overflow::Wrapping, &|| true)
+        let wrapping = kernel_launchers(&program(&source), &nvidia(), Overflow::Wrapping)
             .expect("the body lowers")
             .text;
         assert!(!wrapping.contains("with.overflow"), "{wrapping}");
@@ -409,11 +389,9 @@ func main() -> i32 {
         let target = GpuTarget::Amd {
             chip: "gfx90a".to_string(),
         };
-        let text = kernel_launchers(&program(KERNEL), &target, crate::Overflow::Checked, &|| {
-            true
-        })
-        .expect("the body lowers")
-        .text;
+        let text = kernel_launchers(&program(KERNEL), &target, crate::Overflow::Checked)
+            .expect("the body lowers")
+            .text;
         assert!(
             text.contains("llvm.intr.trap") && !text.contains("cf.assert"),
             "{text}"
@@ -477,14 +455,9 @@ func main() -> i32 {
 
     #[test]
     fn a_partition_runs_in_each_thread_that_owns_a_grid_element() {
-        let text = kernel_launchers(
-            &program(PARTITION),
-            &nvidia(),
-            crate::Overflow::Checked,
-            &|| true,
-        )
-        .expect("the body lowers")
-        .text;
+        let text = kernel_launchers(&program(PARTITION), &nvidia(), crate::Overflow::Checked)
+            .expect("the body lowers")
+            .text;
         // Threads 6 and 7 of the two blocks of 4 own no element of the grid tensor.
         assert!(
             text.contains("arith.constant 6 : index"),
@@ -542,14 +515,9 @@ func main() -> i32 {
     return 0
 }
 "#;
-        let text = kernel_launchers(
-            &program(source),
-            &nvidia(),
-            crate::Overflow::Checked,
-            &|| true,
-        )
-        .expect("the body lowers")
-        .text;
+        let text = kernel_launchers(&program(source), &nvidia(), crate::Overflow::Checked)
+            .expect("the body lowers")
+            .text;
         assert!(!text.contains("gpu.launch"), "{text}");
     }
 }

@@ -1819,7 +1819,8 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   There is deliberately no `.filter`: its output length depends on the values in the buffer,
   so its result would have no shape to name.
 - **Elementwise math, in `type_checkers/expressions/builtins.rs`.** `.exp()`, `.log()`,
-  `.sqrt()`, `.tanh()`, `.abs()` and `.pow(p)` are two arms of `resolve_builtin_method`. On a
+  `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)` and `.clamp(lo, hi)`
+  are two arms of `resolve_builtin_method`. On a
   tensor they match the REFERENT, as the reductions do, and only a float element (half
   precision included); the answer is the receiver's own tensor type and no move is recorded.
   On a scalar they match `recv` and any float type, as `is_nan` does. Every other receiver
@@ -1838,8 +1839,8 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   `.all()` and `.any()`, since `if a == b` on two tensors reads as whole-value equality.
   `lower_triangle()` / `upper_triangle()` are constructors in `tensors.rs` beside `identity()`,
   square and rank 2 like it and `bool`-only.
-  `.pow` checks one exponent of the element type and the rest none, through
-  `check_call_args`; the arguments are checked there rather than in a module of their own
+  `.pow` checks one exponent of the element type, `.clamp` two bounds of it, and the rest none,
+  through `check_call_args`; the arguments are checked there rather than in a module of their own
   because that helper is private to `expressions`. Out-of-domain inputs are IEEE 754 values,
   not diagnostics.
 - **Einstein notation, in `type_checkers/tensor_einsum.rs`.** `einsum("bij,bjk->bik", a, b)`

@@ -243,16 +243,12 @@ pub(super) fn propagate(
             Ok(())
         }
         // `sign` is flat wherever it has a derivative, so it sends nothing back.
-        Op::Math {
-            op,
-            operand,
-            exponent,
-        } if is_active(operand) && *op != HirMathOp::Sign => {
+        Op::Math { op, operand, args } if is_active(operand) && *op != HirMathOp::Sign => {
             let value = Leaf::Var {
                 name: entry.name.clone(),
                 ty: entry.ty.clone(),
             };
-            let contribution = math(em, *op, operand, exponent.as_ref(), &value, adjoint)?;
+            let contribution = math(em, *op, operand, args, &value, adjoint)?;
             adjoints.add(operand, contribution);
             Ok(())
         }
@@ -288,7 +284,7 @@ fn math(
     em: &mut Emitter,
     op: HirMathOp,
     x: &Leaf,
-    exponent: Option<&Leaf>,
+    args: &[Leaf],
     y: &Leaf,
     adjoint: &Leaf,
 ) -> Result<Leaf, LoweringError> {
@@ -308,22 +304,53 @@ fn math(
             let squared = em.binary(BinaryOp::Multiply, &scaled, y)?;
             em.binary(BinaryOp::Subtract, adjoint, &squared)
         }
+        HirMathOp::Sin => {
+            let slope = em.math(HirMathOp::Cos, x, &[]);
+            em.binary(BinaryOp::Multiply, adjoint, &slope)
+        }
+        HirMathOp::Cos => {
+            let sine = em.math(HirMathOp::Sin, x, &[]);
+            let scaled = em.binary(BinaryOp::Multiply, adjoint, &sine)?;
+            em.negate(&scaled)
+        }
+        // `2/sqrt(pi) * exp(-x^2)`.
+        HirMathOp::Erf => {
+            let square = em.binary(BinaryOp::Multiply, x, x)?;
+            let negated = em.negate(&square)?;
+            let bell = em.math(HirMathOp::Exp, &negated, &[]);
+            let scale = em.float(std::f64::consts::FRAC_2_SQRT_PI, &element);
+            let slope = em.binary(BinaryOp::Multiply, &bell, &scale)?;
+            em.binary(BinaryOp::Multiply, adjoint, &slope)
+        }
         // `sign(x)`, which the language fixes at 0 for exactly 0. `abs` is a primitive, not a
         // branch, so the executed-path rule does not pick a side there.
         HirMathOp::Abs => {
-            let sign = em.math(HirMathOp::Sign, x, None);
+            let sign = em.math(HirMathOp::Sign, x, &[]);
             em.binary(BinaryOp::Multiply, adjoint, &sign)
         }
         // `p * x^(p - 1)` with respect to the base; the exponent is not differentiated.
         HirMathOp::Pow => {
-            let p = exponent.ok_or_else(|| LoweringError::Malformed {
-                detail: "derivative transform: a `.pow` without an exponent".to_string(),
-            })?;
+            let [p] = args else {
+                return Err(LoweringError::Malformed {
+                    detail: "derivative transform: a `.pow` without one exponent".to_string(),
+                });
+            };
             let one = em.float(1.0, &element);
             let lowered = em.binary(BinaryOp::Subtract, p, &one)?;
-            let power = em.math(HirMathOp::Pow, x, Some(&lowered));
+            let power = em.math(HirMathOp::Pow, x, &[&lowered]);
             let slope = em.binary(BinaryOp::Multiply, &power, p)?;
             em.binary(BinaryOp::Multiply, adjoint, &slope)
+        }
+        // The adjoint where `lo <= x <= hi`, which is where the result is `x` itself, and 0
+        // elsewhere: `adjoint - adjoint * sign(|y - x|)`. The bounds are not differentiated.
+        // An infinite `x` on an infinite bound makes `y - x` NaN there (BUG-186); an
+        // element-wise select in the tape would remove it.
+        HirMathOp::Clamp => {
+            let moved = em.binary(BinaryOp::Subtract, y, x)?;
+            let distance = em.math(HirMathOp::Abs, &moved, &[]);
+            let outside = em.math(HirMathOp::Sign, &distance, &[]);
+            let blocked = em.binary(BinaryOp::Multiply, adjoint, &outside)?;
+            em.binary(BinaryOp::Subtract, adjoint, &blocked)
         }
         // A mask is no float, so the tape never records `.is_nan()` as an operation.
         HirMathOp::Sign | HirMathOp::IsNan => Err(LoweringError::Malformed {

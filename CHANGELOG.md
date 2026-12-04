@@ -11,6 +11,27 @@ means.
 
 ## [Unreleased]
 
+## [5.65.0] - 2026-12-04
+
+### Added
+
+- `.sin()`, `.cos()` and `.erf()` on every float scalar and float tensor, `f16` and `bf16`
+  included, each with its derivative in a `@grad` body. `.erf()` gives GELU:
+  `x * ((x * 0.7071067811865476).erf() + 1.0) * 0.5`.
+- `.clamp(lo, hi)` bounds every element to `[lo, hi]`, with the bounds scalars of the element
+  type. A NaN element or bound gives NaN, and `lo > hi` gives `hi`, as PyTorch's `clamp` does. Its
+  gradient passes through inside the bounds and is 0 outside them.
+- `neuroc` now embeds the GPU vendors' device math libraries (NVIDIA's libdevice, ROCm's ocml
+  and ockl), so elementwise math and a float `%` compile for the GPU on any machine, with no CUDA
+  toolkit or ROCm device libraries installed. A `CUDA_PATH` or `ROCM_PATH` no longer changes which
+  library is linked. The release archive's `licenses/` carries their notices.
+
+### Fixed
+
+- `.sqrt()` on a GPU was libdevice's approximate square root, up to one unit in the last place
+  off the host's for values that are not perfect squares. It is now correctly rounded, like the
+  host's.
+
 ## [5.64.0] - 2026-12-04
 
 ### Added

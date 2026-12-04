@@ -401,13 +401,13 @@ impl Emitter {
         Ok(self.bind(kind, ty))
     }
 
-    /// `op` applied to `operand`, a float scalar or a float tensor, raised to `exponent`
-    /// for a `Pow`. The result has the operand's value type.
-    pub(super) fn math(&mut self, op: HirMathOp, operand: &Leaf, exponent: Option<&Leaf>) -> Leaf {
+    /// `op` applied to `operand`, a float scalar or a float tensor, with the scalar `args`
+    /// the function takes (a `Pow`'s exponent). The result has the operand's value type.
+    pub(super) fn math(&mut self, op: HirMathOp, operand: &Leaf, args: &[&Leaf]) -> Leaf {
         let kind = HirExprKind::Math {
             op,
             operand: self.read(operand),
-            exponent: exponent.map(|exponent| self.read(exponent)),
+            args: args.iter().map(|arg| *self.read(arg)).collect(),
         };
         self.bind(kind, operand.value_ty().clone())
     }

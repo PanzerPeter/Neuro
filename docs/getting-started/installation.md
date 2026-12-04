@@ -46,12 +46,12 @@ gh attestation verify neuroc-x86_64-unknown-linux-gnu.tar.gz --repo PanzerPeter/
 ```
 
 The archive also holds the Neuro `LICENSE` and, under `licenses/`, the notices for the LLVM,
-MLIR and Rust code compiled into the binary. To update, run the same commands again: the
+MLIR and Rust code compiled into the binary, and for the GPU vendors' device math libraries it
+embeds. To update, run the same commands again: the
 `latest` URL always serves the newest release. To uninstall, delete `~/.local/bin/neuroc`.
 
-Programs with `@gpu` functions need only the NVIDIA driver to run. Math functions inside a
-kernel also need the CUDA toolkit when compiling, as
-[Choosing a GPU](../guides/cli-usage.md#choosing-a-gpu) explains.
+Programs with `@gpu` functions need only the NVIDIA driver to run, and compiling them needs no
+CUDA toolkit, math functions included ([Choosing a GPU](../guides/cli-usage.md#choosing-a-gpu)).
 
 ## Build from source
 

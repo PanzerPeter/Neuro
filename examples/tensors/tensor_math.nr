@@ -1,8 +1,8 @@
-// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()` and `.pow(p)`. The
-// six are methods on every float scalar and on a float tensor. A tensor applies them
-// element by element into a fresh tensor of the same shape, and a scalar returns a scalar.
-// `.pow(p)` takes its exponent as a scalar of the element type. The receiver is read, not
-// moved. Out-of-domain inputs follow IEEE 754 and are not diagnosed: `.log()` of 0 is
+// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`,
+// `.abs()`, `.pow(p)` and `.clamp(lo, hi)`. They are methods on every float scalar and on a
+// float tensor. A tensor applies them element by element into a fresh tensor of the same
+// shape, and a scalar returns a scalar. `.pow(p)` takes its exponent and `.clamp(lo, hi)` its
+// bounds as scalars of the element type. The receiver is read, not moved. Out-of-domain inputs follow IEEE 754 and are not diagnosed: `.log()` of 0 is
 // `-inf`, and `.sqrt()` of a negative is NaN. `f16` and `bf16` compute in `f32` and round
 // once. In a `@grad` body each is differentiated by its own rule (see
 // `integration/training/logistic_fit.nr`).
@@ -11,6 +11,11 @@
 
 func softplus_total(x: &Tensor<f64, [3]>) -> f64 {
     (x.exp() + 1.0).log().sum()
+}
+
+// GELU, the activation transformers use: `x * (1 + erf(x / sqrt 2)) / 2`.
+func gelu(x: &Tensor<f64, [3]>) -> Tensor<f64, [3]> {
+    x * ((x * 0.7071067811865476).erf() + 1.0) * 0.5
 }
 
 func main() -> i32 {
@@ -28,6 +33,12 @@ func main() -> i32 {
     println("tanh  [{squashed[0]:.4}, {squashed[1]:.4}, {squashed[2]:.4}]")
     println("x^2   [{squared[0]}, {squared[1]}, {squared[2]}]")
     println("softplus total {softplus_total(&x):.4}, x still sums to {x.sum()}")
+    val g = gelu(&x)
+    val clipped = x.clamp(-0.5, 1.5)
+    println("gelu  [{g[0]:.4}, {g[1]:.4}, {g[2]:.4}]")
+    println("clamp [{clipped[0]}, {clipped[1]}, {clipped[2]}]")
+    val turn: f64 = 3.141592653589793 / 3.0
+    println("sin {turn.sin():.4}, cos {turn.cos():.4}")
 
     val halves: Tensor<bf16, [2]> = [9.0bf16, 25.0bf16]
     val roots = halves.sqrt()

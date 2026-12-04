@@ -1,4 +1,5 @@
-//! Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)`.
+//! Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`,
+//! `.abs()`, `.pow(p)`, `.clamp(lo, hi)`.
 //!
 //! Reached from the method-call arm of `lower_expr`. A scalar and a tensor receiver lower
 //! to the same [`HirExprKind::Math`], typed as the receiver's value: a backend reads the
@@ -18,15 +19,20 @@ pub(crate) fn math_op(method: &str) -> Option<HirMathOp> {
         "log" => Some(HirMathOp::Log),
         "sqrt" => Some(HirMathOp::Sqrt),
         "tanh" => Some(HirMathOp::Tanh),
+        "sin" => Some(HirMathOp::Sin),
+        "cos" => Some(HirMathOp::Cos),
+        "erf" => Some(HirMathOp::Erf),
         "abs" => Some(HirMathOp::Abs),
         "pow" => Some(HirMathOp::Pow),
+        "clamp" => Some(HirMathOp::Clamp),
         _ => None,
     }
 }
 
 impl Lowerer {
-    /// Lower one math call on `operand`. The checker has already required `.pow`'s single
-    /// exponent to be a scalar of the element type and every other method to take none.
+    /// Lower one math call on `operand`. The checker has already required `.pow`'s exponent
+    /// and `.clamp`'s bounds to be scalars of the element type and every other method to take
+    /// none.
     pub(crate) fn lower_elementwise_math(
         &mut self,
         operand: HirExpr,
@@ -39,22 +45,25 @@ impl Lowerer {
             HirType::Tensor { element, .. } => (**element).clone(),
             scalar => scalar.clone(),
         };
-        let exponent = match (op, args) {
-            (HirMathOp::Pow, [exponent]) => {
-                Some(Box::new(self.lower_expr(exponent, Some(&element))?))
-            }
-            (HirMathOp::Pow, _) => {
-                return Err(LoweringError::Malformed {
-                    detail: "`.pow` reached lowering without exactly one exponent".to_string(),
-                });
-            }
-            _ => None,
+        let arity = match op {
+            HirMathOp::Pow => 1,
+            HirMathOp::Clamp => 2,
+            _ => 0,
         };
+        if args.len() != arity {
+            return Err(LoweringError::Malformed {
+                detail: format!("`{op:?}` reached lowering with {} arguments", args.len()),
+            });
+        }
+        let args = args
+            .iter()
+            .map(|arg| self.lower_expr(arg, Some(&element)))
+            .collect::<Result<_, _>>()?;
         Ok(HirExpr::new(
             HirExprKind::Math {
                 op,
                 operand: Box::new(operand),
-                exponent,
+                args,
             },
             ty,
             span,

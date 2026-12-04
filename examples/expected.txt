@@ -200,7 +200,7 @@ showcase/trainer/optim/schedule.nr                  module
 showcase/trainer/train.nr                           module
 
 # --- integration/training: autodiff and training loops ----------------------
-integration/training/activation_fit.nr              22
+integration/training/activation_fit.nr              33
 integration/training/composed_loss.nr               13
 integration/training/frozen_features.nr             23
 integration/training/gradient_loss.nr               45

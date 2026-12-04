@@ -129,8 +129,7 @@ func main() -> i32 {
 
 /// A float `%` on device tensors is the host's exact `fmod`, through the vendor's device math
 /// library. The quotients here are far past what a divide, truncate and subtract can recover,
-/// which is how the GPU's own `frem` computes it. Without the library the operation stays on the
-/// host and refuses the device operand at the `%`.
+/// which is how the GPU's own `frem` computes it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_float_remainder_on_the_device_is_the_hosts_fmod() {
@@ -160,10 +159,6 @@ func main() -> i32 {
     let test = CompileTest::new();
     let output = run(&test, "fmod.nr", SOURCE, false);
     if without_gpu(&output) {
-        return;
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.starts_with(ON_DEVICE) && stderr.contains("fmod.nr:11:") {
         return;
     }
     assert_ran(&output, 0, "1.5 -1.25\n");
@@ -771,10 +766,10 @@ func main() -> i32 {
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
 }
 
-/// `sqrt` and `abs` on a device tensor are exact, as on the host. The transcendental functions
-/// are the GPU vendor's device math library, which may differ from the host's C library in the
-/// last bits, so they are held to a relative error. A compiler that found no device math
-/// library leaves the math to the host, and the device tensor refuses it at the first call.
+/// `sqrt`, `abs` and `clamp` on a device tensor are exact, as on the host: `sqrt` is
+/// libdevice's correctly rounded form. The transcendental functions are the GPU vendor's device
+/// math library, which `neuroc` embeds and which may differ from the host's C library in the
+/// last bits, so they are held to a relative error.
 #[cfg(target_os = "linux")]
 #[test]
 fn elementwise_math_on_the_device_follows_the_device_library() {
@@ -802,6 +797,9 @@ func main() -> i32 {
     val logs = (g.abs() + 1.0f32).log().to(Device::CPU)
     val squashed = g.tanh().to(Device::CPU)
     val power = g.abs().pow(1.5f32).to(Device::CPU)
+    val waves = (g.sin() + g.cos()).to(Device::CPU)
+    val bell = g.erf().to(Device::CPU)
+    val bounded = g.clamp(-1.0f32, 2.0f32).to(Device::CPU)
     mut wrong = 0
     i = 0
     while i < 37 {
@@ -811,6 +809,8 @@ func main() -> i32 {
             if root[i, j] != (x * x).sqrt() || size[i, j] != x.abs() { wrong += 1 }
             if !near(grown[i, j], x.exp()) || !near(logs[i, j], (x.abs() + 1.0f32).log()) { wrong += 1 }
             if !near(squashed[i, j], x.tanh()) || !near(power[i, j], x.abs().pow(1.5f32)) { wrong += 1 }
+            if !near(waves[i, j], x.sin() + x.cos()) || !near(bell[i, j], x.erf()) { wrong += 1 }
+            if bounded[i, j] != x.clamp(-1.0f32, 2.0f32) { wrong += 1 }
             j += 1
         }
         i += 1
@@ -824,11 +824,44 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.starts_with(ON_DEVICE) && stderr.contains("math.nr:19:16") {
+    assert_ran(&output, 0, "3.159999847412109 3.5\n");
+}
+
+/// `.sqrt()` in a `@gpu` body is correctly rounded, as on the host, over values that are not
+/// perfect squares: libdevice picks its approximate square root unless NVVM reflection asks
+/// for the precise one, which put 150 of these 1024 elements an ulp off.
+#[cfg(target_os = "linux")]
+#[test]
+fn regression_a_device_square_root_is_correctly_rounded() {
+    const SOURCE: &str = r#"
+@gpu
+func root(a: &Tensor<f32, [1024]>) -> Tensor<f32, [1024]> {
+    a.sqrt()
+}
+
+func main() -> i32 {
+    mut m: Tensor<f32, [1024]> = Tensor::zeros()
+    mut i = 0
+    while i < 1024 {
+        m[i] = (i as f32) * 0.731f32 + 0.013f32
+        i += 1
+    }
+    val r = root(&m.clone().to(Device::GPU(0))).to(Device::CPU)
+    mut wrong = 0
+    i = 0
+    while i < 1024 {
+        if r[i] != m[i].sqrt() { wrong += 1 }
+        i += 1
+    }
+    return wrong
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "precise_sqrt.nr", SOURCE, false);
+    if without_gpu(&output) {
         return;
     }
-    assert_ran(&output, 0, "3.159999847412109 3.5\n");
+    assert_ran(&output, 0, "");
 }
 
 /// `.map` and `.zip` with capturing closures (one with an early `return` and a loop),
@@ -1030,7 +1063,7 @@ func main() -> i32 {
 }
 
 /// `.abs()` on a device clears the sign bit rather than calling the vendor's math library,
-/// so it is the host's `fabs` exactly: `-0.0` gives `+0.0`, and a kernel computes it too.
+/// which is the host's `fabs` exactly: `-0.0` gives `+0.0`, and a kernel computes it too.
 #[cfg(target_os = "linux")]
 #[test]
 fn abs_on_the_device_is_the_hosts_bit_for_bit() {

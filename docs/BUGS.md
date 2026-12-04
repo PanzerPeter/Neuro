@@ -5,6 +5,40 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-186: `.clamp` differentiates to NaN where an infinite input sits on an infinite bound
+
+- **Status**: open, confirmed
+- **Area**: `hir-lowering` (`autodiff/rules.rs`, the `Clamp` rule)
+- **Severity**: minor. Only an input of `inf` or `-inf` reaches it, and the loss there is
+  already infinite
+
+**Minimal repro**
+
+```neuro
+@grad
+func loss(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+    val inf = 1.0f32 / 0.0f32
+    Tensor::scalar(w.clamp(0.0f32, inf).sum() * 0.0f32)
+}
+
+func main() -> i32 {
+    mut w: Tensor<f32, [1]> = [1.0f32 / 0.0f32]
+    val l = loss(&mut w)
+    l.backward()
+    println("{w.grad()[0]}")
+    return 0
+}
+```
+
+Expected: `0.0`, since `x` is inside `[0, inf]`, so the gradient passes through and the
+`* 0.0` scales it to zero. Observed: NaN. The rule computes the pass-through mask as
+`1 - sign(|y - x|)`, and `y - x` is `inf - inf` there.
+
+**Workaround**: keep the bound finite (`f32::MAX` as a stand-in for `inf`).
+
+**Fix sketch**: give the derivative transform an element-wise select, and write the mask as
+`select(y == x, adjoint, 0)`.
+
 ## BUG-185: `.argsort` and `.topk` accept an axis longer than an `i32` position reaches
 
 - **Status**: open, confirmed

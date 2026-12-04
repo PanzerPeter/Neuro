@@ -246,16 +246,12 @@ impl<'ctx> CodegenContext<'ctx> {
             HirExprKind::TensorSort { .. } => Err(computed_in_mlir("a tensor sort")),
             HirExprKind::TensorJoin { .. } => Err(computed_in_mlir("a tensor join")),
             HirExprKind::TensorGather { .. } => Err(computed_in_mlir("a `.gather`")),
-            // `.exp()` / `.log()` / `.sqrt()` / `.tanh()` / `.abs()` / `.pow(p)` on a scalar.
-            HirExprKind::Math {
-                op,
-                operand,
-                exponent,
-            } => {
+            // `.exp()`, `.sin()`, `.pow(p)`, `.clamp(lo, hi)` and the rest on a scalar.
+            HirExprKind::Math { op, operand, args } => {
                 if matches!(expr.ty, neuro_hir::HirType::Tensor { .. }) {
                     return Err(computed_in_mlir("elementwise math on a tensor"));
                 }
-                self.codegen_math(*op, operand, exponent.as_deref())
+                self.codegen_math(*op, operand, args)
             }
             // `.reshape(...)` / `.flatten(...)`, which keep the element order; a permuting
             // `.t()` / `.permute(...)` is computed in MLIR.

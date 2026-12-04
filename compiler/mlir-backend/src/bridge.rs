@@ -79,12 +79,16 @@ const HOST_MEMREF_TO_LLVM: &str = "finalize-memref-to-llvm";
 ///
 /// `memref_to_llvm` is where the CPU and GPU paths part: it decides which allocator
 /// a buffer the body allocates for itself calls.
+///
+/// `convert-math-to-libm` takes what `convert-math-to-llvm` has no intrinsic for, which is
+/// `math.erf`: a call to the C library's `erff` / `erf`, the function a scalar `.erf()` calls.
+/// It runs before `convert-func-to-llvm`, which lowers the declarations it adds.
 pub(crate) fn llvm_descent(memref_to_llvm: &str) -> String {
     format!(
         "convert-vector-to-scf{{full-unroll=true}},expand-strided-metadata,lower-affine,\
-         convert-scf-to-cf,convert-vector-to-llvm,{memref_to_llvm},convert-func-to-llvm,\
-         convert-math-to-llvm,convert-arith-to-llvm,convert-cf-to-llvm,convert-index-to-llvm,\
-         convert-ub-to-llvm"
+         convert-scf-to-cf,convert-vector-to-llvm,{memref_to_llvm},convert-math-to-llvm,\
+         convert-math-to-libm,convert-func-to-llvm,convert-arith-to-llvm,convert-cf-to-llvm,\
+         convert-index-to-llvm,convert-ub-to-llvm"
     )
 }
 

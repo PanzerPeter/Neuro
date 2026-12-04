@@ -44,10 +44,8 @@ caches.
   outlined out of host code) the same way, but leniently: one it cannot lower keeps its host body
   alone and is no error. A body over a half-precision tensor is kept off the GPU
   (`exact_on_gpu`): not every chip has its conversions. A `bool` tensor is one `i1` per byte on a
-  device as on the host, so a mask runs on either. A float `%` counts as a math
-  call (`math_functions`): the vendor conversion turns `arith.remf` into the device library's
-  exact `fmod`, so it needs that library exactly as `exp` does. A `@gpu` body with one is refused
-  as before. One whose body is a compound assignment or a `.map` / `.zip` / `.reduce` becomes a
+  device as on the host, so a mask runs on either. A float `%` is a device library call too: the
+  vendor conversion turns `arith.remf` into the library's exact `fmod`. One whose body is a compound assignment or a `.map` / `.zip` / `.reduce` becomes a
   per-thread launcher instead (`kernel/body/traversal.rs`), as leniently. It lowers every
   `@kernel` function (`HirTarget::Kernel`) to a symbol of the same shape that returns nothing and
   launches the body once per thread. A `<<` checks its amount against the operand's width on the
@@ -61,9 +59,9 @@ caches.
   value and a `match` on an integer, `bool` or `char` store their value through a slot; a `char`
   is an `i32` local (`value_type`), never a parameter. A body construct the kernel lowering lacks
   is `KernelBodiesNotLowered`, a `KernelRefusal` (function, construct span, what it is) per
-  function. A body calling a math function needs the vendor's device math library; without it
-  (probed once, see Notes) a `FollowsOperands` one keeps its host body, a `@gpu` one is
-  `GpuBodiesNotLowered` and a `@kernel` one a `KernelRefusal` at the call. `neuroc` calls it for a
+  function. A body calling a math function links the vendor's device math library, which the
+  crate embeds (see Notes), so it lowers on every machine; `DeviceLibrariesUnwritten` reports a
+  temporary directory the library cannot be written to. `neuroc` calls it for a
   program with a `@gpu`, `@kernel` or `FollowsOperands` function. `build_smoke_module` is
   `pub(crate)` and compiled only under `test`. It builds `func.func @neuro_smoke(index, index) ->
   index` with a single `arith.addi` body, and `bridge`'s tests carry that module across to LLVM
@@ -75,7 +73,8 @@ caches.
 - `shared-types`: `Span`, which `GpuBodiesNotLowered` carries per refused function.
 
 The crate adds no business logic of its own beyond the lowering; it otherwise uses only
-third-party `melior` + `mlir-sys` + `inkwell` + `thiserror`.
+third-party `melior` + `mlir-sys` + `inkwell` + `thiserror` + `tempfile` (the directory the
+embedded device math libraries are written to).
 
 `syntax-parsing` and `hir-lowering` are `[dev-dependencies]` only: the `@kernel` tests build
 their HIR from source. Never a production dependency.
@@ -101,9 +100,11 @@ what it is anchored on) produce `scf` loops; run before bufferization it silentl
 alone. The rest is the descent those loops land in: a scheduled contraction's vector transfers
 unrolled (`convert-vector-to-scf`) and its tile subviews turned into index arithmetic
 (`expand-strided-metadata`, `lower-affine`), then `convert-scf-to-cf`, `convert-vector-to-llvm`,
-`finalize-memref-to-llvm`, then `func` / `math` / `arith` / `cf` / `index` / `ub` to LLVM (`convert-math-to-llvm` emits the
-`llvm.exp` / `llvm.log` / `llvm.tanh` / `llvm.pow` / `llvm.sqrt` / `llvm.fabs` intrinsics, the ones
-the LLVM backend called, so host math keeps its bits) and `reconcile-unrealized-casts` last by necessity,
+`finalize-memref-to-llvm`, then `math` / `func` / `arith` / `cf` / `index` / `ub` to LLVM (`convert-math-to-llvm` emits the
+`llvm.exp` / `llvm.log` / `llvm.tanh` / `llvm.sin` / `llvm.cos` / `llvm.pow` / `llvm.sqrt` / `llvm.fabs`
+intrinsics, the ones the LLVM backend calls, and `convert-math-to-libm`, before `convert-func-to-llvm`
+so its declarations lower too, turns `math.erf` into libm's `erff` / `erf`, the call the LLVM backend
+makes, so host math keeps its bits) and `reconcile-unrealized-casts` last by necessity,
 since each conversion leaves `unrealized_conversion_cast` ops at its boundary with the dialects the
 others own and the translation rejects any that survive. Pass names in a textual pipeline must be in
 the process-global registry, so `new_context` calls `register_all_passes` behind a `Once`.
@@ -169,7 +170,7 @@ the innermost axis on thread x, 32 wide, so a warp reads 128 contiguous bytes: `
 across rows, and a wide tensor asked grid y for more than its 65,535 blocks. An outer axis too long
 for grid y or z in those tiles, and any rank past 3 (whose innermost axis no policy maps), keep
 the old `16,16` outermost-first tiling, where the long axis sits on grid x. A loop of lower rank
-than its function's tiling (a reduction's result) still launches, with fewer threads a block. `gpu-module-to-binary` runs as a second pass manager so a missing toolkit is
+than its function's tiling (a reduction's result) still launches, with fewer threads a block. `gpu-module-to-binary` runs as a second pass manager so a missing `ld.lld` is
 `GpuSerializationFailed` and a lowering bug stays `PassPipelineFailed`. NVIDIA embeds PTX (`isa`),
 which the CUDA driver JITs for its GPU, so a compile needs no CUDA toolkit. AMD embeds a code
 object (`bin`): HIP cannot load assembly, and linking one runs `$ROCM_PATH/llvm/bin/ld.lld`. The
@@ -342,7 +343,8 @@ a half-precision operand elsewhere in this crate, calls `convert` as well.
 
 **Math, layouts and contractions.** `build_expression` also lowers elementwise math
 (`tensor_math.rs`: one `linalg.generic` whose body is the `math` dialect op of the function's
-name, `.pow`'s exponent a scalar every point reads, `sign` two compares; a half-precision operand
+name, `.pow`'s exponent and `.clamp`'s bounds scalars every point reads, `clamp` `arith.maximumf`
+then `arith.minimumf`, `sign` two compares; a half-precision operand
 is widened to `f32` and the result rounded back, as the LLVM backend computed a scalar one), slices and permuting
 shape casts (`tensor_layout.rs`: a permute is an input map; a slice is a generic with no inputs
 whose body reads the source with `tensor.extract` at `start + d * step`, from `end - 1` down when
@@ -390,21 +392,23 @@ key and the thread leaves the launch, and `return` with a value stores into the 
 slot. A body it refuses leaves the function to the host. `BodyEmitter`
 also lowers scalar math functions (`math.*`, `sign` as selects) for `@kernel` bodies.
 
-**The device math probe.** A `math` op inside a `gpu.module` becomes a call into libdevice (NVIDIA)
-or ocml (AMD), which `gpu-module-to-binary` links only when it finds the CUDA toolkit
-(`CUDA_ROOT` / `CUDA_HOME` / `CUDA_PATH`, or MLIR's build-time default) or ROCm; with no toolkit the
-PTX keeps `.extern .func __nv_*`, which the driver refuses at load along with every other kernel.
-`lower_with_format` therefore checks each built definition's text for `math.` (`math_functions`;
-`math.ctlz`, which a dynamic sort counts its passes with, is not a call but the `llvm.ctlz`
-intrinsic on every target, so it does not count)
-and, only then, serializes `MATH_PROBE` (one `math.exp`) with diagnostics swallowed: the library is
-there when that succeeds with no `.extern` and no `__ocml_` left. Without it the linkable module is
-rebuilt without the functions that call math (so `build_linkable_module`'s `admit` is a
-`&dyn Fn`), and `kernel_launchers` re-emits a `@kernel` body with math refused. The answer is
-cached for the compile in a `OnceCell`. `.abs()` never asks: on the device side (`Side::Device` in
-`tensor_math.rs`, and every `@kernel` body) it is the sign bit cleared through `arith.bitcast` and
-`arith.andi`, which is `fabs` bit for bit. `llvm.intr.fabs` / `llvm.intr.sqrt` are not an option:
-the vendor conversions mark both illegal and want the library call.
+**The embedded device math libraries.** A `math` op inside a `gpu.module` becomes a call into
+libdevice (NVIDIA) or ocml (AMD), which `gpu-module-to-binary` links from its toolkit path. The
+crate carries the bitcode in `device-libs/` (`include_bytes!` in `gpu.rs`, notices beside it, shipped
+in the release tarball's `licenses/`). `device_toolkit` writes the target's files into a
+`tempfile` directory laid out as MLIR searches (`nvvm/libdevice/libdevice.10.bc`,
+`amdgcn/bitcode/{ocml,ockl}.bc`), and `binary_pass` names it as the pass's quoted `toolkit`, so the
+`CUDA_*` and `ROCM_*` variables no longer reach the lookup and a toolkit missing its library breaks
+nothing. An AMD code object is still linked by ROCm's `ld.lld`, so on Unix the directory's `llvm`
+is a symlink to `$ROCM_PATH/llvm` (`ROCM_ROOT`, `ROCM_HOME`, then `/opt/rocm`) when that exists.
+libdevice's `__nv_sqrtf` picks `sqrt.approx.f32` unless NVVM reflection answers 1 for
+`__CUDA_PREC_SQRT`; `precise_sqrt` passes `-nvvm-reflect-add=__CUDA_PREC_SQRT=1` to
+`LLVMParseCommandLineOptions` once per process, so a device `.sqrt()` is correctly rounded.
+`.abs()` calls no library: on the device side (`Side::Device` in `tensor_math.rs`, and every
+`@kernel` body) it is the sign bit cleared through `arith.bitcast` and `arith.andi`, which is
+`fabs` bit for bit, and `.clamp` is `arith.maximumf` then `arith.minimumf`. `llvm.intr.fabs` /
+`llvm.intr.sqrt` are not an option: the vendor conversions mark both illegal and want the
+library call.
 
 **Tensor arithmetic and the bodies above.** `tensor_arithmetic::build_body` turns a
 function whose statements are `val` bindings and a final `return` or tail expression over the

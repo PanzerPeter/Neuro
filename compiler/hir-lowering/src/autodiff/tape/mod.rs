@@ -148,12 +148,12 @@ pub(super) enum Op {
     },
     /// `value as T` between two integer or float types.
     Convert(Leaf),
-    /// An elementwise math function of a scalar or a tensor. The exponent of a `Pow` is
-    /// read but never differentiated.
+    /// An elementwise math function of a scalar or a tensor. The exponent of a `Pow` and the
+    /// bounds of a `Clamp` are read but never differentiated.
     Math {
         op: HirMathOp,
         operand: Leaf,
-        exponent: Option<Leaf>,
+        args: Vec<Leaf>,
     },
     /// An `einsum` contraction, with the HIR node's letter tables.
     Einsum {
@@ -799,20 +799,16 @@ impl<'f> Linearizer<'f> {
                 let operand = self.leaf(value)?;
                 Ok(self.push(&expr.ty, expr.span, Op::Convert(operand)))
             }
-            HirExprKind::Math {
-                op,
-                operand,
-                exponent,
-            } if is_float_valued(&expr.ty) => {
+            HirExprKind::Math { op, operand, args } if is_float_valued(&expr.ty) => {
                 let operand = self.leaf(operand)?;
-                let exponent = exponent
-                    .as_deref()
-                    .map(|exponent| self.leaf(exponent))
-                    .transpose()?;
+                let args = args
+                    .iter()
+                    .map(|arg| self.leaf(arg))
+                    .collect::<Result<_, _>>()?;
                 let op = Op::Math {
                     op: *op,
                     operand,
-                    exponent,
+                    args,
                 };
                 Ok(self.push(&expr.ty, expr.span, op))
             }

@@ -128,11 +128,12 @@ it the *typed* contract:
    the receiver's shape over the callee's return type for the first two and the seed's type
    for `.reduce`: a scalar, the way the whole-tensor reductions answer one. It READS every
    operand like the reduction does.
-   `HirExprKind::Math { op, operand, exponent }` is elementwise math (`HirMathOp`: `.exp()`,
-   `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)`), one node for a scalar and a tensor
-   operand: its `ty` is the operand's value type either way, so a backend reads the scalar or
-   per-element form off it. `exponent` is `Some` exactly for `Pow`, a scalar of the element
-   type. `HirMathOp::Sign` has no method: it is the derivative of `Abs`, which only the
+   `HirExprKind::Math { op, operand, args }` is elementwise math (`HirMathOp`: `.exp()`,
+   `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)`,
+   `.clamp(lo, hi)`), one node for a scalar and a tensor operand: its `ty` is the operand's value
+   type either way, so a backend reads the scalar or per-element form off it. `args` are scalars
+   of the element type: `Pow`'s exponent, `Clamp`'s `lo` and `hi`, and none for the rest.
+   `Clamp` is `min(max(x, lo), hi)` with NaN propagating and `hi` where `lo > hi`. `HirMathOp::Sign` has no method: it is the derivative of `Abs`, which only the
    derivative transform emits, and it is 0 at either zero. `HirMathOp::IsNan` is a tensor's
    `.is_nan()`, its `ty` a `bool` tensor of the operand's shape; a scalar's stays a method call.
    A tensor operand is READ.

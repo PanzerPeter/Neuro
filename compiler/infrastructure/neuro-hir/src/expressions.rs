@@ -370,20 +370,21 @@ pub enum HirExprKind {
         on_true: Box<HirExpr>,
         on_false: Box<HirExpr>,
     },
-    /// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)`, and a
-    /// tensor's `.is_nan()`.
+    /// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`,
+    /// `.abs()`, `.pow(p)`, `.clamp(lo, hi)`, and a tensor's `.is_nan()`.
     ///
     /// One node for a scalar and a tensor `operand`: the expression's own `ty` is the
     /// operand's value type either way (a `bool` one for [`HirMathOp::IsNan`]), so a
-    /// backend picks the scalar or the per-element form from it. `exponent` is `Some` exactly for [`HirMathOp::Pow`], a scalar of the
-    /// operand's element type.
+    /// backend picks the scalar or the per-element form from it. `args` are scalars of the
+    /// operand's element type: the exponent of [`HirMathOp::Pow`], the bounds `lo, hi` of
+    /// [`HirMathOp::Clamp`], and nothing for every other function.
     ///
     /// A tensor operand is READ, not consumed: the result is a fresh buffer of the
     /// operand's shape, so the tensor it was computed from stays alive and usable.
     Math {
         op: HirMathOp,
         operand: Box<HirExpr>,
-        exponent: Option<Box<HirExpr>>,
+        args: Vec<HirExpr>,
     },
     /// Tuple literal `(e0, e1, ...)`. The element types live on the elements;
     /// this expression's `ty` is the [`HirType::Tuple`] of them.
@@ -676,8 +677,14 @@ pub enum HirMathOp {
     Log,
     Sqrt,
     Tanh,
+    Sin,
+    Cos,
+    /// The error function.
+    Erf,
     Abs,
     Pow,
+    /// `min(max(x, lo), hi)`, NaN in any operand giving NaN, and `hi` where `lo > hi`.
+    Clamp,
     /// `1` above zero, `-1` below, `0` at either zero, and NaN for NaN. No method spells
     /// it: it is the derivative of [`HirMathOp::Abs`], which the derivative transform
     /// emits, and zero at zero is the language's rule for that derivative.

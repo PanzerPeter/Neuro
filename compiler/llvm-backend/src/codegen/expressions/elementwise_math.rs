@@ -1,10 +1,12 @@
 // Codegen for elementwise math on a scalar: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`,
-// `.abs()`, `.pow(p)`, the `sign` the derivative of `.abs()` is written with, and the NaN test.
-// On a tensor each is computed in MLIR.
+// `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)`, `.clamp(lo, hi)`, the `sign` the
+// derivative of `.abs()` is written with, and the NaN test. On a tensor each is computed in
+// MLIR.
 //
 // Each function is the LLVM intrinsic of its name, which becomes one instruction (`sqrt`,
-// `fabs`) or a call into the C math library the driver links; `sign` has no intrinsic and is
-// two compares.
+// `fabs`) or a call into the C math library the driver links. `erf` has no intrinsic and is
+// that library's `erf` / `erff`, which MLIR's host lowering calls too. `clamp` is the
+// NaN-propagating `maximum` then `minimum`, and `sign` is two compares.
 //
 // A half-precision value is widened to `f32` for the function and narrowed back. The
 // intrinsics' `half` / `bfloat` overloads are not ones every target can lower, and the
@@ -24,7 +26,7 @@ impl<'ctx> CodegenContext<'ctx> {
         &mut self,
         op: HirMathOp,
         operand: &HirExpr,
-        exponent: Option<&HirExpr>,
+        args: &[HirExpr],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let value = self.codegen_float(operand)?;
         // NaN is the one value unordered with itself, whatever the float's width.
@@ -34,8 +36,11 @@ impl<'ctx> CodegenContext<'ctx> {
                 .build_float_compare(FloatPredicate::UNO, value, value, "math.is_nan")?
                 .into());
         }
-        let exponent = exponent.map(|e| self.codegen_float(e)).transpose()?;
-        Ok(self.apply_math(op, value, exponent)?.into())
+        let args = args
+            .iter()
+            .map(|arg| self.codegen_float(arg))
+            .collect::<CodegenResult<Vec<_>>>()?;
+        Ok(self.apply_math(op, value, &args)?.into())
     }
 
     fn codegen_float(&mut self, expr: &HirExpr) -> CodegenResult<FloatValue<'ctx>> {
@@ -52,7 +57,7 @@ impl<'ctx> CodegenContext<'ctx> {
         &mut self,
         op: HirMathOp,
         value: FloatValue<'ctx>,
-        exponent: Option<FloatValue<'ctx>>,
+        args: &[FloatValue<'ctx>],
     ) -> CodegenResult<FloatValue<'ctx>> {
         let narrow = value.get_type();
         let (f32_type, f64_type) = (self.context.f32_type(), self.context.f64_type());
@@ -64,11 +69,24 @@ impl<'ctx> CodegenContext<'ctx> {
             Ok(ctx.builder.build_float_ext(v, f32_type, "math.widen")?)
         };
         let value = widen(self, value)?;
-        let exponent = exponent.map(|e| widen(self, e)).transpose()?;
+        let args = args
+            .iter()
+            .map(|arg| widen(self, *arg))
+            .collect::<CodegenResult<Vec<_>>>()?;
 
-        let result = match op {
-            HirMathOp::Sign => self.float_sign(value)?,
-            _ => self.call_float_intrinsic(op, value, exponent)?,
+        let result = match (op, args.as_slice()) {
+            (HirMathOp::Sign, _) => self.float_sign(value)?,
+            (HirMathOp::Erf, _) => self.call_erf(value)?,
+            (HirMathOp::Clamp, [lo, hi]) => {
+                let raised = self.call_float_intrinsic("llvm.maximum", &[value, *lo])?;
+                self.call_float_intrinsic("llvm.minimum", &[raised, *hi])?
+            }
+            _ => {
+                let name = intrinsic_name(op)?;
+                let mut operands = vec![value];
+                operands.extend(args);
+                self.call_float_intrinsic(name, &operands)?
+            }
         };
         if !half {
             return Ok(result);
@@ -78,36 +96,41 @@ impl<'ctx> CodegenContext<'ctx> {
             .build_float_trunc(result, narrow, "math.narrow")?)
     }
 
+    /// The intrinsic `name` over `operands`, overloaded on the first one's type.
     fn call_float_intrinsic(
         &self,
-        op: HirMathOp,
-        value: FloatValue<'ctx>,
-        exponent: Option<FloatValue<'ctx>>,
+        name: &str,
+        operands: &[FloatValue<'ctx>],
     ) -> CodegenResult<FloatValue<'ctx>> {
-        let name = match op {
-            HirMathOp::Exp => "llvm.exp",
-            HirMathOp::Log => "llvm.log",
-            HirMathOp::Sqrt => "llvm.sqrt",
-            HirMathOp::Tanh => "llvm.tanh",
-            HirMathOp::Abs => "llvm.fabs",
-            HirMathOp::Pow => "llvm.pow",
-            HirMathOp::Sign | HirMathOp::IsNan => {
-                return Err(CodegenError::InternalError(format!(
-                    "`{op:?}` has no intrinsic"
-                )));
-            }
-        };
+        let ty = operands
+            .first()
+            .ok_or_else(|| CodegenError::InternalError(format!("`{name}` with no operand")))?
+            .get_type();
         let intrinsic = Intrinsic::find(name)
             .ok_or_else(|| CodegenError::InternalError(format!("no `{name}` intrinsic")))?;
         let declaration = intrinsic
-            .get_declaration(&self.module, &[value.get_type().into()])
+            .get_declaration(&self.module, &[ty.into()])
             .ok_or_else(|| CodegenError::InternalError(format!("`{name}` has no overload")))?;
-        let mut args = vec![value.into()];
-        if let Some(exponent) = exponent {
-            args.push(exponent.into());
-        }
+        let args: Vec<_> = operands.iter().map(|operand| (*operand).into()).collect();
         self.builder
             .build_call(declaration, &args, "math")?
+            .try_as_basic_value()
+            .basic()
+            .map(BasicValueEnum::into_float_value)
+            .ok_or_else(|| CodegenError::InternalError(format!("`{name}` returned void")))
+    }
+
+    /// The C math library's `erf` (`f64`) or `erff` (`f32`).
+    fn call_erf(&self, value: FloatValue<'ctx>) -> CodegenResult<FloatValue<'ctx>> {
+        let ty = value.get_type();
+        let name = if ty == self.context.f32_type() {
+            "erff"
+        } else {
+            "erf"
+        };
+        let function = self.extern_fn(name, ty.fn_type(&[ty.into()], false));
+        self.builder
+            .build_call(function, &[value.into()], "math.erf")?
             .try_as_basic_value()
             .basic()
             .map(BasicValueEnum::into_float_value)
@@ -133,4 +156,23 @@ impl<'ctx> CodegenContext<'ctx> {
             .build_select(above, ty.const_float(1.0).into(), negative, "sign")?
             .into_float_value())
     }
+}
+
+/// The LLVM intrinsic that computes `op` on its own operands.
+fn intrinsic_name(op: HirMathOp) -> CodegenResult<&'static str> {
+    Ok(match op {
+        HirMathOp::Exp => "llvm.exp",
+        HirMathOp::Log => "llvm.log",
+        HirMathOp::Sqrt => "llvm.sqrt",
+        HirMathOp::Tanh => "llvm.tanh",
+        HirMathOp::Sin => "llvm.sin",
+        HirMathOp::Cos => "llvm.cos",
+        HirMathOp::Abs => "llvm.fabs",
+        HirMathOp::Pow => "llvm.pow",
+        HirMathOp::Erf | HirMathOp::Clamp | HirMathOp::Sign | HirMathOp::IsNan => {
+            return Err(CodegenError::InternalError(format!(
+                "`{op:?}` is no single intrinsic"
+            )));
+        }
+    })
 }

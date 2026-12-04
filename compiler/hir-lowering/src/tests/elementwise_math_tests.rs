@@ -3,16 +3,16 @@ use crate::{LoweringError, lower_program};
 
 use neuro_hir::{AxisNames, HirExprKind, HirMathOp, HirProgram, HirStmt, HirType};
 
-/// The node one math call lowers to: its function, its exponent's type, and its own type.
-fn math_of(src: &str, binding: &str) -> (HirMathOp, Option<HirType>, HirType) {
+/// The node one math call lowers to: its function, its arguments' types, and its own type.
+fn math_of(src: &str, binding: &str) -> (HirMathOp, Vec<HirType>, HirType) {
     let program = lower(src);
     let init = operation(&program, binding);
-    let HirExprKind::Math { op, exponent, .. } = &init.kind else {
+    let HirExprKind::Math { op, args, .. } = &init.kind else {
         panic!("'{binding}' should lower to math, got {:?}", init.kind);
     };
     (
         *op,
-        exponent.as_ref().map(|e| e.ty.clone()),
+        args.iter().map(|arg| arg.ty.clone()).collect(),
         init.ty.clone(),
     )
 }
@@ -26,7 +26,36 @@ func main() -> i32 {
     return 0
 }
 "#;
-    assert_eq!(math_of(src, "y"), (HirMathOp::Exp, None, HirType::F64));
+    assert_eq!(math_of(src, "y"), (HirMathOp::Exp, vec![], HirType::F64));
+}
+
+#[test]
+fn each_new_function_names_its_op_and_clamp_types_both_bounds_as_the_element() {
+    for (call, op) in [
+        ("x.sin()", HirMathOp::Sin),
+        ("x.cos()", HirMathOp::Cos),
+        ("x.erf()", HirMathOp::Erf),
+    ] {
+        let src = format!(
+            "func main() -> i32 {{\n    val x: f32 = 0.5\n    val y = {call}\n    return 0\n}}\n"
+        );
+        assert_eq!(math_of(&src, "y"), (op, vec![], HirType::F32), "{call}");
+    }
+    let src = r#"
+func main() -> i32 {
+    val x: f64 = 2.0
+    val y = x.clamp(0.0, 1.0)
+    return 0
+}
+"#;
+    assert_eq!(
+        math_of(src, "y"),
+        (
+            HirMathOp::Clamp,
+            vec![HirType::F64, HirType::F64],
+            HirType::F64
+        )
+    );
 }
 
 #[test]
@@ -45,7 +74,7 @@ func main() -> i32 {
     };
     assert_eq!(
         math_of(src, "p"),
-        (HirMathOp::Pow, Some(HirType::F32), tensor)
+        (HirMathOp::Pow, vec![HirType::F32], tensor)
     );
 }
 
@@ -105,6 +134,38 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 "#,
     );
     assert_eq!(math_ops(&program), [HirMathOp::Exp, HirMathOp::Tanh]);
+}
+
+#[test]
+fn sin_cos_erf_and_clamp_differentiate_through_their_own_rules() {
+    let program = lower(
+        r#"
+@grad
+func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val s = w.sin()
+    val c = w.cos()
+    val e = w.erf()
+    val k = w.clamp(-0.5f32, 0.5f32)
+    return Tensor::scalar(s.sum() + c.sum() + e.sum() + k.sum())
+}
+"#,
+    );
+    // The forward replay, then the reverse pass's: `cos` for `sin`, `sin` for `cos`, the
+    // bell `exp(-x^2)` for `erf`, and `sign(|y - x|)` for `clamp`.
+    assert_eq!(
+        math_ops(&program),
+        [
+            HirMathOp::Sin,
+            HirMathOp::Cos,
+            HirMathOp::Erf,
+            HirMathOp::Clamp,
+            HirMathOp::Abs,
+            HirMathOp::Sign,
+            HirMathOp::Exp,
+            HirMathOp::Sin,
+            HirMathOp::Cos
+        ]
+    );
 }
 
 #[test]

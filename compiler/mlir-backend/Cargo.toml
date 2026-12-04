@@ -15,6 +15,7 @@ melior = { workspace = true }
 mlir-sys = { workspace = true }
 inkwell = { workspace = true }
 thiserror = { workspace = true }
+tempfile = { workspace = true }
 neuro-hir = { path = "../infrastructure/neuro-hir" }
 ast-types = { path = "../infrastructure/ast-types" }
 shared-types = { path = "../infrastructure/shared-types" }

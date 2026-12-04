@@ -9,11 +9,15 @@ use crate::{
     tensor_arithmetic::read_type,
 };
 
-use std::cell::OnceCell;
+use std::{
+    ffi::CString,
+    path::{Path, PathBuf},
+    sync::Once,
+};
 
 use melior::{
     Context,
-    ir::{BlockLike, Module, attribute::StringAttribute, operation::OperationLike},
+    ir::{Module, operation::OperationLike},
     pass::PassManager,
     utility::parse_pass_pipeline,
 };
@@ -201,8 +205,10 @@ const DEVICE_MEMREF_TO_LLVM: &str = "finalize-memref-to-llvm{use-generic-functio
 ///
 /// [`MlirError::InvalidGpuChip`] for a chip LLVM has no processor model for, which
 /// also keeps anything but a plain name out of the pass pipeline text it is spliced into. [`MlirError::GpuBodiesNotLowered`] naming every `@gpu` function whose body
-/// does not qualify. [`MlirError::GpuSerializationFailed`] when a device object cannot be
-/// produced, which for an AMD target means ROCm is not installed. Otherwise as
+/// does not qualify. [`MlirError::DeviceLibrariesUnwritten`] when the embedded device math
+/// libraries cannot be written to a temporary directory. [`MlirError::GpuSerializationFailed`]
+/// when a device object cannot be produced, which for an AMD target means ROCm is not
+/// installed. Otherwise as
 /// [`translate_to_llvm_ir`](crate::translate_to_llvm_ir).
 pub fn lower_for_gpu(
     program: &HirProgram,
@@ -226,26 +232,16 @@ pub(crate) fn lower_with_format(
     }
 
     let context = new_context();
-    // Asked once, and only of a program whose GPU code calls a math function.
-    let probed = OnceCell::new();
-    let math = || *probed.get_or_init(|| device_math(&context, target, format));
-    let (module, (mut functions, mut guards)) =
+    let (_, (mut functions, mut guards)) =
         build_linkable_module(&context, program, (overflow, Side::Device), &runs_on_gpu)?;
-    let calling_math = math_functions(&module, &functions);
-    let without_math = !calling_math.is_empty() && !math();
-    let admit = |function: &HirFunction| {
-        runs_on_gpu(function) && !(without_math && calling_math.contains(&function.name))
-    };
-    if without_math {
-        (functions, guards) =
-            build_linkable_module(&context, program, (overflow, Side::Device), &admit)?.1;
-    }
     let refused = refused_bodies(program, &functions);
     if !refused.is_empty() {
         return Err(MlirError::GpuBodiesNotLowered(refused));
     }
-    let kernels = kernel_launchers(program, target, overflow, &math)
-        .map_err(MlirError::KernelBodiesNotLowered)?;
+    let kernels =
+        kernel_launchers(program, target, overflow).map_err(MlirError::KernelBodiesNotLowered)?;
+    let toolkit = device_toolkit(target)?;
+    let binary = binary_pass(format, toolkit.path())?;
 
     let mut tilings = Vec::new();
     for function in program.items.iter().filter_map(|item| match item {
@@ -263,14 +259,14 @@ pub(crate) fn lower_with_format(
     for tiling in tilings {
         let (mut module, _) =
             build_linkable_module(&context, program, (overflow, Side::Device), &|function| {
-                admit(function) && self::tiling(function) == tiling
+                runs_on_gpu(function) && self::tiling(function) == tiling
             })?;
         schedule::apply(&context, &module, Side::Device)?;
         lower_module(
             &context,
             &mut module,
             &gpu_lowering_pipeline(target, tiling),
-            format,
+            &binary,
         )?;
         lowered.push(module);
     }
@@ -287,7 +283,7 @@ pub(crate) fn lower_with_format(
             &context,
             &mut kernel_module,
             &kernel_lowering_pipeline(target),
-            format,
+            &binary,
         )?;
         lowered.push(kernel_module);
         functions.extend(kernels.functions);
@@ -308,91 +304,104 @@ pub(crate) fn lower_with_format(
     })
 }
 
-/// A GPU module calling one math function, which the vendor's conversion turns into a call
-/// into its device math library: libdevice, found through the CUDA toolkit, on NVIDIA, and
-/// ROCm's device libraries on AMD.
-const MATH_PROBE: &str = r#"module attributes {gpu.container_module} {
-  gpu.module @probe {
-    gpu.func @probe(%a: memref<1xf32>) kernel {
-      %c0 = arith.constant 0 : index
-      %x = memref.load %a[%c0] : memref<1xf32>
-      %y = math.exp %x : f32
-      memref.store %y, %a[%c0] : memref<1xf32>
-      gpu.return
-    }
-  }
-}"#;
+/// The vendor device math libraries `gpu-module-to-binary` links into a kernel module that
+/// calls one: NVIDIA's libdevice, which the CUDA EULA lists as redistributable, and ROCm's
+/// ocml and ockl (NCSA). They are embedded so that every machine links the same bits, with or
+/// without a toolkit installed.
+const LIBDEVICE: &[u8] = include_bytes!("../device-libs/libdevice.10.bc");
+const OCML: &[u8] = include_bytes!("../device-libs/ocml.bc");
+const OCKL: &[u8] = include_bytes!("../device-libs/ockl.bc");
 
-/// Whether this compile can link the device math library a math function calls on
-/// `target`. Without the CUDA toolkit, `gpu-module-to-binary` leaves libdevice's functions
-/// as `.extern` declarations in the PTX, which the driver then cannot load, along with every
-/// other kernel of the program; a missing ROCm library fails the AMD link, or leaves the
-/// `__ocml_` call in assembly.
-pub(crate) fn device_math(context: &Context, target: &GpuTarget, format: &str) -> bool {
-    let Some(mut module) = Module::parse(context, MATH_PROBE) else {
-        return false;
+/// A temporary directory laid out as the toolkit `gpu-module-to-binary` searches, holding the
+/// embedded libraries `target` links. Passed as the pass's `toolkit`, it stands in for the CUDA
+/// or ROCm installation MLIR would otherwise find through the environment, so a toolkit there,
+/// or a broken one, changes nothing. An AMD code object is still linked by ROCm's `ld.lld`, so
+/// the directory's `llvm` points at ROCm's own where ROCm is installed.
+fn device_toolkit(target: &GpuTarget) -> Result<tempfile::TempDir, MlirError> {
+    let unwritten = |error: std::io::Error| MlirError::DeviceLibrariesUnwritten(error.to_string());
+    let dir = tempfile::Builder::new()
+        .prefix("neuroc-device-")
+        .tempdir()
+        .map_err(unwritten)?;
+    let (folder, files): (&str, &[(&str, &[u8])]) = match target {
+        GpuTarget::Nvidia { .. } => ("nvvm/libdevice", &[("libdevice.10.bc", LIBDEVICE)]),
+        GpuTarget::Amd { .. } => ("amdgcn/bitcode", &[("ocml.bc", OCML), ("ockl.bc", OCKL)]),
     };
-    let pipeline = format!(
-        "builtin.module({attach}{{chip={chip}}},gpu.module({convert}),reconcile-unrealized-casts)",
-        attach = target.attach_target_pass(),
-        chip = target.chip(),
-        convert = target.kernel_conversion_pass(),
-    );
-    // A missing library is an answer here, not an error to print: handled, so MLIR's
-    // default handler never sees it.
-    let quiet = context.attach_diagnostic_handler(|_| true);
-    let lowered = lower_module(context, &mut module, &pipeline, format);
-    context.detach_diagnostic_handler(quiet);
-    if lowered.is_err() {
-        return false;
+    let folder = dir.path().join(folder);
+    std::fs::create_dir_all(&folder).map_err(unwritten)?;
+    for (name, bytes) in files {
+        std::fs::write(folder.join(name), bytes).map_err(unwritten)?;
     }
-    let object = module.as_operation().to_string();
-    !object.contains(".extern") && !object.contains("__ocml_")
-}
-
-/// The functions of `functions` whose definition in `module` calls into the vendor's device
-/// math library: a math function, or a float `%`, which the conversion turns into its exact
-/// `fmod` (`__nv_fmodf`, `__ocml_fmod_f32`) rather than a division the hardware rounds.
-/// `math.ctlz` is no call: it lowers to the `llvm.ctlz` intrinsic on every target.
-pub(crate) fn math_functions(module: &Module<'_>, functions: &[(String, String)]) -> Vec<String> {
-    let mut calling = Vec::new();
-    let mut next = module.body().first_operation();
-    while let Some(operation) = next {
-        let symbol = operation
-            .attribute("sym_name")
-            .ok()
-            .and_then(|name| StringAttribute::try_from(name).ok())
-            .map(|name| name.value().to_string());
-        if let Some(symbol) = symbol
-            && {
-                let text = operation.to_string();
-                text.match_indices("math.")
-                    .any(|(at, _)| !text[at..].starts_with("math.ctlz"))
-                    || text.contains("arith.remf")
-            }
-            && let Some((function, _)) = functions.iter().find(|(_, linked)| *linked == symbol)
-        {
-            calling.push(function.clone());
+    #[cfg(unix)]
+    if let GpuTarget::Amd { .. } = target {
+        let rocm = ["ROCM_PATH", "ROCM_ROOT", "ROCM_HOME"]
+            .into_iter()
+            .find_map(std::env::var_os)
+            .map_or_else(|| PathBuf::from("/opt/rocm"), PathBuf::from)
+            .join("llvm");
+        if rocm.is_dir() {
+            std::os::unix::fs::symlink(rocm, dir.path().join("llvm")).map_err(unwritten)?;
         }
-        next = operation.next_in_block();
     }
-    calling
+    if let GpuTarget::Nvidia { .. } = target {
+        precise_sqrt();
+    }
+    Ok(dir)
 }
 
-/// Run `pipeline` over `module`, then embed its kernels as `format` device objects.
+/// The `gpu-module-to-binary` pass embedding `format` device objects, linked against the
+/// libraries in `toolkit`. The path is quoted into the pipeline text, so one holding a quote
+/// is refused rather than spliced.
+fn binary_pass(format: &str, toolkit: &Path) -> Result<String, MlirError> {
+    let path = toolkit
+        .to_str()
+        .filter(|path| !path.contains('"'))
+        .ok_or_else(|| {
+            MlirError::DeviceLibrariesUnwritten(format!(
+                "the temporary directory `{}` cannot be named in a pass pipeline",
+                toolkit.display()
+            ))
+        })?;
+    Ok(format!(
+        "builtin.module(gpu-module-to-binary{{format={format} toolkit=\"{path}\"}})"
+    ))
+}
+
+/// libdevice's `__nv_sqrtf` is correctly rounded only where `__nvvm_reflect("__CUDA_PREC_SQRT")`
+/// answers 1, and LLVM's NVVMReflect answers 0 unless told otherwise, which picks
+/// `sqrt.approx.f32`. The setting is an LLVM command-line option, process-wide, so it is made
+/// once.
+fn precise_sqrt() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let argv: Vec<CString> = ["neuroc", "-nvvm-reflect-add=__CUDA_PREC_SQRT=1"]
+            .into_iter()
+            .filter_map(|arg| CString::new(arg).ok())
+            .collect();
+        let pointers: Vec<_> = argv.iter().map(|arg| arg.as_ptr()).collect();
+        // SAFETY: `pointers` holds NUL-terminated strings that `argv` keeps alive for the
+        // call, and the overview is a NUL-terminated literal. LLVM copies what it keeps. The
+        // option is registered by the NVPTX target, which every build of this crate links.
+        unsafe {
+            inkwell::llvm_sys::support::LLVMParseCommandLineOptions(
+                pointers.len() as i32,
+                pointers.as_ptr(),
+                c"".as_ptr(),
+            );
+        }
+    });
+}
+
+/// Run `pipeline` over `module`, then embed its kernels through `binary`, a
+/// [`binary_pass`].
 fn lower_module(
     context: &Context,
     module: &mut Module<'_>,
     pipeline: &str,
-    format: &str,
+    binary: &str,
 ) -> Result<(), MlirError> {
     run_pipeline(context, module, pipeline).map_err(|_| MlirError::PassPipelineFailed)?;
-    run_pipeline(
-        context,
-        module,
-        &format!("builtin.module(gpu-module-to-binary{{format={format}}})"),
-    )
-    .map_err(|_| MlirError::GpuSerializationFailed)
+    run_pipeline(context, module, binary).map_err(|_| MlirError::GpuSerializationFailed)
 }
 
 /// Whether `function` is a `@gpu` one whose whole-tensor body the `linalg` path maps

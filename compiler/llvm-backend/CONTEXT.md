@@ -848,11 +848,13 @@ fresh shape block; a dynamic receiver's old block is freed once nothing reads it
 stores, allocates nothing, and does not move `data`.
 
 `expressions/elementwise_math.rs` lowers `HirExprKind::Math` on a scalar: each function is its
-LLVM intrinsic (`llvm.exp`, `llvm.log`, `llvm.sqrt`, `llvm.tanh`, `llvm.fabs`, `llvm.pow`),
-resolved to libm by the `-lm` the driver links; `Sign` is two ordered compares and two selects,
+LLVM intrinsic (`llvm.exp`, `llvm.log`, `llvm.sqrt`, `llvm.tanh`, `llvm.sin`, `llvm.cos`,
+`llvm.fabs`, `llvm.pow`), resolved to libm by the `-lm` the driver links; `Erf`, which has no
+intrinsic, calls libm's `erff` / `erf` directly; `Clamp` is `llvm.maximum` then `llvm.minimum`,
+both NaN-propagating; `Sign` is two ordered compares and two selects,
 so NaN passes through; `IsNan` is `fcmp uno` of the value with itself. A half-precision value is widened to `f32` around the function and
 narrowed once after it, because the intrinsics' `half` / `bfloat` overloads are not ones every
-target lowers. `mlir-backend` emits the same intrinsics for a tensor.
+target lowers. `mlir-backend` emits the same intrinsics and `erff` / `erf` calls for a tensor.
 
 `codegen_reference` lends a tensor that is no binding (a field, an element, a referent) through a
 fresh cell holding its handle: a `&Tensor` is the address of a cell holding the handle, and

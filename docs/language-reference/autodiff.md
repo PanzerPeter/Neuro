@@ -312,7 +312,7 @@ expression. Its values may use:
 | `.t()`, `.permute(...)`, `.reshape(...)`, `.flatten(...)` | the adjoint put back in the receiver's shape and axis order |
 | `einsum(...)` | each operand's adjoint is the contraction of the result's adjoint with the other operands |
 | `as` between integer and float types | the adjoint converted back; zero through an integer |
-| `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()`, `.pow(p)` on a float or a float tensor | `exp(x)`, `1/x`, `1/(2·sqrt(x))`, `1 - tanh(x)²`, `sign(x)` (0 at exactly 0), and `p·x^(p-1)` with the exponent not differentiated |
+| `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)`, `.clamp(lo, hi)` on a float or a float tensor | `exp(x)`, `1/x`, `1/(2·sqrt(x))`, `1 - tanh(x)²`, `cos(x)`, `-sin(x)`, `2/√π·exp(-x²)`, `sign(x)` (0 at exactly 0), `p·x^(p-1)` with the exponent not differentiated, and 1 inside `[lo, hi]`, 0 outside, with the bounds not differentiated |
 | `.clone()` of a tensor | the copy's adjoint goes to the original |
 | `.detach()`, and a call to a `@no_grad` function | none: the value is a constant ([Stopping the gradient](#stopping-the-gradient-detach-and-no_grad)) |
 | `Tensor::zeros()`, `ones()`, `identity()`, literals | constants |

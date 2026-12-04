@@ -141,8 +141,9 @@ The valid suffixes are `f16`, `bf16`, `f32`, and `f64`. The suffix attaches dire
 | Method | Returns | Behavior |
 |--------|---------|----------|
 | `.is_nan()` | `bool` | `true` when the receiver is NaN, `false` for every other value including `Inf` and `-Inf`. Nullary. |
-| `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()` | the receiver's type | The function of the receiver, IEEE 754 out of domain (`.log()` of `0.0` is `-inf`). Nullary. Float tensors have them too, see [tensors](tensors.md#elementwise-math). |
+| `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()` | the receiver's type | The function of the receiver, IEEE 754 out of domain (`.log()` of `0.0` is `-inf`). Nullary. Float tensors have them too, see [tensors](tensors.md#elementwise-math). |
 | `.pow(p)` | the receiver's type | The receiver raised to `p`, a value of the receiver's type. |
+| `.clamp(lo, hi)` | the receiver's type | `min(max(x, lo), hi)`, bounds of the receiver's type. NaN in any operand gives NaN, and `lo > hi` gives `hi`. |
 | `.to_checked::<T>()` | `Option<T>` | The receiver truncated toward zero as the integer type `T`, or `None` when the result does not fit `T` or the receiver is NaN. See [Float to integer](#float-to-integer). |
 
 Every float type has these methods, `f16` and `bf16` included.

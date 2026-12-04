@@ -120,7 +120,7 @@ the full description.
 
 ### Training and autodiff
 
-- [`training/activation_fit.nr`](integration/training/activation_fit.nr): One neuron trained under two activations passed as values into a `@grad` loss, using closures and a `>>` composition.
+- [`training/activation_fit.nr`](integration/training/activation_fit.nr): One neuron trained under three activations passed as values into a `@grad` loss, using closures, a `>>` composition and a GELU built from `.erf()` and `.clamp(lo, hi)`.
 - [`training/composed_loss.nr`](integration/training/composed_loss.nr): Two `@grad` losses built from helper functions, one shape-generic and one branching, evaluated in a `pool` over candidate weights.
 - [`training/frozen_features.nr`](integration/training/frozen_features.nr): Fine-tuning only a model's head with `@grad(wrt: [...])`, so `.backward()` fills the head's gradients while the feature layer stays fixed.
 - [`training/gradient_loss.nr`](integration/training/gradient_loss.nr): A least-squares fit by gradient descent: `@grad`, `.backward()`, `.grad()`, `.zero_grad()` and `.item()` in a `pool` per step.

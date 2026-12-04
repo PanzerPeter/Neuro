@@ -35,9 +35,6 @@ const RANGE_STEP: &str = "range step must be positive in a `@kernel` body";
 /// The launcher parameter a checked body stores a failed check's number into.
 pub(super) const STATUS: &str = "%status";
 
-/// Why a math function has no device form in this compile.
-const NO_DEVICE_MATH: &str = "a math function, which needs the GPU vendor's device math library (libdevice from the CUDA toolkit, or ROCm's) when compiling";
-
 /// The construct a body stopped at, and what it is, completing "cannot lower ...".
 #[derive(Debug)]
 pub(crate) struct Refused {
@@ -177,9 +174,6 @@ pub(crate) struct BodyEmitter<'f> {
     /// Whether the block being emitted already ends in a terminator. Code after one is
     /// unreachable and is not emitted.
     terminated: bool,
-    /// Whether the vendor's device math library is there to call. Without it a math
-    /// function has no device form.
-    math: bool,
     /// Whether integer overflow is a failed check, the debug tier, or wraps. A zero divisor
     /// fails on both.
     overflow: Overflow,
@@ -206,7 +200,6 @@ impl<'f> BodyEmitter<'f> {
         (guard, overflow): (GuardStyle, Overflow),
         threads: [u32; 3],
         grid: Vec<usize>,
-        math: bool,
     ) -> Self {
         let params = function
             .params
@@ -232,7 +225,6 @@ impl<'f> BodyEmitter<'f> {
             scopes: vec![params],
             loops: Vec::new(),
             terminated: false,
-            math,
             overflow,
             failure: Failure::Stop,
             sites: Vec::new(),
@@ -818,11 +810,7 @@ impl<'f> BodyEmitter<'f> {
             HirExprKind::Binary { op, left, right } => self.binary(*op, left, right, expr, exit),
             HirExprKind::Unary { op, operand } => self.unary(*op, operand, expr, exit),
             HirExprKind::Cast { value } => self.cast(value, &expr.ty, exit),
-            HirExprKind::Math {
-                op,
-                operand,
-                exponent,
-            } => self.math(*op, operand, exponent.as_deref(), expr, exit),
+            HirExprKind::Math { op, operand, args } => self.math(*op, operand, args, expr, exit),
             HirExprKind::TensorIndex { object, axes } if scalar_type(&expr.ty).is_some() => {
                 let (memref, ty, extents) = self.tensor(object)?;
                 let indices = self.indices(axes, &extents, expr.span, exit)?;
@@ -1613,24 +1601,19 @@ impl<'f> BodyEmitter<'f> {
 
     /// A math function on one float: the `math` dialect op of its name, which the GPU
     /// conversion turns into a call into the vendor's device math library, `sign`'s two
-    /// compares, as the LLVM backend writes it, or `abs`'s cleared sign bit, which is
-    /// `fabs` exactly.
+    /// compares, as the LLVM backend writes it, `abs`'s cleared sign bit, which is `fabs`
+    /// exactly, or `clamp`'s NaN-propagating `maximumf` then `minimumf`.
     fn math(
         &mut self,
         op: HirMathOp,
         operand: &HirExpr,
-        exponent: Option<&HirExpr>,
+        args: &[HirExpr],
         expr: &HirExpr,
         exit: &str,
     ) -> Lowered<String> {
         let Some(mlir) = scalar_type(&expr.ty).filter(|_| is_float(&expr.ty)) else {
             return Err(Refused::new(expr.span, "a math function on a non-float"));
         };
-        // `sign` is two compares and `abs` clears the sign bit, so neither needs the device
-        // library.
-        if !self.math && !matches!(op, HirMathOp::Sign | HirMathOp::Abs) {
-            return Err(Refused::new(expr.span, NO_DEVICE_MATH));
-        }
         let value = self.expr(operand, exit)?;
         let name = match op {
             // A tensor's NaN mask; a scalar's NaN test is a method call, not this node.
@@ -1639,6 +1622,9 @@ impl<'f> BodyEmitter<'f> {
             HirMathOp::Log => "log",
             HirMathOp::Sqrt => "sqrt",
             HirMathOp::Tanh => "tanh",
+            HirMathOp::Sin => "sin",
+            HirMathOp::Cos => "cos",
+            HirMathOp::Erf => "erf",
             HirMathOp::Abs => {
                 let (bits, mask) = match mlir {
                     "f32" => ("i32", i32::MAX as i64),
@@ -1650,11 +1636,19 @@ impl<'f> BodyEmitter<'f> {
                 return Ok(self.assign(&format!("arith.bitcast {magnitude} : {bits} to {mlir}")));
             }
             HirMathOp::Pow => {
-                let Some(exponent) = exponent else {
-                    return Err(Refused::new(expr.span, "a `.pow` without an exponent"));
+                let [exponent] = args else {
+                    return Err(Refused::new(expr.span, "a `.pow` without one exponent"));
                 };
                 let power = self.expr(exponent, exit)?;
                 return Ok(self.assign(&format!("math.powf {value}, {power} : {mlir}")));
+            }
+            HirMathOp::Clamp => {
+                let [lo, hi] = args else {
+                    return Err(Refused::new(expr.span, "a `.clamp` without two bounds"));
+                };
+                let (lo, hi) = (self.expr(lo, exit)?, self.expr(hi, exit)?);
+                let raised = self.assign(&format!("arith.maximumf {value}, {lo} : {mlir}"));
+                return Ok(self.assign(&format!("arith.minimumf {raised}, {hi} : {mlir}")));
             }
             HirMathOp::Sign => {
                 let zero = self.assign(&format!("arith.constant 0.0 : {mlir}"));

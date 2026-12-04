@@ -703,12 +703,10 @@ impl Outliner {
             | HirExprKind::Cast { value: receiver } => {
                 **receiver = self.take_tree(std::mem::replace(receiver, unit(span)), operands);
             }
-            HirExprKind::Math {
-                operand, exponent, ..
-            } => {
+            HirExprKind::Math { operand, args, .. } => {
                 **operand = self.take_read(std::mem::replace(operand, unit(span)), operands);
-                if let Some(exponent) = exponent {
-                    **exponent = self.take_tree(std::mem::replace(exponent, unit(span)), operands);
+                for arg in args {
+                    *arg = self.take_tree(std::mem::replace(arg, unit(span)), operands);
                 }
             }
             HirExprKind::TensorIndex { object, axes } => {
@@ -1194,11 +1192,9 @@ impl Outliner {
                 self.rewrite_optional(operand.as_deref_mut());
                 self.rewrite(callee);
             }
-            HirExprKind::Math {
-                operand, exponent, ..
-            } => {
+            HirExprKind::Math { operand, args, .. } => {
                 self.rewrite(operand);
-                self.rewrite_optional(exponent.as_deref_mut());
+                self.rewrite_all(args);
             }
             HirExprKind::Match { scrutinee, arms } => {
                 self.rewrite(scrutinee);

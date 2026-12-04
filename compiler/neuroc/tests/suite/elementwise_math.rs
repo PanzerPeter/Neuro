@@ -1,5 +1,6 @@
-// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()` and `.pow(p)` on
-// float scalars and float tensors, and their derivatives in a `@grad` body.
+// Elementwise math: `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`,
+// `.abs()`, `.pow(p)` and `.clamp(lo, hi)` on float scalars and float tensors, and their
+// derivatives in a `@grad` body.
 //
 // Every program answers through its exit code, one digit or bit per check, so a wrong
 // value is identifiable from the code alone. Values are compared within a tolerance
@@ -216,4 +217,140 @@ func main() -> i32 {
         .check("math_integer.nr", source)
         .expect_err("an integer has no `.sqrt()`");
     assert!(diagnostics.contains("sqrt"), "{diagnostics}");
+}
+
+#[test]
+fn sin_cos_erf_and_clamp_match_the_c_library_and_ieee_754() {
+    let test = CompileTest::new();
+    // `clamp` is `min(max(x, lo), hi)` with NaN propagating: a NaN `x` stays NaN, `lo > hi`
+    // gives `hi`, and `-0.0` raised to a `0.0` bound is `+0.0`.
+    let exit = run(
+        &test,
+        "math_trig.nr",
+        r#"
+func main() -> i32 {
+    val x: f64 = 0.75
+    val y: f32 = -2.25
+    val h: f16 = 1.5 as f16
+    val nan: f64 = 0.0 / 0.0
+    mut code: i32 = 0
+    if close(x.sin(), 0.6816387600233341) && close(x.cos(), 0.7316888688738209) { code += 1 }
+    if close(x.erf(), 0.7111556336535151) && close((y.erf()) as f64, -0.998537283) { code += 2 }
+    if x.clamp(-0.5, 0.5) == 0.5 && y.clamp(-1.0, 1.0) == -1.0 && x.clamp(0.0, 1.0) == x { code += 4 }
+    if nan.clamp(0.0, 1.0).is_nan() && (5.0).clamp(2.0, 1.0) == 1.0 { code += 8 }
+    if 1.0 / (-0.0).clamp(0.0, 1.0) > 0.0 { code += 16 }
+    if close(h.sin() as f64, 0.99755859375) && h.clamp(0.0 as f16, 1.0 as f16) == 1.0 as f16 { code += 32 }
+    return code
+}
+"#,
+    );
+    assert_eq!(exit, 63);
+}
+
+/// `.erf()` and `.clamp(lo, hi)` on a tensor give the scalar function's bits at every element,
+/// written five ways: as a tail expression, bound then returned, in a `match` arm, through a
+/// `.map` closure, and through a generic function. Any form that disagrees with the scalar
+/// loop sets its own bit.
+#[test]
+fn erf_and_clamp_agree_bit_for_bit_across_equivalent_forms() {
+    let test = CompileTest::new();
+    let exit = run(
+        &test,
+        "math_forms.nr",
+        r#"
+func tail(t: &Tensor<f32, [6]>) -> Tensor<f32, [6]> {
+    t.erf().clamp(-0.5, 0.75)
+}
+
+func bound(t: &Tensor<f32, [6]>) -> Tensor<f32, [6]> {
+    val e = t.erf()
+    val k = e.clamp(-0.5, 0.75)
+    return k
+}
+
+func arm(t: &Tensor<f32, [6]>, pick: i32) -> Tensor<f32, [6]> {
+    match pick {
+        0 => t.erf().clamp(-0.5, 0.75),
+        _ => t.clone(),
+    }
+}
+
+func generic<T: Float>(t: &Tensor<T, [6]>, lo: T, hi: T) -> Tensor<T, [6]> {
+    t.erf().clamp(lo, hi)
+}
+
+func agrees(r: &Tensor<f32, [6]>, t: &Tensor<f32, [6]>) -> bool {
+    mut i = 0
+    while i < 6 {
+        if r[i] != t[i].erf().clamp(-0.5, 0.75) { return false }
+        i += 1
+    }
+    true
+}
+
+func main() -> i32 {
+    val t: Tensor<f32, [6]> = [-3.0, -0.4, 0.0, 0.3, 0.8, 2.5]
+    mut code: i32 = 0
+    if agrees(&tail(&t), &t) { code += 1 }
+    if agrees(&bound(&t), &t) { code += 2 }
+    if agrees(&arm(&t, 0), &t) { code += 4 }
+    if agrees(&t.map(|x: f32| -> f32 { x.erf().clamp(-0.5, 0.75) }), &t) { code += 8 }
+    if agrees(&generic(&t, -0.5f32, 0.75f32), &t) { code += 16 }
+    return code
+}
+"#,
+    );
+    assert_eq!(exit, 31);
+}
+
+#[test]
+fn sin_cos_erf_and_clamp_differentiate_through_backward() {
+    let test = CompileTest::new();
+    // At w = [0.25, -0.75, 2.0], each element's derivative is cos(w) - sin(w) +
+    // 2/sqrt(pi) exp(-w^2) + (1 inside [-0.75, 1.0], else 0): the lower bound itself is
+    // inside, and 2.0 is clamped away.
+    let exit = run(
+        &test,
+        "math_trig_grad.nr",
+        r#"
+@grad
+func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val s = w.sin()
+    val c = w.cos()
+    val e = w.erf()
+    val k = w.clamp(-0.75, 1.0)
+    return Tensor::scalar(s.sum() + c.sum() + e.sum() + k.sum())
+}
+
+func main() -> i32 {
+    mut w: Tensor<f32, [3]> = [0.25, -0.75, 2.0]
+    val l = loss(&mut w)
+    l.backward()
+    val g = w.grad()
+    mut code: i32 = 0
+    if close(g[0] as f64, 2.7815225918) { code += 1 }
+    if close(g[1] as f64, 3.0562586981) { code += 2 }
+    if close(g[2] as f64, -1.3047772780) { code += 4 }
+    return code
+}
+"#,
+    );
+    assert_eq!(exit, 7);
+}
+
+#[test]
+fn clamp_takes_two_bounds_of_the_element_type() {
+    let test = CompileTest::new();
+    for (name, call, needle) in [
+        ("clamp_arity.nr", "x.clamp(1.0)", "clamp"),
+        ("clamp_type.nr", "x.clamp(true, 1.0)", "bool"),
+        ("sin_arity.nr", "x.sin(1.0)", "sin"),
+        ("clamp_integer.nr", "n.clamp(0, 1)", "clamp"),
+    ] {
+        let source = format!(
+            "func main() -> i32 {{\n    val x: f32 = 0.5\n    val n: i32 = 3\n    val r = {call}\n    return 0\n}}\n"
+        );
+        let diagnostics = test.check(name, &source).expect_err(call);
+        assert!(diagnostics.contains(needle), "{call}: {diagnostics}");
+    }
 }

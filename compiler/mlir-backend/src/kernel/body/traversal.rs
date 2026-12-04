@@ -44,16 +44,10 @@ pub(in crate::kernel) fn outlined_launch(
     function: &HirFunction,
     guard: GuardStyle,
     overflow: Overflow,
-    math: bool,
 ) -> Lowered<Option<Launch>> {
     let emitter = |threads| {
-        let mut emitter = BodyEmitter::new(
-            (program, function),
-            (guard, overflow),
-            threads,
-            Vec::new(),
-            math,
-        );
+        let mut emitter =
+            BodyEmitter::new((program, function), (guard, overflow), threads, Vec::new());
         emitter.failure = Failure::Report;
         emitter
     };
@@ -388,7 +382,7 @@ impl BodyEmitter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{GpuTarget, MlirError, kernel::kernel_launchers, lower_for_gpu};
+    use crate::{GpuTarget, kernel::kernel_launchers, lower_for_gpu};
 
     use neuro_hir::HirProgram;
 
@@ -406,18 +400,15 @@ mod tests {
         }
     }
 
-    fn launched(body: &str, math: bool) -> (String, usize) {
-        let launchers =
-            kernel_launchers(&program(body), &nvidia(), crate::Overflow::Checked, &|| {
-                math
-            })
+    fn launched(body: &str) -> (String, usize) {
+        let launchers = kernel_launchers(&program(body), &nvidia(), crate::Overflow::Checked)
             .expect("an outlined body is never refused");
         (launchers.text, launchers.functions.len())
     }
 
     #[test]
     fn a_map_calls_its_closure_once_per_element() {
-        let (text, count) = launched("    val r = g.map(|x: f32| -> f32 { x * scale })", true);
+        let (text, count) = launched("    val r = g.map(|x: f32| -> f32 { x * scale })");
         assert_eq!(count, 1);
         // 703 elements in blocks of 256, the capture after the receiver, then the function
         // value a host body calls, the result last.
@@ -439,10 +430,8 @@ mod tests {
 
     #[test]
     fn a_reduce_folds_in_one_thread() {
-        let (text, count) = launched(
-            "    val r = g.reduce(0.0f32, |acc: f32, x: f32| -> f32 { acc + x * scale })",
-            true,
-        );
+        let (text, count) =
+            launched("    val r = g.reduce(0.0f32, |acc: f32, x: f32| -> f32 { acc + x * scale })");
         assert_eq!(count, 1);
         assert!(
             text.contains("%grid0 = arith.constant 1 : index")
@@ -453,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_compound_assignment_writes_its_target() {
-        let (text, count) = launched("    mut w = m.clone()\n    w -= &g", true);
+        let (text, count) = launched("    mut w = m.clone()\n    w -= &g");
         assert_eq!(count, 1);
         assert!(text.contains("arith.subf"), "{text}");
         assert!(
@@ -464,10 +453,8 @@ mod tests {
 
     #[test]
     fn integer_arithmetic_in_a_closure_reports_through_the_status_word() {
-        let (text, count) = launched(
-            "    val r = g.map(|x: f32| -> f32 { ((x as i32 + 1) / (x as i32)) as f32 })",
-            true,
-        );
+        let (text, count) =
+            launched("    val r = g.map(|x: f32| -> f32 { ((x as i32 + 1) / (x as i32)) as f32 })");
         assert_eq!(count, 1);
         assert!(
             text.contains("llvm.intr.sadd.with.overflow")
@@ -483,25 +470,23 @@ mod tests {
 
     #[test]
     fn what_the_device_cannot_compute_is_left_to_the_host() {
-        for body in [
-            "    val r = g.map(|x: f32| -> f32 { (x, 1.0f32).0 })",
-            "    val r = g.map(|x: f32| -> f32 { x.exp() })",
-        ] {
-            let (_, count) = launched(body, false);
-            assert_eq!(count, 0, "`{body}`");
-        }
-        let (_, count) = launched("    val r = g.map(|x: f32| -> f32 { x.exp() })", true);
-        assert_eq!(count, 1, "a math function with its library");
+        let (_, count) = launched("    val r = g.map(|x: f32| -> f32 { (x, 1.0f32).0 })");
+        assert_eq!(count, 0);
+        let (_, count) = launched("    val r = g.map(|x: f32| -> f32 { x.exp() })");
+        assert_eq!(
+            count, 1,
+            "a math function runs on the device on every machine"
+        );
     }
 
     #[test]
-    fn a_kernel_without_the_math_library_is_refused_at_the_call() {
+    fn a_kernel_math_function_is_the_math_op_of_its_name_and_links() {
         let source = r#"
 @kernel(threads: [4])
 func k(a: Tensor<f32, [4]>, out: KernelOut<Tensor<f32, [4]>>) {
     val i = thread_id.x
     if i < 4 {
-        unsafe { out[i] = a[i].exp() }
+        unsafe { out[i] = a[i].sin() + a[i].cos() + a[i].erf() + a[i].clamp(-1.0f32, 1.0f32) }
     }
 }
 
@@ -514,17 +499,23 @@ func main() -> i32 {
 "#;
         let ast = syntax_parsing::parse(source).expect("the kernel parses");
         let program = hir_lowering::lower_program(&ast).expect("the kernel lowers to HIR");
-        let Err(refusals) =
-            kernel_launchers(&program, &nvidia(), crate::Overflow::Checked, &|| false)
-        else {
-            panic!("expected the math call refused");
-        };
+        let launchers = kernel_launchers(&program, &nvidia(), crate::Overflow::Checked)
+            .expect("every math function has a device form");
+        for op in [
+            "math.sin",
+            "math.cos",
+            "math.erf",
+            "arith.maximumf",
+            "arith.minimumf",
+        ] {
+            assert!(launchers.text.contains(op), "{op}:\n{}", launchers.text);
+        }
+        let bodies = lower_for_gpu(&program, &nvidia(), crate::Overflow::Checked)
+            .expect("the embedded libdevice links the calls");
         assert!(
-            refusals[0].what.contains("device math library"),
-            "{refusals:?}"
+            !bodies.llvm_ir.contains(".extern .func __nv_"),
+            "the library's definitions are linked into the PTX"
         );
-        assert!(kernel_launchers(&program, &nvidia(), crate::Overflow::Checked, &|| true).is_ok());
-        let _ = MlirError::KernelBodiesNotLowered(refusals);
     }
 
     #[test]
@@ -547,7 +538,7 @@ func main() -> i32 {
 "#;
         let ast = syntax_parsing::parse(source).expect("the kernel parses");
         let program = hir_lowering::lower_program(&ast).expect("the kernel lowers to HIR");
-        let launchers = kernel_launchers(&program, &nvidia(), crate::Overflow::Checked, &|| false)
+        let launchers = kernel_launchers(&program, &nvidia(), crate::Overflow::Checked)
             .expect("`abs` is a cleared sign bit, not a library call");
         assert!(launchers.text.contains("arith.andi"), "{}", launchers.text);
     }

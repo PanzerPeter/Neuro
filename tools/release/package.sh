@@ -49,6 +49,8 @@ mkdir -p "$stage/licenses"
 install -m755 "$bin" "$stage/neuroc"
 install -m644 "$src/LICENSE" "$stage/LICENSE"
 install -m644 "$prefix"/licenses/* "$stage/licenses/"
+# The device math libraries embedded in neuroc carry their vendors' terms.
+install -m644 "$src"/compiler/mlir-backend/device-libs/LICENSE-*.txt "$stage/licenses/"
 cargo about generate --fail -c "$here/about.toml" -m "$src/compiler/neuroc/Cargo.toml" \
   -o "$stage/licenses/RUST-CRATES.txt" "$here/about.hbs"
 

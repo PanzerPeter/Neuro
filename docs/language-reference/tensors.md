@@ -894,20 +894,23 @@ There is deliberately **no `.filter`**. A filter's output length depends on the 
 
 ## Elementwise math
 
-`.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.abs()` and `.pow(p)` apply a function to every element and return a fresh tensor of the receiver's shape and element type. The same six are methods on every float scalar, `f16` and `bf16` included, where they return that scalar type. None needs an import.
+`.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)` and `.clamp(lo, hi)` apply a function to every element and return a fresh tensor of the receiver's shape and element type. The same ten are methods on every float scalar, `f16` and `bf16` included, where they return that scalar type. None needs an import.
 
 ```neuro
 val x: Tensor<f64, [3]> = [-1.0, 0.0, 2.0]
 val magnitude = x.abs()
 val squashed = x.tanh()
 val squared = x.pow(2.0)
+val clipped = x.clamp(-0.5, 1.5)
 
 val a: f64 = 3.0
 val b: f64 = 4.0
 val hypotenuse = (a * a + b * b).sqrt()
 ```
 
-`.pow` takes its exponent as a **scalar of the element type**, so an `f32` tensor takes an `f32` and a `bf16` one takes a `bf16` (`h.pow(0.5bf16)`). Any float element type has the methods, half precision included. An integer receiver, scalar or tensor, has none.
+`.pow` takes its exponent, and `.clamp` its bounds, as **scalars of the element type**, so an `f32` tensor takes an `f32` and a `bf16` one takes a `bf16` (`h.pow(0.5bf16)`). Any float element type has the methods, half precision included. An integer receiver, scalar or tensor, has none.
+
+`.clamp(lo, hi)` is `min(max(x, lo), hi)`, the order PyTorch's `clamp` uses. A NaN element or bound gives NaN, and where `lo > hi` every element becomes `hi`. `.erf()` is the error function, which GELU is built from: `x * ((x * 0.7071067811865476).erf() + 1.0) * 0.5`.
 
 Like a reduction, each method **reads** its receiver. It is offered on `&Tensor<T, S>`, and the receiver stays usable afterwards. Out-of-domain inputs follow IEEE 754 and are not diagnosed: `.log()` of `0.0` is `-inf`, `.log()` of a negative number is NaN, and so is `.sqrt()` of a negative number.
 
@@ -978,7 +981,7 @@ To keep the source, clone first: `t.clone().to(Device::GPU(0))`. A borrow cannot
 
 `.to(Device::GPU(n))` copies the elements into the memory of GPU `n` and frees the buffer they were in, whether on the host or on another GPU. `.to(Device::CPU)` copies them back and frees the device buffer. Transferring a tensor to the device it is already on copies nothing.
 
-Outside `@gpu`, an operation on a device tensor runs on that tensor's GPU, and its result stays there. For float and integer tensors this covers `+ - * /` and `@`, compound assignment (`w -= g`), `.sum()`, `.mean()`, `.max()` and `.min()`, `.sort()`, `.argsort()` and `.topk()`, slicing, `.t()` and `.permute(...)`, `einsum`, the elementwise math methods, `.map`, `.zip` and `.reduce` with a closure, reading or writing one element, and `.clone()`. A host operand next to a device operand is copied over for the operation. If every operand is a host tensor, the operation runs on the host as usual. The results are the same values the host computes, with one exception: `.exp()`, `.log()`, `.tanh()` and `.pow(p)` come from the GPU vendor's math library and may differ from the host's in the last bits. `.sqrt()` and `.abs()` are exact everywhere. Integer operations keep the host's checks on the device. An element that overflows in a debug build (`-O0`), or a zero divisor in any build, aborts at the operation with the host's own `panic:` line and location.
+Outside `@gpu`, an operation on a device tensor runs on that tensor's GPU, and its result stays there. For float and integer tensors this covers `+ - * /` and `@`, compound assignment (`w -= g`), `.sum()`, `.mean()`, `.max()` and `.min()`, `.sort()`, `.argsort()` and `.topk()`, slicing, `.t()` and `.permute(...)`, `einsum`, the elementwise math methods, `.map`, `.zip` and `.reduce` with a closure, reading or writing one element, and `.clone()`. A host operand next to a device operand is copied over for the operation. If every operand is a host tensor, the operation runs on the host as usual. The results are the same values the host computes, with one exception: `.exp()`, `.log()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()` and `.pow(p)` come from the GPU vendor's math library and may differ from the host's in the last bits. `.sqrt()`, `.abs()` and `.clamp(lo, hi)` are exact everywhere. Integer operations keep the host's checks on the device. An element that overflows in a debug build (`-O0`), or a zero divisor in any build, aborts at the operation with the host's own `panic:` line and location.
 
 ```neuro
 val g = Tensor::<f32, [8, 8]>::ones().to(Device::GPU(0))
@@ -991,7 +994,7 @@ A compound assignment updates its target where the target lives, in its own buff
 
 Reading or writing one element copies only that element between the host and the GPU, and waits for the copy to finish. A loop over the elements of a device tensor therefore pays one copy per element. Move the tensor back with `.to(Device::CPU)` before reading many of them.
 
-Some operations have no device form. These are an operation on an `f16` or `bf16` tensor, `.map`, `.zip` or `.reduce` whose function uses a construct the GPU path lacks (a tuple, say), calls a function (a function passed by name does), or is passed through a local, and elementwise math or a float `%` when the compiler found no device math library. A tensor reached through a struct field works like any other: `layer.w.sum()` and `layer.w -= g` run where `layer.w` lives. Given a device tensor, each of these aborts at the operation with ``panic: this tensor lives on a GPU, where host code cannot read it: move it back with `.to(Device::CPU)` first``, plus its location. Moving a device tensor, passing it, returning it, storing it in a struct and dropping it all work as they do for a host tensor.
+Some operations have no device form. These are an operation on an `f16` or `bf16` tensor, `.map`, `.zip` or `.reduce` whose function uses a construct the GPU path lacks (a tuple, say), calls a function (a function passed by name does), or is passed through a local. A tensor reached through a struct field works like any other: `layer.w.sum()` and `layer.w -= g` run where `layer.w` lives. Given a device tensor, each of these aborts at the operation with ``panic: this tensor lives on a GPU, where host code cannot read it: move it back with `.to(Device::CPU)` first``, plus its location. Moving a device tensor, passing it, returning it, storing it in a struct and dropping it all work as they do for a host tensor.
 
 A transfer needs a usable GPU of the vendor the program was built for: NVIDIA, unless [`--gpu-arch`](../guides/cli-usage.md#choosing-a-gpu) names an AMD chip. A program whose only GPU use is `.to` looks for one at its first transfer, not at startup. If none is usable, the transfer aborts with ``panic: `Device::GPU` needs an NVIDIA GPU, and none is usable:`` (or `an AMD GPU`), followed by the reason. `Device::GPU(n)` for a GPU the machine does not have aborts with ``panic: `Device::GPU(n)` names no GPU: this machine has <count>``. Any `neuroc` compiles a transfer, but on Windows a transfer to a GPU aborts.
 
@@ -1030,13 +1033,13 @@ func blend(a: &Tensor<f32, [4, 6]>, b: &Tensor<f32, [4, 6]>, t: f32) -> Tensor<f
 }
 ```
 
-Bare `@gpu` requires a GPU, and the compiler never runs the body anywhere else. A body the GPU path cannot lower is a compile error at the function: `` `@gpu` function 'f' cannot become a GPU kernel ``. The GPU path takes straight-line tensor code over `f32`, `f64`, integer or `bool` tensors of static shape and rank 1 or more. It accepts element-wise `+ - * /`, `@`, the comparisons, mask operators and `.select`, `.cast::<U>()`, `.sum()` / `.mean()` / `.max()` / `.min()` (with `keep:`), `.argmax()` / `.argmin()`, `.sort()` / `.argsort()` / `.topk()`, the elementwise math methods, slices at literal positions, `.t()` / `.permute(...)`, a reshape that only adds or drops axes of extent 1, and `einsum`. Parameters may be scalars or tensors, owned or `&`, and the result is a tensor. A generic function qualifies per instance. Integer arithmetic keeps the host's overflow and zero-divisor checks. Elementwise math other than `.abs()` also needs the GPU vendor's device math library when compiling (libdevice from the CUDA toolkit, or ROCm's).
+Bare `@gpu` requires a GPU, and the compiler never runs the body anywhere else. A body the GPU path cannot lower is a compile error at the function: `` `@gpu` function 'f' cannot become a GPU kernel ``. The GPU path takes straight-line tensor code over `f32`, `f64`, integer or `bool` tensors of static shape and rank 1 or more. It accepts element-wise `+ - * /`, `@`, the comparisons, mask operators and `.select`, `.cast::<U>()`, `.sum()` / `.mean()` / `.max()` / `.min()` (with `keep:`), `.argmax()` / `.argmin()`, `.sort()` / `.argsort()` / `.topk()`, the elementwise math methods, slices at literal positions, `.t()` / `.permute(...)`, a reshape that only adds or drops axes of extent 1, and `einsum`. Parameters may be scalars or tensors, owned or `&`, and the result is a tensor. A generic function qualifies per instance. Integer arithmetic keeps the host's overflow and zero-divisor checks.
 
 A program with a `@gpu` function checks for a usable GPU when it starts, before `main`. If there is none, it prints ``panic: `@gpu` needs an NVIDIA GPU, and none is usable:`` (or `an AMD GPU`), followed by the reason, and aborts.
 
 The attribute goes on a free function. The checker refuses it on a method (`` `@gpu` on a method is not supported yet ``) and refuses any argument other than `fallback:` (`` `@gpu` takes only `fallback: true` or `fallback: false` ``). A `@grad` body cannot differentiate through a `@gpu` call, with or without a fallback, unless the callee is also `@no_grad`, because the derivative would be computed on the host.
 
-Compiling `@gpu` needs a Linux `neuroc`. On any other platform `neuroc` refuses a bare `@gpu` function. By default the kernels are for NVIDIA and ship as PTX that the CUDA driver compiles for the GPU it finds. The machine that compiles therefore needs no CUDA toolkit, except for the elementwise math noted above, and the machine that runs needs only the NVIDIA driver. `--gpu-arch gfxNNN` builds for that AMD chip instead. That needs ROCm to compile and HIP to run (see [Choosing a GPU](../guides/cli-usage.md#choosing-a-gpu)). [examples/tensors/tensor_gpu.nr](../../examples/tensors/tensor_gpu.nr) runs the `blend` example above.
+Compiling `@gpu` needs a Linux `neuroc`. On any other platform `neuroc` refuses a bare `@gpu` function. By default the kernels are for NVIDIA and ship as PTX that the CUDA driver compiles for the GPU it finds. The machine that compiles therefore needs no CUDA toolkit: `neuroc` carries the vendors' device math libraries for the elementwise math methods. The machine that runs needs only the NVIDIA driver. `--gpu-arch gfxNNN` builds for that AMD chip instead. That needs ROCm to compile and HIP to run (see [Choosing a GPU](../guides/cli-usage.md#choosing-a-gpu)). [examples/tensors/tensor_gpu.nr](../../examples/tensors/tensor_gpu.nr) runs the `blend` example above.
 
 ### A CPU fallback: `@gpu(fallback: true)`
 

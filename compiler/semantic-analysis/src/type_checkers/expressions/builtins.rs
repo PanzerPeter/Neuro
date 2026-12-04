@@ -71,12 +71,16 @@ const PARSE_ERROR_VARIANTS: [&str; 3] = ["Empty", "Invalid", "OutOfRange"];
 /// The NaN test: `bool` on a float scalar, a mask on a float tensor.
 const IS_NAN_METHOD: &str = "is_nan";
 
-/// The one elementwise math method with an argument, its exponent.
+/// The elementwise math methods with arguments: `.pow`'s exponent and `.clamp`'s bounds.
 const POW_METHOD: &str = "pow";
+const CLAMP_METHOD: &str = "clamp";
 
 /// Whether `method` names an elementwise math method, on a float scalar or a float tensor.
 fn is_math_method(method: &str) -> bool {
-    matches!(method, "exp" | "log" | "sqrt" | "tanh" | "abs" | POW_METHOD)
+    matches!(
+        method,
+        "exp" | "log" | "sqrt" | "tanh" | "sin" | "cos" | "erf" | "abs" | POW_METHOD | CLAMP_METHOD
+    )
 }
 
 /// Whether `.t()` on `tensor` swaps two axes its shape writes: the last two entries are axes,
@@ -479,13 +483,14 @@ impl TypeChecker {
         }
     }
 
-    /// `.pow` takes its exponent as a scalar of `element`; every other math method takes
-    /// nothing.
+    /// `.pow` takes its exponent and `.clamp` its two bounds as scalars of `element`; every
+    /// other math method takes nothing.
     fn check_math_args(&mut self, element: &Type, method: &str, args: &[Expr], call_span: Span) {
-        let params = if method == POW_METHOD {
-            std::slice::from_ref(element)
-        } else {
-            &[]
+        let bounds = [element.clone(), element.clone()];
+        let params = match method {
+            POW_METHOD => &bounds[..1],
+            CLAMP_METHOD => &bounds[..],
+            _ => &[],
         };
         self.check_call_args(args, params, call_span);
     }

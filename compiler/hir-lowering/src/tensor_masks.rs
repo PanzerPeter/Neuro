@@ -71,7 +71,7 @@ impl Lowerer {
         let kind = HirExprKind::Math {
             op: HirMathOp::IsNan,
             operand: Box::new(receiver),
-            exponent: None,
+            args: Vec::new(),
         };
         Ok(HirExpr::new(kind, ty, span))
     }
