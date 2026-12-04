@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use crate::compile_harness::CompileTest;
 
-const NO_GPU: &str = "panic: `Device::GPU` needs an NVIDIA GPU, and none is usable: ";
+const NO_GPU: &str = " needs an NVIDIA GPU, and none is usable: ";
 const ON_DEVICE: &str = "panic: this tensor lives on a GPU, where host code cannot read it: move it back with `.to(Device::CPU)` first at ";
 
 fn run(test: &CompileTest, name: &str, source: &str, hide_devices: bool) -> Output {
@@ -25,7 +25,8 @@ fn run(test: &CompileTest, name: &str, source: &str, hide_devices: bool) -> Outp
 }
 
 fn without_gpu(output: &Output) -> bool {
-    String::from_utf8_lossy(&output.stderr).starts_with(NO_GPU)
+    String::from_utf8_lossy(&output.stderr).starts_with("panic: `")
+        && String::from_utf8_lossy(&output.stderr).contains(NO_GPU)
 }
 
 fn assert_ran(output: &Output, code: i32, stdout: &str) {
