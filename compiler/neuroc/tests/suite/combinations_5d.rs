@@ -6,7 +6,7 @@
 // hand before it first ran, and its comment names the equivalent forms it computes. Each row
 // is compiled at `-O 0` and `-O 2`, both binaries must agree, and on Linux the `-O 0` one runs
 // again under AddressSanitizer. The device rows also accept the diagnostic of a machine with no
-// usable GPU.
+// usable GPU, and run on Linux only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,10 @@ fn without_gpu(output: &Output) -> bool {
 }
 
 fn check(row: &Row) {
+    // Device programs compile and launch on Linux only.
+    if row.device && !cfg!(target_os = "linux") {
+        return;
+    }
     let dir = TempDir::new().expect("temp dir");
     let o0 = execute(dir.path(), &build(dir.path(), row, "0"), None);
     let o2 = execute(dir.path(), &build(dir.path(), row, "2"), None);

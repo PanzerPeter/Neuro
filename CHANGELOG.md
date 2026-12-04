@@ -11,6 +11,13 @@ means.
 
 ## [Unreleased]
 
+## [5.65.2] - 2026-12-04
+
+### Fixed
+
+- The 5D combination sweep skips its device rows off Linux, where `@gpu` does not compile (macOS) and
+  host-to-GPU transfers are unsupported (Windows).
+
 ## [5.65.1] - 2026-12-04
 
 ### Fixed
