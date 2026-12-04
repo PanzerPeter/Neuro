@@ -116,12 +116,12 @@ pub(crate) fn inherit_assoc_types(items: &mut [Item]) {
         }
         let unique: Vec<(String, String)> = owners
             .into_iter()
-            .filter(|(_, by)| by.len() == 1)
-            .map(|(assoc, by)| {
-                (
-                    assoc.to_string(),
-                    by.into_iter().next().unwrap().to_string(),
-                )
+            .filter_map(|(assoc, by)| {
+                let mut by = by.into_iter();
+                match (by.next(), by.next()) {
+                    (Some(owner), None) => Some((assoc.to_string(), owner.to_string())),
+                    _ => None,
+                }
             })
             .collect();
         if !unique.is_empty() {

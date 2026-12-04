@@ -844,3 +844,100 @@ func main() -> i32 {
     );
     assert_eq!(exit, 2 + 10 + 10 + 4);
 }
+
+/// A function value built from a call argument that is itself a call returning an owned
+/// tensor holds no borrow of that call's receiver, so the receiver may move afterwards. The
+/// inline form and the bound form agree. Worked by hand: row 2 of the table sums to 11, row
+/// 0 to 3, and the clamped concat `[1, 2, 3, 4, 4, 4]` twice sums to 36, so each round gives
+/// 50 and both forms together 100.
+#[test]
+fn regression_a_cloned_argument_leaves_the_function_value_borrow_free() {
+    let source = r#"
+func make_lookup(table: Tensor<f32, [3, 2]>) -> (i32) -> f32 {
+    move |row| {
+        val ids: Tensor<i32, [1]> = [row]
+        table.gather(&ids).sum()
+    }
+}
+
+func make_joined(table: Tensor<f32, [3, 2]>) -> () -> f32 {
+    move || Tensor::concat([&table, &table], axis: 0).clamp(0.0f32, 4.0f32).sum()
+}
+
+func inline() -> f32 {
+    val t: Tensor<f32, [3, 2]> = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+    val f = make_lookup(t.clone())
+    val g = make_joined(t)
+    f(2) + f(0) + g()
+}
+
+func bound() -> f32 {
+    val t: Tensor<f32, [3, 2]> = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
+    val copy = t.clone()
+    val f = make_lookup(copy)
+    val g = make_joined(t)
+    f(2) + f(0) + g()
+}
+
+func main() -> i32 {
+    mut total = 0.0f32
+    for k in 0..10 {
+        total += inline() + bound()
+    }
+    (total / 10.0f32) as i32
+}
+"#;
+    let test = CompileTest::new();
+    assert_eq!(test.run_leak_checked("cloned_argument.nr", source), 100);
+}
+
+/// A closure that borrows `s` inside an `Option` or a struct argument keeps the borrow for the
+/// whole call, so `s` cannot move into a later argument. Accepting it let the callee drop `s`
+/// and then run the closure, which printed freed memory.
+#[test]
+fn regression_a_closure_inside_an_argument_freezes_its_borrowee_for_the_call() {
+    let test = CompileTest::new();
+    for (name, value, run) in [
+        (
+            "option",
+            "Option::Some(|| {\n        println(\"{s}\")\n        s.len()\n    })",
+            "match o {\n        Option::Some(f) => f(),\n        Option::None => 0,\n    }",
+        ),
+        (
+            "field",
+            "wrap(|| {\n        println(\"{s}\")\n        s.len()\n    })",
+            "(o.f)()",
+        ),
+    ] {
+        let o_ty = if name == "option" {
+            "Option<() -> u64>"
+        } else {
+            "B"
+        };
+        let source = format!(
+            r#"
+struct B {{ f: () -> u64 }}
+
+func wrap(f: () -> u64) -> B {{ B {{ f: f }} }}
+
+func take(o: {o_ty}, s: string) -> u64 {{
+    {{
+        val gone = s
+    }}
+    {run}
+}}
+
+func main() -> i32 {{
+    val s = "hello world, long enough".clone()
+    take({value}, s) as i32
+}}
+"#
+        );
+        refused(
+            &test,
+            &format!("closure_in_{name}.nr"),
+            &source,
+            "cannot move out of 's' while it is borrowed",
+        );
+    }
+}

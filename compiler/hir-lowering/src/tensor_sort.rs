@@ -13,6 +13,7 @@ use ast_types::Expr;
 use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirSortKind, HirType};
 use shared_types::{Literal, Span};
 
+use crate::tensor_reduce::INDEX_AXIS_MAX;
 use crate::tensor_shape::const_integer;
 use crate::{Lowerer, LoweringError, instance_check, malformed};
 
@@ -72,6 +73,7 @@ impl Lowerer {
             None => false,
         };
         let (kind, element) = if method == ARGSORT_METHOD {
+            positions_reach(shape[axis], method, span)?;
             (HirSortKind::Indices, Box::new(INDEX_ELEMENT))
         } else {
             (HirSortKind::Values, element)
@@ -123,6 +125,7 @@ impl Lowerer {
             }
             _ => {}
         }
+        positions_reach(shape[axis], TOPK_METHOD, span)?;
 
         // The selected axis holds `k` elements whatever its extent was; the others keep theirs.
         let mut selected = shape.to_vec();
@@ -197,6 +200,22 @@ pub(crate) fn const_boolean(expr: &Expr) -> Option<bool> {
         Expr::Paren(inner, _) => const_boolean(inner),
         _ => None,
     }
+}
+
+/// An index result along an axis longer than an `i32` position reaches. The checker measures a
+/// concrete axis; one sized by an extent parameter is measured here, at its instance, and a
+/// dynamic one where the call runs.
+fn positions_reach(extent: Option<usize>, method: &str, span: Span) -> Result<(), LoweringError> {
+    if extent.is_some_and(|extent| extent > INDEX_AXIS_MAX) {
+        return Err(instance_check(
+            format!(
+                "`.{method}()` answers with `i32` positions, and the axis it reads is longer \
+                 than 2147483647 elements at this instance"
+            ),
+            span,
+        ));
+    }
+    Ok(())
 }
 
 /// A selection over an empty axis at an instance. The checker refuses one over a concrete

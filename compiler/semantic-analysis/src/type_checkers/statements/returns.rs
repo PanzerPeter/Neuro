@@ -79,7 +79,8 @@ impl TypeChecker {
 
     /// Whether a value of `ty` provably holds no borrow, so a call returning one ends the
     /// borrows its arguments took. A function value, a type parameter or an unresolved
-    /// type may hold one, so each answers `false`.
+    /// type may hold one, so each answers `false`, and so does a struct, enum or newtype
+    /// with a function value in it: `Option::Some(|| s.len())` keeps the closure's borrow.
     pub(crate) fn carries_no_borrow(&self, ty: &Type) -> bool {
         match ty {
             Type::Function { .. } | Type::Generic(_) | Type::Unknown | Type::DynObject(_) => false,
@@ -87,7 +88,7 @@ impl TypeChecker {
                 elements.iter().all(|e| self.carries_no_borrow(e))
             }
             Type::Array { element, .. } => self.carries_no_borrow(element),
-            _ => !self.type_holds_reference(ty),
+            _ => !self.may_hold_borrow(ty),
         }
     }
 

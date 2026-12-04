@@ -39,36 +39,6 @@ Expected: `0.0`, since `x` is inside `[0, inf]`, so the gradient passes through 
 **Fix sketch**: give the derivative transform an element-wise select, and write the mask as
 `select(y == x, adjoint, 0)`.
 
-## BUG-185: `.argsort` and `.topk` accept an axis longer than an `i32` position reaches
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (`type_checkers/tensor_sort.rs`); `hir-lowering` (`tensor_ops.rs`,
-  the guards beside `.topk(k)`)
-- **Severity**: moderate. Positions past `i32::MAX` would be wrong without a diagnostic, but only an
-  axis of more than 2147483647 elements reaches it
-
-**Minimal repro**
-
-```neuro
-func order(t: &Tensor<i8, [2147483648]>) -> Tensor<i32, [2147483648]> {
-    t.argsort()
-}
-
-func main() -> i32 {
-    0
-}
-```
-
-Expected: a compile error at the call, as the index-tensor rule says and as `.argmax(axis: 0)` on
-the same receiver gives (`` `.argmax()` answers with `i32` positions, which reach 2147483647 ``).
-Observed: `neuroc check` accepts it. `.topk` is accepted the same way, and a dynamic axis gets no
-run-time check.
-
-**Workaround**: none needed below 2147483648 elements on the sorted axis.
-
-**Fix sketch**: reuse the `.argmax` checks: `TensorIndexAxisTooLong` for a static or instantiated
-extent in the sort checker, and the `INDEX_AXIS_MAX` guard of `tensor_ops.rs` for a dynamic axis.
-
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed
@@ -157,13 +127,21 @@ func main() -> i32 {
 ```
 
 Expected: exit code 3 and no leak. Observed: exit code 3, and LeakSanitizer reports the three
-tensors. A method on a temporary leaks the same way, over a tensor (`mk().total()`) and over a
-string (`Name("abcd".clone()).size()`).
+tensors. Three more shapes leak: a method on a newtype built in place, over a tensor
+(`Row([1.0, 1.0, 1.0]).total()`) or a string (`Name("abcd".clone()).size()`), and a method on a
+call that returns a tensor newtype (`mk().total()`). Borrowing such a call's result
+(`seen(&mk())`), borrowing a string newtype built in place, and a method on a call that returns a
+string newtype do not leak.
+
+**Root cause**: not yet confirmed in the code. Two leads in `codegen/drops/mod.rs`: `is_fresh_value`
+has no arm for a newtype construction, and the backend reads a newtype as its inner type, so a
+tensor newtype also meets the rule that leaves a bare tensor temporary to its consumers, which
+match the HIR tensor type and not the newtype.
 
 **Workaround**: bind the value to a `val` before borrowing it.
 
-**Fix sketch**: give a newtype construction or newtype-returning call that is only borrowed a
-statement-owned slot, as its inner type's temporary gets. Root cause not confirmed.
+**Fix sketch**: treat a newtype construction as fresh when its inner value is, and give a tensor
+newtype temporary the release a bare tensor temporary gets, at each of the four shapes above.
 
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 

@@ -347,3 +347,72 @@ func main() -> i32 {
     assert!(errors.iter().any(outlives), "{errors:?}");
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
+
+/// A call argument that is itself a call returning a value no borrow fits in (`id(&t)` gives
+/// an `i32`, `s.clone()` a `string`) hands the outer result nothing, as binding it first does.
+/// An argument that does carry a borrow still freezes its borrowee.
+#[test]
+fn regression_a_call_result_that_holds_no_borrow_lends_nothing_to_an_outer_call() {
+    let errors = errors_of(
+        "func id(x: &i32) -> i32 { *x }
+func make(n: i32) -> () -> i32 { move || n }
+func owned(s: string) -> () -> u64 { move || s.len() }
+func main() -> i32 {
+    mut t = 3
+    val f = make(id(&t))
+    t = 4
+    val s = \"hi\".clone()
+    val g = owned(s.clone())
+    val u = s
+    val p = (first(&u), id(&t))
+    t = 5
+    f() + g() as i32 + t
+}",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let errors = errors_of(
+        "func keep(s: &string) -> () -> u64 { move || s.len() }
+func pass(s: &string) -> &string { s }
+func main() -> i32 {
+    mut s = \"hi\"
+    val f = keep(pass(&s))
+    s = \"bye\"
+    f() as i32
+}",
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e, TypeError::CannotAssignWhileBorrowed { name, .. } if name == "s")),
+        "{errors:?}"
+    );
+}
+
+/// A call returning an enum or struct with a function value in it keeps the borrows its
+/// arguments took, as a call returning the function value does: moving `s` later in the same
+/// argument list left the closure in the `Option` reading freed memory.
+#[test]
+fn regression_a_function_value_inside_an_argument_keeps_its_borrow_for_the_call() {
+    for (wrapped, decls) in [
+        ("Option::Some(|| s.len())", ""),
+        (
+            "wrap(|| s.len())",
+            "struct B { f: () -> u64 }\nfunc wrap(f: () -> u64) -> B { B { f: f } }\n",
+        ),
+    ] {
+        let errors = errors_of(&format!(
+            "{decls}func take<T>(o: T, s: string) -> u64 {{ s.len() }}
+func main() -> i32 {{
+    val s = \"hello\".clone()
+    take({wrapped}, s) as i32
+}}"
+        ));
+        assert!(
+            errors.iter().any(
+                |e| matches!(e, TypeError::CannotMoveWhileBorrowed { name, .. } if name == "s")
+            ),
+            "{wrapped}: {errors:?}"
+        );
+    }
+}

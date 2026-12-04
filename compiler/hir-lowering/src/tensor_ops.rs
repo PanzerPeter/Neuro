@@ -287,24 +287,42 @@ impl Outliner {
                     return false;
                 };
                 let axis = *axis;
-                let top = match kind {
-                    HirSortKind::TopK(k) => Some(*k),
-                    _ => None,
+                let (top, method) = match kind {
+                    HirSortKind::TopK(k) => (Some(*k), Some("topk")),
+                    HirSortKind::Indices => (None, Some("argsort")),
+                    HirSortKind::Values => (None, None),
                 };
                 let mut operand = lend_out(receiver, 0, span);
-                // `.topk(k)` past a dynamic axis's run-time extent is refused at the call.
-                if let Some(k) = top
-                    && is_dynamic_axis(&operand.ty, axis)
-                {
+                // Over a dynamic axis, `.topk(k)` past its run-time extent is refused at the
+                // call, and so is an index result along one longer than an `i32` reaches.
+                if method.is_some() && is_dynamic_axis(&operand.ty, axis) {
                     operand = guarded_operand(operand, span, |tensor| {
-                        let within = binary(
-                            BinaryOp::LessEqual,
-                            u64_value(k as u64, span),
-                            extent_read(borrow(tensor), axis, span),
-                            HirType::Bool,
-                            span,
-                        );
-                        vec![guard(within, panic_text(INDEX_OUT_OF_BOUNDS, span), span)]
+                        let extent = || extent_read(borrow(tensor.clone()), axis, span);
+                        let mut checks = Vec::new();
+                        if let Some(k) = top {
+                            let within = binary(
+                                BinaryOp::LessEqual,
+                                u64_value(k as u64, span),
+                                extent(),
+                                HirType::Bool,
+                                span,
+                            );
+                            checks.push(guard(within, panic_text(INDEX_OUT_OF_BOUNDS, span), span));
+                        }
+                        if let Some(method) = method {
+                            let reachable = binary(
+                                BinaryOp::LessEqual,
+                                extent(),
+                                u64_value(INDEX_AXIS_MAX, span),
+                                HirType::Bool,
+                                span,
+                            );
+                            let message = format!(
+                                "`.{method}()` orders an axis longer than an `i32` position reaches"
+                            );
+                            checks.push(guard(reachable, panic_text(&message, span), span));
+                        }
+                        checks
                     });
                 }
                 *expr = self.call(sort, vec![operand], &[], None, span);

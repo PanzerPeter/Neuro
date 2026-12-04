@@ -724,8 +724,9 @@ added up along a concat's axis and a dynamic part's extent along any other, a ga
 axes where they replace the gathered one and its object's elsewhere, and an `einsum` the operand
 carrying the output letter. Each run-time check is emitted where the call evaluates its operands:
 a position or a constant range on a dynamic axis (`checked_position`, `dynamic_axis_check`), `.topk(k)`
-past a dynamic axis, and `.argmax` / `.argmin` over, or `.gather` along, a dynamic axis longer
-than an `i32` position reaches (`guarded_operand`). A gather's indices are checked in the body. The checks borrow the object, so an object that
+past a dynamic axis, and `.argmax` / `.argmin` / `.argsort` / `.topk` over, or `.gather` along, a
+dynamic axis longer than an `i32` position reaches (`guarded_operand`). An extent parameter is
+measured against the same reach at its instance (`positions_reach` in `tensor_sort.rs`). A gather's indices are checked in the body. The checks borrow the object, so an object that
 is a temporary is bound first (`outline_temporary_index`) and the checks read that binding.
 
 ### Dynamic extents (`extents.rs`)

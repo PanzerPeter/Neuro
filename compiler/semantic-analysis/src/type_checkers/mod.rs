@@ -272,6 +272,10 @@ pub(crate) struct TypeChecker {
     /// The bare `self` arguments read as reborrows, by span, with whether each is
     /// exclusive: the walk that finds what a call's result holds reads the written call.
     self_reborrows: HashMap<shared_types::Span, bool>,
+    /// The calls, by span, whose last check gave a result no borrow fits in. The walk that
+    /// finds what a value holds stops at one, as the transient borrows its arguments took
+    /// end with it: `make(id(&t))` holds nothing of `t`, as `val n = id(&t); make(n)` does not.
+    borrow_free_calls: HashSet<shared_types::Span>,
     /// Currently active loops, innermost last. Stack depth doubles as the
     /// loop-nesting count used to reject `break` / `continue` outside any loop;
     /// each entry carries its label and value-break typing state.
@@ -648,6 +652,7 @@ impl TypeChecker {
             backward_losses: HashSet::new(),
             self_is_owned: false,
             self_reborrows: HashMap::new(),
+            borrow_free_calls: HashSet::new(),
             loop_stack: Vec::new(),
             pool_stack: Vec::new(),
             jump_pool_floor: 0,

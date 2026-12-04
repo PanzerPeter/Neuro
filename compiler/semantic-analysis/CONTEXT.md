@@ -787,10 +787,14 @@ At a `&place` site a `&mut` is rejected while any borrow is live
 (`attach_borrow`), released when that binding leaves scope; reassigning a `mut` reference releases
 its old borrow first. Transient borrows are dropped at the end of every statement
 (`clear_transient_borrows`), so a borrow never outlives the statement that took it. A call whose
-result provably holds no borrow (`carries_no_borrow`: no reference inside, and not a function
-value, type parameter or `dyn`) restores the transient counts it found, so the borrows its
-arguments took end when it returns: `take(len_of(&key), key)` moves `key` after `len_of` returned
-a `u64`. A binary operator does the same, so `&y * 2.0 + (1.0 - y)` moves `y` after the product
+result provably holds no borrow (`carries_no_borrow`: nothing `may_hold_borrow` finds, so no
+reference and no function value anywhere inside, and not a type parameter or `dyn`) restores the
+transient counts it found, so the borrows its arguments took end when it returns:
+`take(len_of(&key), key)` moves `key` after `len_of` returned a `u64`, while
+`take(Option::Some(|| key.len()), key)` is refused. Such a call's span goes into
+`borrow_free_calls`, and the holder walk (`tail_borrow_targets`) stops there, so an outer call
+built from it holds nothing of its arguments: `make(t.clone())` agrees with `val c = t.clone();
+make(c)`. A binary operator does the same, so `&y * 2.0 + (1.0 - y)` moves `y` after the product
 has read it. A result that may carry a borrow keeps them for the statement.
 
 A borrow's provenance records the scope index of the binding it targets, and its release goes
@@ -1769,8 +1773,9 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   before any element exists (`TensorSortArgNotConstant`). The element must be an integer or a
   float, half precision included (`TensorSortElementType`); a rank-0 receiver has no axis to order
   (`TensorSortRankZero`); an empty axis has no ordering (`TensorSortEmpty`); and `k` must lie
-  in `1..=extent` (`TensorTopKOutOfRange`, `TensorTopKZero` for 0). Only a concrete extent is
-  held to the last two here: a dynamic axis is checked at run time, and an extent parameter or a
+  in `1..=extent` (`TensorTopKOutOfRange`, `TensorTopKZero` for 0). `.argsort` and `.topk` answer
+  with `i32` positions, so their axis may not be longer than one reaches
+  (`TensorIndexAxisTooLong`, as `.argmax`). Only a concrete extent is held to the last three here: a dynamic axis is checked at run time, and an extent parameter or a
   splice at its instance, in lowering. Around a splice the sorted axis, the default last one
   included, must be a written one counted from its own side (`axis_clear_of_splice`, shared with
   the reductions), so the sorts are rank-free in `resolve_builtin_method`.

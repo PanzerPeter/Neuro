@@ -241,6 +241,8 @@ fn tail_borrow_targets<'a>(
         // A call's result may hold any borrow its arguments hand it (lifetime elision),
         // `Some(&s)` and `wrap(&s)` alike, and a method's may hold its receiver's: both a
         // borrow of the receiver and whatever the receiver itself holds.
+        // A result no borrow fits in hands nothing on, whatever its arguments borrowed.
+        Expr::Call { span, .. } if checker.borrow_free_calls.contains(span) => {}
         Expr::Call { func, args, .. } => {
             // A callee whose lifetimes name what its result keeps hands out only that.
             let flow = checker.callee_flow(func);

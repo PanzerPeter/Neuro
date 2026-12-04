@@ -11,6 +11,22 @@ means.
 
 ## [Unreleased]
 
+## [5.65.1] - 2026-12-04
+
+### Fixed
+
+- A closure that borrowed a value could ride inside an `Option` or a struct into a call whose
+  later argument moved that value, and the callee could then run the closure over freed memory
+  (`take(Option::Some(|| s.len()), s)`). The borrow now lasts for the whole call, so the move is
+  refused, as it is when the closure is passed bare.
+- A call argument built by another call whose result holds no borrow, such as `make(t.clone())`
+  or `make(id(&t))`, made the outer result hold a borrow of `t`, so `t` could no longer be moved
+  or assigned. The result now holds nothing of `t`, as when the argument is bound to a `val`
+  first.
+- `.argsort()` and `.topk()` accepted an axis longer than an `i32` position reaches (BUG-185).
+  Such an axis is now refused at compile time when its extent is fixed or an extent parameter,
+  and panics at the call when it is dynamic, as for `.argmax()`.
+
 ## [5.65.0] - 2026-12-04
 
 ### Added

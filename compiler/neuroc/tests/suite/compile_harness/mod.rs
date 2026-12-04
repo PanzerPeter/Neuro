@@ -18,7 +18,7 @@ pub fn neuroc_path() -> PathBuf {
 }
 
 /// The `libasan` to preload for a leak check, on a machine with one.
-fn libasan_path() -> Option<PathBuf> {
+pub fn libasan_path() -> Option<PathBuf> {
     if !cfg!(target_os = "linux") {
         return None;
     }

@@ -7,7 +7,10 @@
 //
 // An exit code is one byte, so each expected value is kept below 256.
 
-use crate::compile_harness::{rejected, run};
+use crate::compile_harness::{
+    CompileTest, assert_check_error, check_source, compile_rejected, rejected, run,
+};
+use std::process::Command;
 
 #[test]
 fn sort_orders_the_last_axis_by_default() {
@@ -603,4 +606,80 @@ func main() -> i32 {
 "#
     );
     assert_eq!(run("tensor_sort_dynamic_runs.nr", &source), 0);
+}
+
+/// BUG-185: `.argsort` and `.topk` answer with `i32` positions, so an axis longer than one
+/// reaches is refused where its extent is known, as `.argmax` refuses it: at the call for a
+/// literal and at the instance for an extent parameter. `.sort` hands back values and keeps
+/// any length.
+#[test]
+fn regression_bug_185_an_index_selection_past_what_i32_reaches_is_refused() {
+    for (method, call, result) in [
+        ("argsort", "t.argsort()", "Tensor<i32, [2147483648]>"),
+        ("topk", "t.topk(k: 1).1", "Tensor<i32, [1]>"),
+    ] {
+        assert_check_error(
+            &format!("{method}_long.nr"),
+            &format!(
+                "func f(t: &Tensor<i8, [2147483648]>) -> {result} {{\n    {call}\n}}\n\nfunc main() -> i32 {{\n    0\n}}\n"
+            ),
+            &format!(
+                "`.{method}()` answers with `i32` positions, which reach 2147483647, and the axis it reads holds 2147483648 elements"
+            ),
+        );
+        let text = compile_rejected(
+            &format!("{method}_long_instance.nr"),
+            &format!(
+                "func f<N>(t: &Tensor<i8, [N]>) -> i32 {{\n    {call}[0]\n}}\nfunc g(t: &Tensor<i8, [2147483648]>) -> i32 {{\n    f(t)\n}}\nfunc main() -> i32 {{ 0 }}\n"
+            ),
+        );
+        assert!(
+            text.contains("is longer than 2147483647 elements at this instance"),
+            "{method}: {text}"
+        );
+    }
+    let (ok, errors) = check_source(
+        "func f(t: &Tensor<i8, [2147483648]>) -> Tensor<i8, [2147483648]> {\n    t.sort()\n}\n\nfunc main() -> i32 {\n    0\n}\n",
+    );
+    assert!(ok, "{errors}");
+}
+
+/// BUG-185: over a dynamic axis the reach is measured where the call runs. A run long enough to
+/// trip it needs gigabytes, so the guard is read from the emitted IR, and a short dynamic run
+/// still orders as before.
+#[test]
+fn regression_bug_185_a_dynamic_index_selection_measures_its_axis_at_the_call() {
+    let source = r#"
+func main() -> i32 {
+    val fixed: Tensor<i32, [4]> = [30, 10, 40, 20]
+    val m: Tensor<i32, [?]> = fixed
+    val order = (&m).argsort()
+    val (top, at) = m.topk(k: 1)
+    order[0] * 10 + at[0] + top[0]
+}
+"#;
+    assert_eq!(run("argsort_dynamic.nr", source), 10 + 2 + 40);
+    let test = CompileTest::new();
+    let source_path = test.write_source("argsort_dynamic_ir.nr", source);
+    let ir_path = source_path.with_extension("ll");
+    let output = Command::new(env!("CARGO_BIN_EXE_neuroc"))
+        .args(["compile", "--emit", "llvm-ir", "-o"])
+        .arg(&ir_path)
+        .arg(&source_path)
+        .output()
+        .expect("run neuroc");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ir = std::fs::read_to_string(&ir_path).expect("read IR");
+    for method in ["argsort", "topk"] {
+        assert!(
+            ir.contains(&format!(
+                "`.{method}()` orders an axis longer than an `i32` position reaches"
+            )),
+            "{method}: no guard in the IR"
+        );
+    }
 }

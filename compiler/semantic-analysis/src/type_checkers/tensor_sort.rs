@@ -16,6 +16,7 @@
 // weight must not move it out of whatever owns it.
 
 use super::TypeChecker;
+use super::tensor_reduce::INDEX_AXIS_MAX;
 use super::tensor_shape::{const_integer, declared_names};
 use crate::errors::TypeError;
 use crate::types::{ArrayLen, TensorAxis, Type};
@@ -88,6 +89,9 @@ impl TypeChecker {
             return Type::Unknown;
         }
         if method == ARGSORT_METHOD {
+            if !self.positions_reach(shape, axis, method, call_span) {
+                return Type::Unknown;
+            }
             return Type::Tensor {
                 element: Box::new(INDEX_ELEMENT),
                 shape: shape.to_vec(),
@@ -116,6 +120,9 @@ impl TypeChecker {
         };
         if k == 0 {
             self.record_error(TypeError::TensorTopKZero { span: call_span });
+            return Type::Unknown;
+        }
+        if !self.positions_reach(shape, axis, TOPK_METHOD, call_span) {
             return Type::Unknown;
         }
         // A dynamic axis's extent is a run-time number, so `k` past it is the run-time
@@ -148,6 +155,31 @@ impl TypeChecker {
                 shape: selected,
             },
         ])
+    }
+
+    /// Refuse an index result along an axis longer than an `i32` position reaches, as
+    /// `.argmax` does. A dynamic or symbolic axis is measured where its extent is known: at
+    /// run time, or at the instance.
+    fn positions_reach(
+        &mut self,
+        shape: &[TensorAxis],
+        axis: usize,
+        method: &str,
+        span: Span,
+    ) -> bool {
+        let ArrayLen::Fixed(extent) = shape[axis].extent else {
+            return true;
+        };
+        let extent = extent as u64;
+        if extent <= INDEX_AXIS_MAX {
+            return true;
+        }
+        self.record_error(TypeError::TensorIndexAxisTooLong {
+            method: method.to_string(),
+            extent,
+            span,
+        });
+        false
     }
 
     /// Reject a selection over an empty axis. There is no ordering of no elements, and

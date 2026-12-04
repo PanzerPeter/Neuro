@@ -328,8 +328,12 @@ impl TypeChecker {
                 // The borrows the arguments took end when the call returns, unless its
                 // result can carry one out: `take(len_of(&key), key)` moves `key` after
                 // `len_of` has returned a `u64`.
-                if ty.as_ref().is_some_and(|ty| self.carries_no_borrow(ty)) {
+                let borrow_free = ty.as_ref().is_some_and(|ty| self.carries_no_borrow(ty));
+                if borrow_free {
                     self.symbols.set_transient_borrows(&borrows_before);
+                    self.borrow_free_calls.insert(*span);
+                } else {
+                    self.borrow_free_calls.remove(span);
                 }
                 ty
             }
