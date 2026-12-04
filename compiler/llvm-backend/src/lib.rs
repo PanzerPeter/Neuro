@@ -90,6 +90,8 @@ pub enum BodyGuardKind {
     RemainderByZero,
     ShiftOverflow,
     RangeStep,
+    /// A `.gather` index outside its axis, on every tier.
+    IndexOutOfBounds,
 }
 
 /// Where an external body's buffers live, which decides what its wrapper passes it.

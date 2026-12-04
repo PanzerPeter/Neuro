@@ -400,6 +400,46 @@ impl Outliner {
                 *expr = self.boxed_call(einsum, taken, &[], None, span);
                 true
             }
+            // A gather reads both operands and allocates its result. Each index is checked
+            // where the body reads it; a dynamic axis is measured at the call, since an `i32`
+            // index reaches only so far along it.
+            HirExprKind::TensorGather {
+                object,
+                indices,
+                axis,
+            } => {
+                if !walked_tensor(&object.ty) || !walked_tensor(&indices.ty) {
+                    return false;
+                }
+                self.rewrite(object);
+                self.rewrite(indices);
+                let (span, axis) = (expr.span, *axis);
+                let mut gather = placeholder(expr);
+                let HirExprKind::TensorGather {
+                    object, indices, ..
+                } = &mut gather.kind
+                else {
+                    return false;
+                };
+                let mut table = lend_out(object, 0, span);
+                let ids = lend_out(indices, 1, span);
+                if is_dynamic_axis(&table.ty, axis) {
+                    table = guarded_operand(table, span, |tensor| {
+                        let reachable = binary(
+                            BinaryOp::LessEqual,
+                            extent_read(borrow(tensor), axis, span),
+                            u64_value(INDEX_AXIS_MAX, span),
+                            HirType::Bool,
+                            span,
+                        );
+                        let message =
+                            "`.gather` indexes an axis longer than an `i32` index reaches";
+                        vec![guard(reachable, panic_text(message, span), span)]
+                    });
+                }
+                *expr = self.call(gather, vec![table, ids], &[], None, span);
+                true
+            }
             HirExprKind::TensorApply { .. } => self.outline_apply(expr),
             _ => false,
         }
@@ -1112,6 +1152,12 @@ impl Outliner {
             | HirExprKind::TensorJoin {
                 parts: elements, ..
             } => self.rewrite_all(elements),
+            HirExprKind::TensorGather {
+                object, indices, ..
+            } => {
+                self.rewrite(object);
+                self.rewrite(indices);
+            }
             HirExprKind::TensorRandomNormal { mean, std, dims } => {
                 self.rewrite(mean);
                 self.rewrite(std);
@@ -1380,6 +1426,20 @@ fn extent_of(expr: &HirExpr, axis: usize) -> Option<HirExtent> {
         }
         HirExprKind::TensorSort { receiver, .. } | HirExprKind::TensorApply { receiver, .. } => {
             extent_of(receiver, axis)
+        }
+        // A result axis before the gathered one, or past the axes the indices supply, is the
+        // object's; the ones between are the indices'.
+        HirExprKind::TensorGather {
+            object,
+            indices,
+            axis: gathered,
+        } => {
+            let inserted = rank_of(&indices.ty)?;
+            match axis {
+                axis if axis < *gathered => extent_of(object, axis),
+                axis if axis < gathered + inserted => extent_of(indices, axis - gathered),
+                axis => extent_of(object, axis + 1 - inserted),
+            }
         }
         _ => None,
     }

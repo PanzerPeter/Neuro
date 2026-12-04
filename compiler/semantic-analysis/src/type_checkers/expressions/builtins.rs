@@ -9,6 +9,7 @@ use crate::type_checkers::backward::{
     BACKWARD_METHOD, GRAD_METHOD, HESSIAN_METHOD, ZERO_GRAD_METHOD,
 };
 use crate::type_checkers::tensor_apply::is_apply_method;
+use crate::type_checkers::tensor_gather::GATHER_METHOD;
 use crate::type_checkers::tensor_join::SPLIT_AT_METHOD;
 use crate::type_checkers::tensor_masks::{SELECT_METHOD, is_mask_reduction};
 use crate::type_checkers::tensor_reduce::is_reduce_method;
@@ -421,6 +422,8 @@ impl TypeChecker {
             (Type::Tensor { .. }, SPLIT_AT_METHOD) => {
                 Some(self.check_split_at(recv, object, args, call_span))
             }
+            // `.gather` reads its receiver and its indices, as a join reads its parts.
+            (Type::Tensor { .. }, GATHER_METHOD) => Some(self.check_gather(recv, args, call_span)),
             (Type::Tensor { .. }, TENSOR_TO_METHOD) if !matches!(recv, Type::Reference { .. }) => {
                 // A transfer allocates the destination buffer, so it needs the size the
                 // same way `.clone()` does.

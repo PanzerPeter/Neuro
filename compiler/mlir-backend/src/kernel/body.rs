@@ -1511,6 +1511,7 @@ impl<'f> BodyEmitter<'f> {
                 GuardKind::RemainderByZero => REMAINDER_BY_ZERO,
                 GuardKind::ShiftOverflow => SHIFT_OVERFLOW,
                 GuardKind::RangeStep => RANGE_STEP,
+                GuardKind::IndexOutOfBounds => INDEX_OUT_OF_BOUNDS,
             };
             let all = self.assign("arith.constant true");
             let passed = self.assign(&format!("arith.xori {failed}, {all} : i1"));

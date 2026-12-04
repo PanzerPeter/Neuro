@@ -307,6 +307,26 @@ impl SignatureTable {
                 },
             );
         }
+        // `.gather(ids, axis: 0)`: the index tensor positionally, the axis under its label,
+        // along the leading axis when the call names none.
+        self.record_method(
+            "gather",
+            Signature {
+                params: vec![
+                    ParamBinding {
+                        name: None,
+                        internal: "ids".to_string(),
+                        required: false,
+                        ty: None,
+                        default: None,
+                    },
+                    optional(
+                        AXIS_LABEL,
+                        Some(Expr::Literal(Literal::Integer(0, None), Span::new(0, 0))),
+                    ),
+                ],
+            },
+        );
         // `.split_at(axis:, at:)`: both are constants the type checker requires.
         self.record_method(
             "split_at",

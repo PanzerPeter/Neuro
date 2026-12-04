@@ -321,6 +321,16 @@ starts, a stack with the joined axis dropped. A part of extent 0 is never read, 
 part's extent is read with `tensor.dim`. Only `arith`, `scf` and `tensor` ops, so a GPU body takes
 it too. `.split_at` arrives as two slices and needs nothing here.
 
+**Gathers.** `tensor_gather::build_gather` lowers `.gather` to one all-parallel `linalg.generic`
+with no inputs over the result. A result position's coordinates on the inserted axes read the
+index with `tensor.extract`, the rest locate the object element around it. The index is
+sign-extended to an `index` and compared unsigned with the gathered extent (a static constant or
+`tensor.dim`), so a negative one fails too; a failure is `Lowering::index_check`
+(`GuardKind::IndexOutOfBounds`, every tier, the host's `tensor index out of bounds`), and an
+`scf.if` reads the object only for an index inside the axis, yielding the destination's own
+element otherwise. Only `arith`, `scf`, `tensor` and the status word's atomic, so a GPU body takes
+it too.
+
 **Casts.** `.cast::<U>()` arrives as `HirExprKind::Cast` with tensor types, and
 `tensor_cast::build_cast` lowers it to one all-parallel `linalg.generic` whose body is `convert`,
 the conversion `as` performs on a scalar. Integers widen by sign, narrow by truncation, and share
@@ -439,7 +449,8 @@ checks report different diagnostics) and the check's number, counted from 1, in 
 The min therefore keeps the failure the host meets first (operations run one after another,
 elements in row-major order), whichever thread wrote it. The checks travel as
 `LinkableBodies::guards` and the caller panics for the one left. A failed divisor is replaced by 1
-so the body stays defined; a body with more than 4095 checks gets no body here, which `neuroc`
+so the body stays defined. A `.gather` index outside its axis is a check of the same kind, on
+every tier. A body with more than 4095 checks gets no body here, which `neuroc`
 reports as an internal error at the operation.
 `linalg-fuse-elementwise-ops` does not erase a fused producer whose body has a check, since the
 `scf.if` store is a side effect, so its checks run once more in a loop of their own, and every

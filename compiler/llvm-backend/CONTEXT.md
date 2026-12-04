@@ -179,8 +179,9 @@ status word the wrapper fills with all ones (an `alloca`, or for a device body a
 `stage_status` and copied back with the results). A failed check lowers the word to a key whose low
 12 bits number the check in the symbol's `BodyGuard` list, counted from 1. After the call the
 wrapper masks those bits and, check by check, raises the panic its own arithmetic would
-(`codegen_body_guard`: `integer overflow`, `division by zero` or `remainder by zero`, at the
-check's offset), so a body computed elsewhere fails exactly as one computed here.
+(`codegen_body_guard`: `integer overflow`, `division by zero`, `remainder by zero`, `shift
+overflow`, a range step that is not positive, or a `.gather` index's `tensor index out of
+bounds`, at the check's offset), so a body computed elsewhere fails exactly as one computed here.
 
 `link_external_bodies` parses the text into the module's own context (the IR crosses as text, so
 the other backend never shares an `LLVMContext` with this one), links it, and makes each symbol
@@ -815,7 +816,7 @@ number.
 
 **No tensor loops.** Every operation over a tensor's elements (the operators, `@`, compound
 assignment, slices, permuting shape casts, reductions, sorts, `einsum`, elementwise math, the
-mask operations and `.select`, `.cast::<U>()`, `Tensor::concat` / `Tensor::stack`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
+mask operations and `.select`, `.cast::<U>()`, `Tensor::concat` / `Tensor::stack`, `.gather`, and the traversals) reaches this backend as a call to the function `hir-lowering` outlined it into,
 whose body `mlir-backend` computes. Their HIR arms here answer `computed_in_mlir`, an internal
 error. What stays is what has no loop: building a handle, reading or writing one element,
 re-describing a handle, cloning, moving between devices, and the grad slots.
@@ -830,7 +831,7 @@ an overflow a defined result and an index past the storage has none). One `getel
 is freed afterwards through `release_receiver_temporary`.
 
 `release_receiver_temporary` frees the buffer of a value built for its one consumer (an operator
-result, a call's return, a tensor constructor, a reduction, a slice, a join) that otherwise has nothing to
+result, a call's return, a tensor constructor, a reduction, a slice, a join, a gather) that otherwise has nothing to
 release it. The predicate (`builds_its_own_buffer`) is a whitelist of shapes that provably
 allocate their own buffer, not "anything that is not a place": an `if`, a `match` or a block
 yields whatever its branch yields, which may be a buffer a binding still owns. A shape cast and a

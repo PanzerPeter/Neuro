@@ -349,6 +349,17 @@ pub enum HirExprKind {
         axis: usize,
         new_axis: bool,
     },
+    /// `object.gather(indices, axis:)`: the elements of `object` at the `i32` positions
+    /// `indices` names along `axis`. The result's shape is `object`'s with `axis` replaced
+    /// by `indices`' whole shape. Every index is checked against the axis's extent where
+    /// the element is read, on every build tier.
+    ///
+    /// Both operands are READ, not consumed: the result is a fresh buffer.
+    TensorGather {
+        object: Box<HirExpr>,
+        indices: Box<HirExpr>,
+        axis: usize,
+    },
     /// `mask.select(on_true, on_false)`: each element is `on_true`'s where the mask holds
     /// and `on_false`'s where it does not. The mask is a `bool` tensor; the other two are
     /// tensors or scalars of one element type, and all three broadcast together to the

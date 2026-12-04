@@ -341,6 +341,24 @@ An index that leaves an axis standing produces a fresh tensor rather than naming
 
 `.flat(i)` reads the element at row-major position `i`, whatever the rank. On the tensor above, `t.flat(5)` is `t[1, 1]`. The position is a `u64` and is bounds-checked against the element count. Like an index, it reads through a borrow and moves nothing. The shape must be static, since the extents turn a position into one index per axis.
 
+### Indexing by a tensor of indices
+
+`t.gather(ids)` reads the rows of `t` that a tensor of `i32` indices names and lays them out in the shape of `ids`. An embedding lookup is one gather: a `[V, D]` table gathered by `[B, S]` token ids is `[B, S, D]`. `.gather(ids, axis: k)` picks along another axis, whose place in the result the indices' whole shape takes.
+
+```neuro
+val table: Tensor<f32, [vocab: 4, dim: 2]> = [[0.0, 0.5], [1.0, 1.5], [2.0, 2.5], [3.0, 3.5]]
+val tokens: Tensor<i32, [batch: 2, seq: 3]> = [[1, 3, 3], [0, 2, 1]]
+val embedded = table.gather(&tokens)               // [batch: 2, seq: 3, dim: 2]
+
+val m: Tensor<i32, [2, 3]> = [[10, 20, 30], [40, 50, 60]]
+val order: Tensor<i32, [4]> = [2, 0, 0, 1]
+val cols = (&m).gather(&order, axis: -1)          // [2, 4]: columns 2, 0, 0 and 1
+```
+
+The indices are `Tensor<i32, ...>`, the type `.argmax` and `.argsort` answer with, so a ranking gathers straight back into the tensor it ranks. They may repeat and come in any order. `axis:` is a position, negative counting from the end, or a dimension name, and 0 when left out. The result keeps the receiver's names around the indices' names; a name both give an axis is an error. Neither operand is moved, and either may be borrowed.
+
+Each index is checked against its axis when the program runs, on every build tier: one past the end, or a negative one, panics with `tensor index out of bounds` at the call. An axis longer than an `i32` reaches (2147483647 elements) is a compile error when its extent is known and a panic at the call when it is dynamic. Gathers work on device tensors and inside `@gpu` bodies.
+
 ## Looping over a tensor
 
 A tensor is a `for` head. The loop walks its leading axis: a step of a rank-1 tensor is one element, and a step of a higher rank is a row, a tensor of the remaining axes with their extents and names.

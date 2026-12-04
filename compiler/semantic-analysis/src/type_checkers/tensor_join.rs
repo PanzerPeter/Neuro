@@ -285,7 +285,7 @@ impl TypeChecker {
     /// The axis an `axis:` argument names: a dimension name of `names` (a stack's axis is a
     /// position in its result, so it passes none), or an index, negative counting from the end,
     /// of an axis among `rank`.
-    fn join_axis(
+    pub(super) fn join_axis(
         &mut self,
         names: Option<&[TensorAxis]>,
         rank: usize,

@@ -246,6 +246,7 @@ impl<'ctx> CodegenContext<'ctx> {
             crate::BodyGuardKind::RemainderByZero => REMAINDER_BY_ZERO_PANIC,
             crate::BodyGuardKind::ShiftOverflow => SHIFT_OVERFLOW_PANIC,
             crate::BodyGuardKind::RangeStep => crate::codegen::statements::RANGE_STEP_NOT_POSITIVE,
+            crate::BodyGuardKind::IndexOutOfBounds => super::tensor_index::INDEX_OUT_OF_BOUNDS,
         };
         self.codegen_guard_or_panic(ok, message, offset)
     }

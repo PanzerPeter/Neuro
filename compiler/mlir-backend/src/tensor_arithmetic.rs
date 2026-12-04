@@ -7,6 +7,7 @@ use crate::{
     tensor_cast::{build_cast, convert},
     tensor_compound::build_compound,
     tensor_einsum::build_einsum,
+    tensor_gather::build_gather,
     tensor_join::build_join,
     tensor_layout::{build_permute, build_slice, build_unit_reshape, linalg_index},
     tensor_mask::build_mask,
@@ -313,6 +314,9 @@ pub(crate) fn build_expression<'c, 'a>(
         }
         HirExprKind::TensorJoin { .. } => {
             build_join(context, location, block, expression, scope, lowering)
+        }
+        HirExprKind::TensorGather { .. } => {
+            build_gather(context, location, block, expression, scope, lowering)
         }
         HirExprKind::TensorShapeCast {
             permutation: Some(_),

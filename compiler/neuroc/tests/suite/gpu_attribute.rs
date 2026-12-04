@@ -359,6 +359,48 @@ func main() -> i32 {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "6.0 4.0 64.0\n");
 }
 
+/// A `@gpu` body gathers columns of a parameter and computes on them; an index outside the
+/// axis panics at the call, as on the host.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_body_gathers_and_checks_its_indices() {
+    const SOURCE: &str = r#"
+@gpu
+func picked(x: &Tensor<f32, [4, 3]>, ids: &Tensor<i32, [2]>) -> Tensor<f32, [4, 2]> {
+    x.gather(ids, axis: 1) * 2.0f32
+}
+
+func main() -> i32 {
+    val x: Tensor<f32, [4, 3]> = [[3.0, 1.0, 2.0], [0.5, 0.5, 9.0], [-1.0, -2.0, -2.0], [4.0, 4.0, 4.0]]
+    val ids: Tensor<i32, [2]> = [2, 0]
+    val k = picked(&x, &ids)
+    println("{k[0, 0]} {k[1, 0]} {k.sum()}")
+    val bad: Tensor<i32, [2]> = [2, 3]
+    println("{picked(&x, &bad).sum()}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let exe = test
+        .compile(&test.write_source("picked.nr", SOURCE))
+        .expect("a gather lowers to a kernel");
+    let output = std::process::Command::new(&exe)
+        .output()
+        .expect("the program should start");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("none is usable") {
+        assert_aborted_at_startup(&output);
+        return;
+    }
+    assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        stderr.contains("panic: tensor index out of bounds at ")
+            && stderr.contains("picked.nr:4:5"),
+        "{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "4.0 18.0 39.0\n");
+}
+
 /// A `@gpu` body can sort, and return `.topk`'s values and indices as a pair. Equal
 /// elements keep their order, as on the host.
 #[cfg(target_os = "linux")]

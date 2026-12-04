@@ -50,6 +50,7 @@ mod safetensors;
 mod statements;
 mod tensor_apply;
 mod tensor_einsum;
+mod tensor_gather;
 mod tensor_index;
 mod tensor_join;
 mod tensor_masks;

@@ -34,7 +34,9 @@ Reads and rewrites the AST it is handed; touches no files.
   (`keep:` defaulting to `false`, `axis:` to nothing, so a `keep:` written alone is reported
   as the missing `axis:`), the positions `.argmax(axis:)` / `.argmin(axis:)`, and the three
   order-based selections `.sort(axis:, descending:)` / `.argsort(axis:, descending:)` / `.topk(k:, axis:)`,
-  and `.split_at(axis:, at:)`.
+  `.split_at(axis:, at:)`, and `.gather(_ ids, axis:)` (`axis:` defaulting to `0`).
+  A positional-only parameter a call leaves out is an `ArgumentCountMismatch`, since it has no
+  label to ask for.
   Seeding first means a program declaring its own
   `Tensor` overwrites the associated entry instead of competing with it. The methods are seeded
   through `record_method` rather than inserted, so a program whose own `flatten` or `min`

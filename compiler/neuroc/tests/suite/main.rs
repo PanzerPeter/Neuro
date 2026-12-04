@@ -166,6 +166,7 @@ mod tensor_compound_assign;
 mod tensor_dynamic_extents;
 mod tensor_dynamic_shapes;
 mod tensor_einsum;
+mod tensor_gather;
 mod tensor_indexing;
 mod tensor_item;
 mod tensor_join;

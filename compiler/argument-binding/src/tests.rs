@@ -835,6 +835,33 @@ fn keep_without_an_axis_is_reported_as_the_missing_axis() {
 }
 
 #[test]
+fn a_gather_binds_its_indices_and_defaults_the_axis_to_the_leading_one() {
+    let mut items = builtin_program("gather", vec![positional(7)]);
+    bind_arguments(&mut items).expect("binding failed");
+    assert_eq!(bound_words(&items), vec!["7"]);
+    let mut items = builtin_program("gather", vec![positional(7), named("axis", 1)]);
+    bind_arguments(&mut items).expect("binding failed");
+    assert_eq!(bound_words(&items), vec!["7", "1"]);
+}
+
+#[test]
+fn a_missing_positional_only_argument_is_a_short_call_not_a_missing_label() {
+    let mut items = builtin_program("gather", vec![named("axis", 1)]);
+    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [ArgumentError::ArgumentCountMismatch {
+                expected: 2,
+                found: 1,
+                ..
+            }]
+        ),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn a_builtin_with_defaults_still_rejects_a_surplus_argument() {
     // Both parameters filled, then one more. The label is what brings the call here: an
     // all-positional call is left to the type checker, and a named argument ahead of a

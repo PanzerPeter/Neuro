@@ -245,6 +245,7 @@ impl<'ctx> CodegenContext<'ctx> {
             HirExprKind::TensorApply { .. } => Err(computed_in_mlir("a tensor traversal")),
             HirExprKind::TensorSort { .. } => Err(computed_in_mlir("a tensor sort")),
             HirExprKind::TensorJoin { .. } => Err(computed_in_mlir("a tensor join")),
+            HirExprKind::TensorGather { .. } => Err(computed_in_mlir("a `.gather`")),
             // `.exp()` / `.log()` / `.sqrt()` / `.tanh()` / `.abs()` / `.pow(p)` on a scalar.
             HirExprKind::Math {
                 op,

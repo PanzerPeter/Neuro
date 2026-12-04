@@ -1320,3 +1320,62 @@ func main() -> i32 {
     }
     assert_ran(&output, 0, "0 -5.0\n");
 }
+
+/// `.gather` on device tensors gives the host's elements along any axis, masks included, and
+/// an index outside its axis panics at the call as on the host.
+#[cfg(target_os = "linux")]
+#[test]
+fn gathers_on_the_device_match_the_host() {
+    const SOURCE: &str = r#"
+func main() -> i32 {
+    mut a: Tensor<f32, [37, 19]> = Tensor::zeros()
+    mut ids: Tensor<i32, [5, 7]> = Tensor::zeros()
+    mut i = 0
+    while i < 37 {
+        mut j = 0
+        while j < 19 {
+            a[i, j] = ((i * 7 + j * 5) % 23) as f32 - 7.5
+            j += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < 5 {
+        mut j = 0
+        while j < 7 {
+            ids[i, j] = ((i * 11 + j * 3) % 19) as i32
+            j += 1
+        }
+        i += 1
+    }
+    val g = a.clone().to(Device::GPU(0))
+    val gi = ids.clone().to(Device::GPU(0))
+    val gr = g.gather(&gi).to(Device::CPU)
+    val gc = g.gather(&gi, axis: 1).to(Device::CPU)
+    val hr = a.gather(&ids)
+    val hc = a.gather(&ids, axis: 1)
+    val m = (&a > 0.0).to(Device::GPU(0))
+    val gm = m.gather(&gi, axis: -1).to(Device::CPU)
+    val hm = (&a > 0.0).gather(&ids, axis: -1)
+    val wrong = (&gr != &hr).count() + (&gc != &hc).count() + (&gm != &hm).count()
+    println("{wrong} {hr[1, 2, 3]} {hc[36, 4, 6]}")
+    val past = (&gi + 30).to(Device::GPU(0))
+    val boom = g.gather(&past).to(Device::CPU)
+    println("{boom.sum()}")
+    0
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "gathers.nr", SOURCE, false);
+    if without_gpu(&output) {
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        stderr.contains("panic: tensor index out of bounds at ")
+            && stderr.contains("gathers.nr:35:16"),
+        "{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0 11.5 -6.5\n");
+}

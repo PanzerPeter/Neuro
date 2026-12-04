@@ -88,6 +88,8 @@ pub enum GuardKind {
     ShiftOverflow,
     /// A range loop's `.step(n)` that is not positive, on every tier.
     RangeStep,
+    /// A `.gather` index outside its axis, on every tier.
+    IndexOutOfBounds,
 }
 
 /// One check in a linked body. A body that fails it lowers its status word to a key whose
@@ -374,6 +376,23 @@ impl<'c, 'a> Lowering<'c, 'a> {
                 false => arith::divsi(lhs, safe, location),
             },
         )
+    }
+
+    /// Record a check that an index read at `offset` lies inside its axis, failing on every
+    /// tier when `outside` holds. One operation's checks all report the same diagnostic, so
+    /// no element position is kept.
+    pub(crate) fn index_check(
+        &self,
+        block: &Block<'c>,
+        outside: Value<'c, '_>,
+        offset: usize,
+    ) -> Result<(), MlirError> {
+        self.unit.set(self.sites.borrow().len() + 1);
+        let at = At {
+            offset,
+            position: None,
+        };
+        self.fail_if(block, outside, GuardKind::IndexOutOfBounds, at)
     }
 
     /// Record a check at `at` and append, to `block`, the lowering of the status word to its

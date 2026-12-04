@@ -1408,6 +1408,13 @@ impl Lowerer {
             return self.lower_tensor_apply(object, method, args, span);
         }
 
+        // A gather reads its receiver; its indices are a value and its axis a constant.
+        if method == crate::tensor_gather::GATHER_METHOD
+            && matches!(recv.referent(), HirType::Tensor { .. })
+        {
+            return self.lower_gather(object, args, span);
+        }
+
         // `.split_at` takes its receiver as a shape cast does, and its arguments are constants.
         if method == crate::tensor_join::SPLIT_AT_METHOD
             && matches!(recv.referent(), HirType::Tensor { .. })

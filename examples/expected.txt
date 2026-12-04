@@ -104,6 +104,7 @@ tensors/tensor_math.nr                10
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
 tensors/tensor_join.nr                55
+tensors/tensor_gather.nr              23
 tensors/tensor_gpu.nr                 2  gpu
 tensors/tensor_device.nr              11  gpu
 tensors/tensor_kernel.nr              2  gpu
@@ -226,6 +227,7 @@ integration/tensors/precision_sweep.nr              2
 integration/tensors/ranked_batch.nr                 130
 integration/tensors/replay_buffer.nr                79
 integration/tensors/streaming_stats.nr              71
+integration/tensors/token_classifier.nr             3
 
 # --- integration/ownership: moves, borrows, Drop and owned text -------------
 integration/ownership/batch_arena.nr                4

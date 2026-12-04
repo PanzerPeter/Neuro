@@ -107,6 +107,9 @@ it the *typed* contract:
    each part fills one position of a new axis, so it has the result's shape without `axis`).
    `axis` is a resolved index into the result. Every part is READ and the result is a fresh
    buffer. `.split_at` has no node: lowering turns it into a pair of `TensorIndex` slices.
+   `HirExprKind::TensorGather { object, indices, axis }` is `.gather`: `indices` is an `i32`
+   tensor and the result is `object`'s shape with `axis` replaced by the indices' whole shape.
+   Both operands are READ; each index is checked against the axis where it is read.
    `HirExprKind::TensorEinsum { operands, inputs, output, extents }` is the Einstein-notation
    contraction beside them, and the one tensor node with no single receiver. The subscript
    string does not survive lowering: each letter is interned to an index into `extents`, which

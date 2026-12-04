@@ -769,6 +769,9 @@ pub enum TypeError {
         span: Span,
     },
 
+    #[error("`.gather` {reason}")]
+    TensorGatherInvalid { reason: String, span: Span },
+
     #[error(
         "`.split_at(at: {at})` splits past the end of the axis, whose extent is {extent}; `at` lies between 0 and the extent"
     )]
@@ -1970,6 +1973,7 @@ impl TypeError {
             | Self::TensorJoinInvalid { span, .. }
             | Self::TensorJoinArgNotConstant { span, .. }
             | Self::TensorSplitOutOfRange { span, .. }
+            | Self::TensorGatherInvalid { span, .. }
             | Self::TensorApplyNotCallable { span, .. }
             | Self::TensorApplyArity { span, .. }
             | Self::TensorApplyParamType { span, .. }

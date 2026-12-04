@@ -135,6 +135,15 @@ pub(crate) fn bind(
             None => match &sig.params[index].default {
                 Some(default) => defaults.push((index, default.clone())),
                 None if sig.omittable(index) => {}
+                // A positional-only parameter has no label to ask for: the call is short.
+                None if sig.params[index].name.is_none() => {
+                    return Err(ArgumentError::ArgumentCountMismatch {
+                        callee: callee.to_string(),
+                        expected: sig.params.len(),
+                        found: args.len(),
+                        span,
+                    });
+                }
                 None => {
                     return Err(ArgumentError::MissingArgumentLabel {
                         callee: callee.to_string(),

@@ -1791,6 +1791,15 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   borrowed read) and answers the pair of halves; on a dynamic axis the first half is `[at]` and
   the second `?`, checked at run time, and over an extent parameter `extent - at` is held at the
   instance.
+- **Gathers, in `type_checkers/tensor_gather.rs`.** `.gather(ids, axis:)` reaches
+  `check_gather` from the builtin arm, as `[ids]` or `[ids, axis]`. `ids` must be a tensor of
+  `i32` (`TensorGatherInvalid` names a scalar or another element type and the fix). Neither
+  operand is moved, and both may be borrowed. `axis:` is read by `join_axis` (a name, or an
+  integer counting from the end when negative) and is 0 when the call names none; a `[..S]`
+  splice on either side is refused as a join refuses it. The result is the receiver's shape with
+  the gathered axis replaced by the indices' axes, names included, and a name both sides give an
+  axis is refused. A literal gathered extent past `i32::MAX` is refused here; one over an extent
+  parameter at the instance, a dynamic one at run time. Each index is checked at run time.
 - **Functional traversals, in `type_checkers/tensor_apply.rs`.** `.map(f)`,
   `.zip(other, f)`, and `.reduce(init, f)` reach `check_tensor_apply` from
   `resolve_builtin_method`, matched on the REFERENT for the reason the reductions are: the

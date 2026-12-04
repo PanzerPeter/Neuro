@@ -684,9 +684,9 @@ function over its receiver like the other reductions, with no empty-run guard, a
 takes `&=` / `|=` / `^=` as a compound call. A maximal tree becomes one function over its leaves:
 `+ - * / % @`, the mask operators, `.select`, a tensor `.cast::<U>()` and a permuting shape cast take their operands as written, elementwise math, a
 slice, a `Tensor::concat` / `Tensor::stack` and an `einsum` with output letters only read theirs, so each takes another node of the
-tree or a leaf lent as `&leaf`. A reduction, a `.sort()` / `.argsort()` / `.topk()`, a full
+tree or a leaf lent as `&leaf`. A reduction, a `.gather`, a `.sort()` / `.argsort()` / `.topk()`, a full
 `einsum` and a `.map` / `.zip` / `.reduce` are each one function over their receiver (and
-`.zip`'s second tensor or `.reduce`'s seed). Parameters are the operands exactly as written (`&a`
+`.zip`'s second tensor, `.reduce`'s seed or a gather's indices). Parameters are the operands exactly as written (`&a`
 stays a borrow, `a` a move), except that a place an operation only reads (a binding, a field, an
 element, a deref) is passed as `&place`, which the LLVM backend lends through a cell holding its
 handle. A `.topk` function returns its values/indices tuple as is. A whole-tensor reduction, a
@@ -717,11 +717,12 @@ axis, so a dynamic axis is never stretched; a matrix product's rows come from th
 its columns from the right, and its batch axes from whichever has them. A permutation takes
 receiver axis `permutation[d]`, a reduction the receiver axes other than the reduced one, a sort
 or a map the receiver's own, a slice the `From` axes of its object, a join its parts' extents
-added up along a concat's axis and a dynamic part's extent along any other, and an `einsum` the operand
+added up along a concat's axis and a dynamic part's extent along any other, a gather its indices'
+axes where they replace the gathered one and its object's elsewhere, and an `einsum` the operand
 carrying the output letter. Each run-time check is emitted where the call evaluates its operands:
 a position or a constant range on a dynamic axis (`checked_position`, `dynamic_axis_check`), `.topk(k)`
-past a dynamic axis, and `.argmax` / `.argmin` over a dynamic axis longer than an `i32`
-position reaches (`guarded_operand`). The checks borrow the object, so an object that
+past a dynamic axis, and `.argmax` / `.argmin` over, or `.gather` along, a dynamic axis longer
+than an `i32` position reaches (`guarded_operand`). A gather's indices are checked in the body. The checks borrow the object, so an object that
 is a temporary is bound first (`outline_temporary_index`) and the checks read that binding.
 
 ### Dynamic extents (`extents.rs`)
@@ -947,6 +948,11 @@ compiler bug, not a diagnostic.
   half is `HirTensorAxis::From { start: at }` and `at <= extent` is checked first
   (`dynamic_axis_check`'s message). `at` past a static extent in a shape-generic instance is an
   `InstanceCheck` error.
+  `.gather(ids, axis:)` lives in `tensor_gather.rs`: the indices are lowered as a value, the axis
+  resolved as syntax (0 when the call names none), and the call becomes a
+  `HirExprKind::TensorGather` whose type is the receiver's shape and names with the gathered axis
+  replaced by the indices' shape and names. A gathered extent past `i32::MAX` in a shape-generic
+  instance is an `InstanceCheck` error.
   The functional traversals live in `tensor_apply.rs`: `.map(f)`, `.zip(other, f)` and
   `.reduce(init, f)` become one `HirExprKind::TensorApply` whose `kind` says which. Every
   argument is lowered as a VALUE here, unlike a reduction's axis, and the function is always

@@ -37,6 +37,9 @@ fn host_bodies(
                         mlir_backend::GuardKind::RemainderByZero => BodyGuardKind::RemainderByZero,
                         mlir_backend::GuardKind::ShiftOverflow => BodyGuardKind::ShiftOverflow,
                         mlir_backend::GuardKind::RangeStep => BodyGuardKind::RangeStep,
+                        mlir_backend::GuardKind::IndexOutOfBounds => {
+                            BodyGuardKind::IndexOutOfBounds
+                        }
                     },
                     offset: guard.offset,
                 })

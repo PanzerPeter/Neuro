@@ -102,6 +102,7 @@ Every one of these lowers for the host and for a GPU alike, except where noted.
 - **Sorts** (`.sort()`, `.argsort()`, `.topk()`): on the host, each run in turn, by LSD radix (a byte a pass) for an integer run of 256 or more and by a sequential bottom-up merge otherwise; a run of dynamic length makes that choice at run time. On a GPU, a stable bottom-up merge sort, one parallel `linalg.generic` per doubling of the block width, each point placed by a binary search. Any stable sort under one comparator gives the same order, so the algorithm is never observable.
 - **Elementwise math**: the `math` dialect op of each function's name, which the CPU pipeline turns into the same LLVM intrinsics the LLVM backend calls on a scalar.
 - **Slices and permutations**: a gather reading the source at each result position, and an input map.
+- **`.gather`**: one `linalg.generic` with no inputs whose body reads an index, checks it against the gathered axis through the status word, and reads the object only when it lies inside.
 - **`einsum`**: the matrix product's contracting shape, adding in its letters' order.
 - **Compound assignment**, on the host only: one `linalg.generic` over `memref`s whose destination is the `&mut` target's own buffer, so the update writes in place and nothing is copied.
 - **Traversals** (`.map`, `.zip`, `.reduce`), on the host only: one `linalg.generic` whose body calls the traversal's function through its function value, element by element in row-major order.

@@ -20,7 +20,7 @@ use crate::types::Type;
 
 /// What an out-of-range position reports. A slice's bounds are constants the type
 /// checker has already rejected, so only a position can fail here.
-const INDEX_OUT_OF_BOUNDS: &str = "tensor index out of bounds";
+pub(crate) const INDEX_OUT_OF_BOUNDS: &str = "tensor index out of bounds";
 
 impl<'ctx> CodegenContext<'ctx> {
     /// Lower `object[i0, i1, ...]` with every axis given a position: one element's load.

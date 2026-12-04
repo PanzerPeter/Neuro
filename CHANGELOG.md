@@ -11,6 +11,23 @@ means.
 
 ## [Unreleased]
 
+## [5.64.0] - 2026-12-04
+
+### Added
+
+- `t.gather(ids)` indexes a tensor by a tensor of `i32` indices: the rows `ids` names, laid out
+  in the shape of `ids`, so a `[V, D]` embedding table gathered by `[B, S]` token ids is
+  `[B, S, D]`. `.gather(ids, axis: k)` picks along any other axis, by position or by name.
+  Neither operand is moved, and the result keeps both sides' dimension names.
+- Each gathered index is checked on every build tier: one past the end, or a negative one, panics
+  with `tensor index out of bounds` at the call. Gathers run on device tensors and inside `@gpu`
+  bodies.
+
+### Fixed
+
+- Leaving out a positional-only argument of a builtin, as in `Tensor::concat(axis: 0)`, reported
+  "the '' argument must be named". It is now reported as a call with too few arguments.
+
 ## [5.63.0] - 2026-12-03
 
 ### Added
