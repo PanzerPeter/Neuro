@@ -33,7 +33,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
         }
 
         if let [TensorIndexArg::Position(_)] = indices.as_slice() {

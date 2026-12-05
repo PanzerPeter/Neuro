@@ -1,10 +1,9 @@
-// Tensor value construction and in-place update: nested-array-literal coercion, the six
+// Tensor value construction and in-place update: nested-array-literal coercion, the
 // `Tensor::<T, [...]>::ctor(...)` construction helpers, and the `*Assign` compound
 // assignment path.
 //
 // Reached from the array-literal arm of `check_expr`, the associated-call arm of
-// `check_call_expr`, and the compound-assignment arm of `check_stmt`. Adds methods to
-// the same `impl TypeChecker` block as the rest of `type_checkers`.
+// `check_call_expr`, and the compound-assignment arm of `check_stmt`.
 
 use super::TypeChecker;
 use super::resolution::NameSlot;
@@ -28,7 +27,8 @@ const CTOR_ZEROS: &str = "zeros";
 const CTOR_ONES: &str = "ones";
 /// The rank-2 identity matrix.
 const CTOR_IDENTITY: &str = "identity";
-/// The square masks whose element at row `i`, column `j` holds where `i >= j`, and `i <= j`.
+/// The square masks: `lower_triangle` holds `i >= j` at row `i`, column `j`, and
+/// `upper_triangle` holds `i <= j`.
 const CTOR_LOWER_TRIANGLE: &str = "lower_triangle";
 const CTOR_UPPER_TRIANGLE: &str = "upper_triangle";
 /// A normally distributed fill, `random_normal(mean:, std:)`.
@@ -66,9 +66,9 @@ impl TypeChecker {
     /// Report `operation` when any axis of `shape` is dynamic, and answer whether it did.
     ///
     /// The operations that build a buffer from literal data (a tensor literal, `Tensor::from`)
-    /// need every extent as a number, and funnel through here. A
-    /// dynamic axis is otherwise read at run time, and widening a static tensor into a
-    /// `?`-shaped type is what the axis is for, so that stays legal.
+    /// need every extent as a number, and funnel through here. A dynamic axis is otherwise
+    /// read at run time, and widening a static tensor into a `?`-shaped type is what the
+    /// axis is for, so that stays legal.
     pub(crate) fn reject_dynamic_extent(
         &mut self,
         shape: &[TensorAxis],

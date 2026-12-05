@@ -393,7 +393,6 @@ impl<'ctx> CodegenContext<'ctx> {
         }
     }
 
-    /// Assemble a `{ ptr, len }` slice value.
     fn slice_fat_pointer(
         &mut self,
         base: PointerValue<'ctx>,

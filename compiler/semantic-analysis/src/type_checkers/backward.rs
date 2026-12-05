@@ -136,8 +136,8 @@ fn backward_receiver(expr: &Expr) -> Option<&str> {
 
 /// The binding a `.grad()` or `.hessian()` value borrows from, when `ty` shows `expr`
 /// really is a derivative view, a shared borrow of a tensor, and not a user method that
-/// happens to share the name. A binding initialized with it holds that borrow, so the view blocks the
-/// `.zero_grad()` or `.backward()` that would release what it points at.
+/// happens to share the name. A binding initialized with it holds that borrow, so the view
+/// blocks the `.zero_grad()` or `.backward()` that would release what it points at.
 pub(crate) fn gradient_view_root(expr: &Expr, ty: &Type) -> Option<String> {
     let Type::Reference {
         inner,

@@ -15,10 +15,10 @@
 //!
 //! Three steps. [`tape::linearize`] flattens the body into single-operation bindings,
 //! keeping `if` and `while` as nested tapes, inlining every call to a user function, and
-//! marks which values depend on a differentiated parameter. [`sweep::forward`] emits those bindings again, reading every
-//! tensor operand through a borrow. [`sweep::reverse`] walks the tape backwards from a
-//! `1.0` seed at the loss, emitting each operation's adjoint rule ([`rules`]) and summing
-//! the adjoints of values used more than once.
+//! marking which values depend on a differentiated parameter. [`sweep::forward`] emits
+//! those bindings again, reading every tensor operand through a borrow. [`sweep::reverse`]
+//! walks the tape backwards from a `1.0` seed at the loss, emitting each operation's
+//! adjoint rule ([`rules`]) and summing the adjoints of values used more than once.
 //!
 //! At a point where the primal's control flow changes (a condition on the edge of
 //! switching, a trip count about to change) the derivative is that of the path the primal
@@ -153,8 +153,8 @@ impl GradParams {
 /// What a `@grad` function differentiates.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Wrt {
-    /// No `wrt:`: every mutably borrowed tensor parameter, which the checker required
-    /// every tensor parameter to be.
+    /// No `wrt:`: every mutably borrowed tensor parameter. The checker requires every
+    /// tensor parameter to be one.
     Tensors,
     /// A `wrt:` list: parameters by name, and tensors reached from the receiver.
     Listed {

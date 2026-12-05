@@ -183,7 +183,7 @@ impl TypeChecker {
                     Some(ty)
                 }
                 Literal::Boolean(_) => Some(Type::Bool),
-                Literal::Char(_) => Some(Type::Char), // Char literals have char type
+                Literal::Char(_) => Some(Type::Char),
                 // A literal is a view of read-only data, so where `&string` is expected it
                 // is that view directly, as a numeric literal takes its expected type.
                 Literal::String(_) => match expected {
@@ -362,7 +362,6 @@ impl TypeChecker {
                 ty
             }
 
-            // Struct-variant enum construction `E::V { field: expr, ... }`.
             Expr::EnumStructLiteral {
                 enum_name,
                 variant,
@@ -427,9 +426,7 @@ impl TypeChecker {
                 span,
             } => self.check_reference_expr(operand, *mutable, span, expected),
 
-            // Dereference `*operand`: the result is the referent type `T`. The
-            // operand must have a reference type; dereferencing anything else is an
-            // error. Reading through either `&T` or `&mut T` is permitted.
+            // Reading through either `&T` or `&mut T` is permitted; anything else is an error.
             Expr::Deref { operand, span } => self.check_deref_expr(operand, span),
 
             // A slice argument is read by the slice intrinsics and a `for` head carries
@@ -445,9 +442,6 @@ impl TypeChecker {
                 self.check_array_literal_expr(elements, span, expected)
             }
 
-            // Array indexing `object[index]`: the object is an array (or a
-            // borrow of one, auto-derefed per); the index is an integer; the
-            // result is the element type.
             Expr::Index {
                 object,
                 index,
@@ -474,21 +468,16 @@ impl TypeChecker {
                 span,
             } => self.check_array_rest_expr(array, *start, *exact, span),
 
-            // Tuple literal `(e0, e1, ...)`: each element is checked against the
-            // corresponding element type of an expected tuple annotation, when present.
             Expr::TupleLiteral { elements, .. } => {
                 self.check_tuple_literal_expr(elements, expected)
             }
 
-            // Tuple index `object.N`: the object must be a tuple (or a borrow of
-            // one); `N` must be within bounds; the result is the N-th element type.
             Expr::TupleIndex {
                 object,
                 index,
                 span,
             } => self.check_tuple_index_expr(object, *index, span),
 
-            // Pattern matching `match scrutinee { ... }`.
             Expr::Match {
                 scrutinee,
                 arms,

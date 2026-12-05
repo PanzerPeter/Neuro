@@ -17,8 +17,8 @@ const SELF_BINDING: &str = "self";
 
 /// The symbol a program function, method or closure is emitted under: its name behind a
 /// prefix holding a `.`, which no Neuro name and no C function can. A program's `exp` or
-/// `free` so never stands in for the C one the backend or LLVM's library calls reach. The
-/// root `main` keeps its name, since the C runtime enters the program there.
+/// `free` therefore cannot shadow the C functions the backend and LLVM's library calls
+/// reach. The root `main` keeps its name, since the C runtime enters the program there.
 pub(crate) fn program_symbol(name: &str) -> String {
     if name == "main" {
         name.to_string()
@@ -35,7 +35,6 @@ fn self_shared_by_pointer(method: &HirMethod, self_ty: Option<&Type>) -> bool {
 }
 
 impl<'ctx> CodegenContext<'ctx> {
-    /// Generate code for a function call
     /// Lower a free/associated function call. Returns `None` when the callee
     /// returns unit `()`. Such a call is valid only in statement position, where
     /// the result is discarded (see `codegen_call_dispatch`).
@@ -51,8 +50,8 @@ impl<'ctx> CodegenContext<'ctx> {
 
         let mut arg_values = Vec::new();
         let mut passed = Vec::new();
-        // An outlined tensor operation's body is built by MLIR, which reads a function
-        // value it is handed and gives back no count: the caller keeps its own.
+        // An expanded tensor body is MLIR's code. It reads a function value it is handed
+        // without taking ownership of it, so the caller keeps its own.
         let external = self.expanded_calls.contains_key(func_name);
         for (index, arg) in args.iter().enumerate() {
             let val = self.codegen_expr(arg)?;
@@ -328,8 +327,9 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Generate an LLVM function for a single method.
     ///
     /// The method is lowered to a free function under its mangled name
-    /// (`StructName__methodName`). For `&self` methods the struct is the first
-    /// parameter, named `self`, passed by value.
+    /// (`StructName__methodName`). The receiver is the first parameter, named `self`: it
+    /// is passed by address for `&mut self` and for `&self` on a struct or enum, and by
+    /// value otherwise.
     pub(crate) fn declare_method(
         &mut self,
         method: &HirMethod,
@@ -588,7 +588,6 @@ impl<'ctx> CodegenContext<'ctx> {
         self.current_function = Some(function);
         self.borrowed_self = false;
 
-        // Clear variables for new function scope
         self.variables.clear();
         self.variable_types.clear();
         // The local type environment is per-body; clear any entries left by a prior item.

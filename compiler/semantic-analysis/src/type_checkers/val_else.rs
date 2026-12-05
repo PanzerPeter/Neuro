@@ -101,9 +101,9 @@ impl TypeChecker {
         Some(())
     }
 
-    /// The type `else |name|` names, per the documented table: a `Result`'s `Err` payload,
-    /// nothing for an `Option` (whose failure variant carries none, reported), and
-    /// the untouched scrutinee for every other type.
+    /// The type `else |name|` binds: a `Result`'s `Err` payload, nothing for an `Option`
+    /// (whose failure variant carries no payload, so the binding is reported), and the
+    /// untouched scrutinee for every other type.
     fn else_binding_type(&mut self, ident: &Identifier, scrut_ty: &Type) -> Option<Type> {
         if matches!(scrut_ty, Type::Unknown) {
             return None;
@@ -153,9 +153,9 @@ pub(crate) fn stmt_diverges(stmt: &Stmt) -> bool {
                 && else_if_blocks.iter().all(|(_, block)| stmts_diverge(block))
                 && stmts_diverge(else_block)
         }
+        Stmt::Expr(expr) => expr_diverges(expr),
         // A nested `val-else` diverges only through its own else branch, which cannot
         // stand in for this one: the outer branch still falls through on a match.
-        Stmt::Expr(expr) => expr_diverges(expr),
         _ => false,
     }
 }

@@ -9,8 +9,8 @@
 // A store is judged by the place's type AND by the value's provenance. The type test
 // alone refused a value that never touched the arena, so `carries_no_arena` answers the
 // second half: it returns true only where the source *proves* the value carries no arena
-// memory. Everything it cannot prove is arena memory by assumption: the conservative
-// fallback the language rule demands, which fails toward the heap, never toward the arena.
+// memory. Everything it cannot prove is assumed to carry arena memory: a refusal is safe,
+// a missed escape is not.
 //
 // Provenance depends on where the backend emits the value, which is why the walk takes an
 // `Emission`. A store into a place that outlives the block is ROUTED: the backend emits
@@ -208,10 +208,9 @@ impl TypeChecker {
     /// Whether the source proves `value` holds no memory from any open pool's arena,
     /// given where the backend emits it.
     ///
-    /// False is the answer for everything not enumerated here, including every
-    /// expression shape a later phase might add: an allocation whose owner cannot be
-    /// proven belongs to the heap, never to the arena, so the unproven answer has to be
-    /// the one that keeps the value inside the block.
+    /// False is the answer for everything not enumerated here, including every expression
+    /// shape added later. An allocation whose owner is unproven may be the arena's, so
+    /// only a proof lets a value leave the block.
     fn carries_no_arena(&self, value: &Expr, emission: Emission) -> bool {
         match value {
             // A scalar literal carries no pointer, and a string literal's bytes live in
@@ -474,10 +473,8 @@ impl TypeChecker {
     /// a routed emission it can, because routing switches the arena off across the whole
     /// call site, including those inlined instructions.
     ///
-    /// Dynamic dispatch is the one case neither emission rescues, and the language rule names
-    /// it: the
-    /// callee is not known until runtime, so the compiler does not guess what it
-    /// allocates or who ends up owning it.
+    /// Dynamic dispatch is the one case neither emission rescues: the callee is not known
+    /// until runtime, so the compiler does not guess what it allocates or who owns it.
     fn callee_provenance_is_provable(&self, func: &Expr, emission: Emission) -> bool {
         // A function value runs a closure body, which may return one of its captures as it
         // stands; one the block built may have captured the block's arena memory.
@@ -663,9 +660,9 @@ impl TypeChecker {
     /// Write access is read from the signature, not from the callee's body: a `&mut`
     /// parameter, or a `&mut self` receiver, is the whole set of channels through which
     /// a callee can leave something behind in its caller. Whether the body actually
-    /// stores through one is not asked, for the same reason `off_arena` does not ask
-    /// what a callee allocates: an unproven answer has to be the one that keeps the
-    /// value inside the block.
+    /// stores through one is not asked, for the same reason `carries_no_arena` does not
+    /// ask what a callee allocates: an unproven answer has to keep the value inside the
+    /// block.
     fn retaining_places(&self, func: &Expr, args: &[Expr]) -> Vec<String> {
         let mut places = Vec::new();
         // The receiver is not in `args`; it rides inside a field-access callee. A declared
@@ -1273,9 +1270,9 @@ func main() -> i32 {{
         assert!(errs.is_empty(), "expected no errors, got {errs:?}");
     }
 
-    /// The prior rule read the place's type and nothing else, so a value the block never
-    /// allocated was refused along with one it did. A call to a declared function is
-    /// emitted as its own body outside every arena, which is provable from the source.
+    /// Judging by the place's type alone would refuse a value the block never allocated,
+    /// along with one it did. A call to a declared function is emitted as its own body
+    /// outside every arena, which the source proves.
     #[test]
     fn a_value_a_declared_function_built_may_cross_the_boundary() {
         let errs = errors(

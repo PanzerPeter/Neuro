@@ -159,12 +159,12 @@ fn import_item(rest: &str, exported: bool) -> Result<Item, String> {
     }))
 }
 
-/// The stub parser: each line is `func NAME`, `export func NAME`,
-/// `call QUALIFIER::MEMBER`, `bare NAME`, `local NAME` (a `val NAME = 0`), `param NAME: TYPE`, `import ...`,
-/// `export import ...`, `no_prelude`, `pat NAME(BIND)`, or `patbare NAME`: enough surface to drive
-/// every resolution rule. A `module NAME` or `export module NAME` line opens an inline
-/// block that runs to a matching `end`. `func` without `export` is private to its file, exactly as in real
-/// source.
+/// The stub parser: each line is `func NAME`, `export func NAME`, `call QUALIFIER::MEMBER`,
+/// `bare NAME`, `local NAME` (a `val NAME = 0`), `param NAME: TYPE`, `import ...`,
+/// `export import ...`, `no_prelude`, `pat NAME(BIND)`, or `patbare NAME`: enough surface to
+/// drive every resolution rule. A `module NAME` or `export module NAME` line opens an inline
+/// block that runs to a matching `end`. `func` without `export` is private to its file, as in
+/// real source.
 fn stub_parse(source: &str) -> Result<Vec<Item>, String> {
     let mut items = Vec::new();
     let mut calls = Vec::new();

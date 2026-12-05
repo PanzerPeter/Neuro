@@ -57,12 +57,10 @@ pub(crate) type OperandAxes = Option<Vec<Option<usize>>>;
 
 /// Build the body region of a function whose statements are all tensor arithmetic.
 ///
-/// `Ok(None)` is an ordinary answer rather than a failure: this path lowers the
-/// element-wise arithmetic the language defines on tensors and nothing else,
-/// because 2C's own decision keeps every scalar and every 2B tensor operation on
-/// the inkwell backend permanently. A body it cannot express leaves its function
-/// as the external declaration it already was, which is why the caller treats
-/// `None` as "declare".
+/// `Ok(None)` is an ordinary answer rather than a failure: scalar code and any tensor
+/// operation this path does not lower stay with the LLVM backend. A body it cannot
+/// express leaves its function as the external declaration it already was, which is
+/// why the caller treats `None` as "declare".
 ///
 /// A body whose integer arithmetic carries checks comes back with them, in the order their
 /// numbers count, and its block takes the status word they report through as its last
@@ -119,8 +117,8 @@ pub(crate) fn build_body<'c>(
         (built, lowering.into_sites())
     };
 
-    // A key numbers a body's checks in a fixed width, so a body with more stays the LLVM
-    // backend's.
+    // A check's site number has a fixed width (`MAX_SITES`), so a body with more checks
+    // stays with the LLVM backend.
     if !built || sites.len() > MAX_SITES {
         return Ok(None);
     }
@@ -670,8 +668,8 @@ pub(crate) fn widen_operand<'c, 'a>(
 /// disagreeing, or a batch axis that neither matches nor stretches. A `?` axis matches only the
 /// same `?` axis, which the frontend has already required.
 ///
-/// The frontend has already agreed all of that; it is re-derived here because a stage
-/// carries the rule it needs over the shared type rather than importing a sibling's.
+/// The frontend has already checked this. It is re-derived here rather than imported from a
+/// sibling stage.
 fn contraction_axes(
     left: &HirExpr,
     right: &HirExpr,
@@ -936,9 +934,8 @@ pub(crate) struct Generic<'c, 'a> {
 
 /// Assemble one `linalg.generic`, with `body` as its region.
 ///
-/// Every shape this crate emits goes through here (the element-wise operation, the
-/// zero fill, and the matrix product) because the three differ only in their maps,
-/// their iterators and their body, which are exactly the arguments.
+/// Every `linalg.generic` this crate emits goes through here: they differ only in
+/// their maps, their iterators and their body, which are exactly the arguments.
 pub(crate) fn generic_op<'c>(
     context: &'c Context,
     location: Location<'c>,
@@ -1027,8 +1024,8 @@ pub(crate) fn row_major<'c, 'a>(
     Ok(position)
 }
 
-/// Whether `element` is a half-precision float, which every operation but the element-wise
-/// ones computes in `f32` throughout and rounds back once.
+/// Whether `element` is a half-precision float. Contractions, reductions and math widen it to
+/// `f32`, compute there and round back once; plain element-wise arithmetic computes in the half.
 pub(crate) fn half_precision(element: &HirType) -> bool {
     matches!(element, HirType::F16 | HirType::BF16)
 }
@@ -1955,7 +1952,7 @@ mod tests {
 
     #[test]
     fn a_scalar_body_stays_a_declaration() {
-        // Scalar arithmetic is permanently the inkwell backend's, per 2C's decision.
+        // Scalar arithmetic stays on the LLVM backend.
         let program = HirProgram {
             items: vec![HirItem::Function(HirFunction {
                 result_extents: Vec::new(),

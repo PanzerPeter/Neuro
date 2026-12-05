@@ -1,6 +1,5 @@
 // Codegen for tensor construction and in-place update. A tensor value is a pointer to its
-// own DLPack handle
-// (`codegen/dlpack.rs`), whose `data` field addresses a flat, row-major
+// own DLPack handle (`codegen/dlpack.rs`), whose `data` field addresses a flat, row-major
 // `[d0*d1*... x T]` run of elements. Every node here therefore builds two things: the
 // handle it hands back, and the buffer it writes elements into.
 //
@@ -79,8 +78,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// handle *is* the tensor value, and the buffer is where elements are written. `dims` and
     /// `bytes` are as for [`alloc_dlpack_tensor`](CodegenContext::alloc_dlpack_tensor).
     ///
-    /// Every construction node routes through here, so there is exactly one place the
-    /// allocator is chosen, the hook 2D's arena replaces.
+    /// Every construction node routes through here, so the allocator is chosen in one place.
     pub(super) fn alloc_tensor(
         &mut self,
         tensor_ty: &Type,
@@ -456,8 +454,8 @@ impl<'ctx> CodegenContext<'ctx> {
     /// elements are already where the result wants them, so nothing is copied and the
     /// DLPack `data` pointer does not move. A permuting cast is computed in MLIR.
     ///
-    /// `extents` gives the run-time extent of each dynamic axis of the result, evaluated against
-    /// the receiver (operand 0) before its shape is rewritten.
+    /// `extents` gives the run-time extent of each dynamic axis of the result, evaluated
+    /// against the receiver (operand 0) before its shape is rewritten.
     pub(crate) fn codegen_tensor_redescribe(
         &mut self,
         receiver: &HirExpr,
@@ -500,9 +498,10 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Both the device and where the tensor lives now are run-time values, so the choice
     /// is made at run time: a tensor already where it is asked to go is left alone, and
     /// one elsewhere, another GPU included, has its elements copied into a buffer at the
-    /// destination and its old buffer released. Either way the result is the receiver's own handle, re-pointed at
-    /// the new buffer, so a transfer allocates no second tensor. The GPU runtime checks the
-    /// index, and aborts with a diagnostic when no usable GPU answers to it.
+    /// destination and its old buffer released. Either way the result is the receiver's own
+    /// handle, re-pointed at the new buffer, so a transfer allocates no second tensor. The
+    /// GPU runtime checks the index, and aborts with a diagnostic when no usable GPU answers
+    /// to it.
     ///
     /// The transfer hands ownership on: the receiver's drop flag is cleared here, or the
     /// one handle would be released twice.

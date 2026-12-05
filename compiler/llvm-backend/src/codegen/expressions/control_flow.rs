@@ -143,7 +143,6 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// Codegen a block expression: run stmts, return the last `Stmt::Expr`'s value.
     /// Emit a `pool { }` block: take the arena mark, emit the body with allocations
     /// routed to the bump path, sweep the `PoolAware` instances the body registered in
     /// reverse order, then restore the mark, which releases everything the body
@@ -216,6 +215,8 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
+    /// Codegen a block expression: run stmts, return the last `Stmt::Expr`'s value.
+    ///
     /// `yields` is false for a `void` block: nothing reads its tail, so the tail is emitted
     /// as a statement and a value it computes is released like any other discarded one.
     pub(crate) fn codegen_block_expr(

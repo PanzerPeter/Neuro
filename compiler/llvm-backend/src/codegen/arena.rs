@@ -24,9 +24,10 @@
 // What the arena does NOT capture is as important as what it does. An allocation made by
 // a callee belongs to whoever the callee gives it to, which this phase cannot prove, so
 // it stays an ordinary heap allocation, slower and never unsafe. Nor does the arena
-// capture a store whose place outlives the block: the language routes that allocation to the
-// heap, because the value is still reachable after the mark goes back. `route_store_off_arena`
-// is where the block's own bindings are told apart from the ones it inherited.
+// capture a store whose place outlives the block: the language routes that allocation to
+// the heap, because the value is still reachable after the mark goes back.
+// `route_store_off_arena` is where the block's own bindings are told apart from the ones
+// it inherited.
 
 use inkwell::module::Linkage;
 use inkwell::values::{BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue};
@@ -105,13 +106,13 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Emit `store` with the arena switched off when `place` reaches storage that
     /// outlives the innermost open `pool`.
     ///
-    /// The language rule: an allocation reachable from a value that outlives the block does not come
-    /// from the arena, because the mark restore at the closing brace would leave it
-    /// dangling. The whole store is emitted at depth zero rather than just its
+    /// The language rule: an allocation reachable from a value that outlives the block
+    /// does not come from the arena, because the mark restore at the closing brace would
+    /// leave it dangling. The whole store is emitted at depth zero rather than just its
     /// right-hand side: an address computation that allocates is reachable from the same
-    /// place, and a `PoolAware` value stored this way must take its own `Drop` rather
-    /// than the block's sweep. Inert outside a pool, and inert for a store into one of
-    /// the block's own bindings, which the arena still holds.
+    /// place, and a `PoolAware` value stored this way must take its own `Drop` rather than
+    /// the block's sweep. Inert outside a pool, and inert for a store into one of the
+    /// block's own bindings, which the arena still holds.
     pub(crate) fn store_outside_pool<T>(
         &mut self,
         place: &HirPlace,

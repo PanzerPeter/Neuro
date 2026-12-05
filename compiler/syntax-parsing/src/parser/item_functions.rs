@@ -42,7 +42,6 @@ impl Parser {
             });
         };
 
-        // Optional generic parameter list `<'a, T, U: Bound + Bound>`.
         let lifetime_mark = self.lifetime_scope.len();
         let (mut generics, lifetimes) = self.parse_generic_params()?;
 
@@ -55,7 +54,7 @@ impl Parser {
         self.skip_newlines();
 
         let return_type = if self.check(&TokenKind::Arrow) {
-            self.advance(); // consume '->'
+            self.advance();
             self.skip_newlines();
             // `-> ()` says what leaving the annotation out says.
             Some(self.parse_type()?).filter(|ty| !ty.is_unit())
@@ -189,7 +188,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             if self.trailing_comma_before(&TokenKind::RightParen) {
                 break;
             }
@@ -202,8 +201,8 @@ impl Parser {
     /// Returns two lists: the type/const parameters (which drive monomorphization) and
     /// the explicit lifetime names (`'a`), kept separate because a lifetime is a
     /// distinct namespace and does not monomorphize. Both are empty when no `<` follows.
-    /// Type-parameter bounds are recorded but not enforced this phase (no trait system);
-    /// lifetime parameters carry no bounds. An empty `<>` is rejected.
+    /// Type-parameter bounds are recorded here, not enforced; lifetime parameters carry
+    /// no bounds. An empty `<>` is rejected.
     pub(super) fn parse_generic_params(
         &mut self,
     ) -> ParseResult<(Vec<GenericParam>, Vec<Identifier>)> {
@@ -237,7 +236,7 @@ impl Parser {
                 if !self.check(&TokenKind::Comma) {
                     break;
                 }
-                self.advance(); // ','
+                self.advance();
                 if self.trailing_comma_before(&TokenKind::Greater) {
                     break;
                 }
@@ -248,7 +247,7 @@ impl Parser {
             // Its declared type follows a mandatory `:`.
             let is_const = self.check(&TokenKind::Const);
             if is_const {
-                self.advance(); // 'const'
+                self.advance();
                 self.skip_newlines();
             }
 
@@ -283,7 +282,7 @@ impl Parser {
                 // Optional trait bounds on a type parameter: `T: A + B`, each optionally
                 // constraining an associated type as `A<Item = i32>`.
                 if self.check(&TokenKind::Colon) {
-                    self.advance(); // ':'
+                    self.advance();
                     self.skip_newlines();
                     (bounds, end_span) = self.parse_trait_bounds()?;
                 }
@@ -310,7 +309,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // ','
+            self.advance();
             if self.trailing_comma_before(&TokenKind::Greater) {
                 break;
             }
@@ -329,7 +328,7 @@ impl Parser {
     /// Parse an optional `where` clause, terminated by the following `{`.
     ///
     /// Each comma-separated item is either a **trait bound** (`T: A + B`, folded into the
-    /// matching generic parameter's `bounds` and left unenforced this phase) or a **value
+    /// matching generic parameter's `bounds`) or a **value
     /// predicate**: a boolean expression over const parameters (`N > 0`) returned for
     /// per-instantiation checking. Returns an empty vector when no `where` follows.
     pub(super) fn parse_where_clause(
@@ -339,7 +338,7 @@ impl Parser {
         if !self.check(&TokenKind::Where) {
             return Ok(Vec::new());
         }
-        self.advance(); // 'where'
+        self.advance();
         self.skip_newlines();
 
         let mut predicates: Vec<Expr> = Vec::new();
@@ -372,7 +371,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // ','
+            self.advance();
             self.skip_newlines();
         }
 
@@ -388,7 +387,7 @@ impl Parser {
             if !self.check(&TokenKind::Plus) {
                 return Ok((bounds, end_span));
             }
-            self.advance(); // '+'
+            self.advance();
             self.skip_newlines();
         }
     }
@@ -464,11 +463,10 @@ impl Parser {
 
         let self_param = self.try_parse_self_param()?;
 
-        // If there was a self param and more params follow, consume the comma separator.
         if self_param.is_some() {
             self.skip_newlines();
             if self.check(&TokenKind::Comma) {
-                self.advance(); // consume ','
+                self.advance();
                 self.skip_newlines();
             }
         }
@@ -480,7 +478,7 @@ impl Parser {
 
         let lifetimes_before = self.named_lifetimes;
         let return_type = if self.check(&TokenKind::Arrow) {
-            self.advance(); // consume '->'
+            self.advance();
             self.skip_newlines();
             // `-> ()` says what leaving the annotation out says.
             Some(self.parse_type()?).filter(|ty| !ty.is_unit())
@@ -529,27 +527,26 @@ impl Parser {
     pub(super) fn try_parse_self_param(&mut self) -> ParseResult<Option<SelfParam>> {
         match self.peek_kind() {
             Some(TokenKind::SelfLower) => {
-                self.advance(); // consume 'self'
+                self.advance();
                 Ok(Some(SelfParam::Owned))
             }
             // `&self` or `&mut self`
             Some(TokenKind::Amp) => {
-                // Peek ahead to confirm this is a self/mut-self param, not a
-                // regular reference type (reference types are not yet in the grammar,
-                // but we guard against future ambiguity).
+                // Peek past the `&` so only `&self` and `&mut self` are taken here. Any other
+                // `&` is a reference type, left for the type parser.
                 let next = self.tokens.get(self.current + 1).map(|t| &t.kind);
                 match next {
                     Some(TokenKind::SelfLower) => {
-                        self.advance(); // consume '&'
-                        self.advance(); // consume 'self'
+                        self.advance();
+                        self.advance();
                         Ok(Some(SelfParam::Ref))
                     }
                     Some(TokenKind::Mut) => {
                         let after_mut = self.tokens.get(self.current + 2).map(|t| &t.kind);
                         if matches!(after_mut, Some(TokenKind::SelfLower)) {
-                            self.advance(); // consume '&'
-                            self.advance(); // consume 'mut'
-                            self.advance(); // consume 'self'
+                            self.advance();
+                            self.advance();
+                            self.advance();
                             Ok(Some(SelfParam::RefMut))
                         } else {
                             Ok(None)

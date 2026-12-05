@@ -1,5 +1,3 @@
-// Expression nodes
-
 use shared_types::{FormatSpec, Literal, Span};
 
 use ast_types::{BinaryOp, UnaryOp};

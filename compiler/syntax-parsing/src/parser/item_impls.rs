@@ -37,7 +37,7 @@ impl Parser {
 
         self.skip_newlines();
         let (trait_name, type_name, (type_args, type_lifetimes)) = if self.check(&TokenKind::For) {
-            self.advance(); // consume `for`
+            self.advance();
             self.skip_newlines();
             let ty = self.consume_path_name("struct name")?;
             let ty_args = self.parse_optional_type_args()?;
@@ -47,7 +47,6 @@ impl Parser {
         };
 
         self.skip_newlines();
-        // Optional impl-level `where` clause before the method block.
         let where_predicates = self.parse_where_clause(&mut generics)?;
         self.skip_newlines();
         self.consume(TokenKind::LeftBrace, "'{'")?;
@@ -111,7 +110,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
         }
         self.consume(TokenKind::Greater, "'>' to close type arguments")?;
@@ -140,7 +139,7 @@ impl Parser {
     /// or a **default** method (signature followed by a `{ ... }` block). An associated
     /// type is declared as a bare `type Name`: the trait names the member, each
     /// implementor binds it with `type Name = T`. Traits carry no generic parameters of
-    /// their own this phase.
+    /// their own.
     pub(crate) fn parse_trait_def(&mut self) -> ParseResult<TraitDef> {
         let start = self.consume(TokenKind::Trait, "'trait'")?;
         self.skip_newlines();
@@ -148,7 +147,7 @@ impl Parser {
         self.skip_newlines();
         let mut supertraits = Vec::new();
         if self.check(&TokenKind::Colon) {
-            self.advance(); // ':'
+            self.advance();
             self.skip_newlines();
             (supertraits, _) = self.parse_trait_bounds()?;
             self.skip_newlines();

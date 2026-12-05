@@ -33,9 +33,9 @@ impl Lowerer {
     }
 
     /// Resolve a type annotation, tracking whether it sits directly behind a reference.
-    /// The flag matters only for `dyn Trait`, which is unsized and valid solely
-    /// as a reference referent; the checker has already rejected any other placement,
-    /// so an unreferenced `dyn` here is an internal inconsistency.
+    /// The flag matters for the unsized `dyn Trait` and `[T]`, which are valid solely as a
+    /// reference referent; the checker has already rejected any other placement, so an
+    /// unreferenced one here is an internal inconsistency.
     fn resolve_type_ctx(
         &mut self,
         ty: &ast_types::Type,

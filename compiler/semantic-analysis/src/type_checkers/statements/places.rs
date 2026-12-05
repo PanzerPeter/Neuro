@@ -542,9 +542,9 @@ impl TypeChecker {
         self.hold_written_borrows(&root, through_reference, value, value_ty, span);
     }
 
-    /// Make the storage a write into `root` lands in hold what `value` borrows: `root` itself,
-    /// or, through a reference, what that reference borrows and the caller's storage behind a
-    /// parameter, `self` or a copy of one.
+    /// Make the storage a write into `root` lands in hold what `value` borrows: `root`
+    /// itself, or, through a reference, what that reference borrows and the caller's
+    /// storage behind a parameter, `self` or a copy of one.
     fn hold_written_borrows(
         &mut self,
         root: &str,

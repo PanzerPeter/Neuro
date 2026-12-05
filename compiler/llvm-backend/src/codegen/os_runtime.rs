@@ -26,10 +26,10 @@ use crate::types::{CollectionKind, Type};
 
 const OS_RUNTIME_IR: &str = include_str!("os_runtime.ll");
 
-/// What every standard-library function's name holds except the prelude's, whose names stay
-/// bare: the prefix of a library function, and part of a prelude method instantiated over a
-/// library type (`Result$g_..std::fs::..__is_ok`). Only these are pruned: a prelude function
-/// can be named by a vtable the program never builds a value for, and is small.
+/// Marks a standard-library function's name. Prelude names stay bare, so only names holding
+/// this prefix are pruned, including prelude methods instantiated over a library type
+/// (`Result$g_..std::fs::..__is_ok`). A prelude function is kept because a vtable may name
+/// it without the program ever building a value for it, and it is small.
 const LIBRARY_PREFIX: &str = "std::";
 
 /// The intrinsics, by the name a library body calls them with, and the runtime entry each

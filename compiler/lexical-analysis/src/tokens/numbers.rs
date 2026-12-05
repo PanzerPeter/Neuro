@@ -19,7 +19,6 @@ fn strip_separators(digits: &str) -> Cow<'_, str> {
     }
 }
 
-/// Helper function to parse float literals
 pub(super) fn parse_float(lex: &mut logos::Lexer<TokenKind>) -> Result<f64, LexError> {
     let slice = strip_separators(lex.slice());
     slice.parse::<f64>().map_err(|_| LexError::InvalidNumber {
@@ -52,7 +51,6 @@ pub(crate) fn split_tuple_indices(slice: &str, start: usize) -> Option<[Token; 3
     ])
 }
 
-/// Helper function to parse decimal integer literals
 pub(super) fn parse_decimal(lex: &mut logos::Lexer<TokenKind>) -> Result<u64, LexError> {
     let slice = strip_separators(lex.slice());
     slice.parse::<u64>().map_err(|_| LexError::InvalidNumber {
@@ -61,27 +59,24 @@ pub(super) fn parse_decimal(lex: &mut logos::Lexer<TokenKind>) -> Result<u64, Le
     })
 }
 
-/// Helper function to parse binary integer literals
 pub(super) fn parse_binary(lex: &mut logos::Lexer<TokenKind>) -> Result<u64, LexError> {
-    let slice = strip_separators(&lex.slice()[2..]); // Skip "0b" prefix
+    let slice = strip_separators(&lex.slice()[2..]);
     u64::from_str_radix(&slice, 2).map_err(|_| LexError::InvalidNumber {
         text: lex.slice().to_string(),
         span: Span::new(lex.span().start, lex.span().end),
     })
 }
 
-/// Helper function to parse octal integer literals
 pub(super) fn parse_octal(lex: &mut logos::Lexer<TokenKind>) -> Result<u64, LexError> {
-    let slice = strip_separators(&lex.slice()[2..]); // Skip "0o" prefix
+    let slice = strip_separators(&lex.slice()[2..]);
     u64::from_str_radix(&slice, 8).map_err(|_| LexError::InvalidNumber {
         text: lex.slice().to_string(),
         span: Span::new(lex.span().start, lex.span().end),
     })
 }
 
-/// Helper function to parse hexadecimal integer literals
 pub(super) fn parse_hex(lex: &mut logos::Lexer<TokenKind>) -> Result<u64, LexError> {
-    let slice = strip_separators(&lex.slice()[2..]); // Skip "0x" prefix
+    let slice = strip_separators(&lex.slice()[2..]);
     u64::from_str_radix(&slice, 16).map_err(|_| LexError::InvalidNumber {
         text: lex.slice().to_string(),
         span: Span::new(lex.span().start, lex.span().end),
@@ -96,7 +91,7 @@ pub(super) fn parse_hex(lex: &mut logos::Lexer<TokenKind>) -> Result<u64, LexErr
 pub(super) fn parse_char(lex: &mut logos::Lexer<TokenKind>) -> Result<char, LexError> {
     let slice = lex.slice();
     let span = Span::new(lex.span().start, lex.span().end);
-    let content = &slice[1..slice.len() - 1]; // Strip the surrounding single quotes
+    let content = &slice[1..slice.len() - 1];
     let mut chars = content.chars();
 
     let invalid = |inner: &str| LexError::InvalidCharLiteral {
@@ -144,7 +139,7 @@ pub(super) fn parse_int_suffix(suffix: &str) -> IntSuffix {
         "u16" => IntSuffix::U16,
         "u32" => IntSuffix::U32,
         "u64" => IntSuffix::U64,
-        // Safety: the regex only admits the eight suffixes above.
+        // The logos regex only admits the eight suffixes above.
         _ => unreachable!("unexpected suffix '{}'", suffix),
     }
 }
@@ -231,7 +226,7 @@ pub(super) fn parse_fractional_float_suffix(
         text: raw.to_string(),
         span: Span::new(lex.span().start, lex.span().end),
     };
-    // Safety: the regex only admits the four recognized suffixes.
+    // The logos regex only admits the four recognized suffixes, so a miss is unreachable.
     let (digits, suffix) = split_float_suffix(raw).ok_or_else(invalid)?;
     let value = strip_separators(digits)
         .parse::<f64>()
@@ -243,7 +238,7 @@ pub(super) fn parse_hex_suffix(
     lex: &mut logos::Lexer<TokenKind>,
 ) -> Result<IntegerSuffixToken, LexError> {
     let raw = lex.slice();
-    // Skip "0x" prefix; find first alphabetic that is NOT a hex digit (a-f/A-F)
+    // a-f are hex digits here, so the suffix starts at the first other letter.
     let after_prefix = &raw[2..];
     let suffix_start = after_prefix
         .find(|c: char| c.is_alphabetic() && !matches!(c, 'a'..='f' | 'A'..='F'))

@@ -23,8 +23,8 @@ use super::device_memory::{
 };
 use super::extents::ExtentOperand;
 
-/// The GPU runtime ABI a device body calls, over CUDA and over HIP, one of them linked in
-/// with the first set of device bodies. See `gpu_runtime.c`, the provenance of both.
+/// The GPU runtime a device body calls, in its CUDA or its HIP form. Only the vendor's
+/// form is linked in. Both are generated from `gpu_runtime.c`.
 const CUDA_RUNTIME_IR: &str = include_str!("gpu_runtime.ll");
 const HIP_RUNTIME_IR: &str = include_str!("gpu_runtime_hip.ll");
 
@@ -93,8 +93,9 @@ impl<'ctx> CodegenContext<'ctx> {
     ///
     /// `symbol` takes MLIR's calling convention: each tensor as an exploded row-major
     /// `memref` descriptor, each scalar as itself, and the result as one more descriptor
-    /// after them (one per tensor of a tuple result), naming a buffer this side allocates. The function keeps Neuro's own
-    /// ABI around it, so no caller can tell which backend computed the body.
+    /// after them (one per tensor of a tuple result), naming a buffer this side allocates.
+    /// The function keeps Neuro's own ABI around it, so no caller can tell which backend
+    /// computed the body.
     ///
     /// Ownership is the ordinary function's: a by-value tensor parameter was moved in,
     /// so it is released once the body has read it, and a `&Tensor` one is only read.

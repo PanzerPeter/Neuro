@@ -407,7 +407,7 @@ impl TypeChecker {
             });
             return;
         }
-        // A name passed to the type's extent is a size parameter, so it has the bare form.
+        // The type's extent parameter takes a size parameter, so a const one is refused here.
         for declared in declared
             .iter()
             .filter(|g| matches!(g.kind, ast_types::GenericParamKind::Extent))

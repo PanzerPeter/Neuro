@@ -234,8 +234,9 @@ impl<'ctx> CodegenContext<'ctx> {
             )));
         };
 
-        // The value first (the language evaluates it before the place): when the holder is an element of a `Vec`, the value
-        // may grow that `Vec` and free the buffer an address taken earlier points into.
+        // The value first, as the language evaluates it before the place. When the holder is
+        // an element of a `Vec`, the value may grow that `Vec` and free the buffer an address
+        // taken earlier points into.
         let val = self.codegen_expr(value)?;
         let Some(holder_slot) = self.held_place_ptr(object)? else {
             return Err(CodegenError::UnsupportedType(format!(

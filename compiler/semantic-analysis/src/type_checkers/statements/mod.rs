@@ -986,8 +986,9 @@ impl TypeChecker {
                     if self.yields_scope_bound_closure(init_expr) {
                         self.symbols.mark_scope_bound(&holder);
                     }
-                    // A `mut` loss could be reassigned, and the `.backward()` would then
-                    // run the derivative of a call its value no longer came from.
+                    // Only an immutable binding holds the call's borrows: a `mut` loss may be
+                    // reassigned, and `.backward()` would then differentiate a call its value
+                    // no longer came from.
                     if !*mutable {
                         self.hold_grad_call_borrows(&holder, &name.name, init_expr);
                     }
@@ -1065,7 +1066,6 @@ impl TypeChecker {
                 else_block,
                 span: _,
             } => {
-                // Check condition is boolean - no type inference needed (must be bool)
                 if let Some(cond_ty) = self.check_expr(condition, Some(&Type::Bool))
                     && !matches!(cond_ty, Type::Unknown)
                     && !cond_ty.is_bool()

@@ -1,5 +1,3 @@
-// Statement AST nodes
-
 use shared_types::{Identifier, Span};
 
 use super::expressions::{BinaryOp, Expr, Pattern, TensorIndexArg};

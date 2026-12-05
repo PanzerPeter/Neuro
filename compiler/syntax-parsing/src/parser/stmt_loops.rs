@@ -22,7 +22,7 @@ impl Parser {
     ) -> ParseResult<Stmt> {
         self.skip_newlines();
         if self.check(&TokenKind::Val) {
-            self.advance(); // consume 'val'
+            self.advance();
             return self.parse_while_val(start_span, label);
         }
 
@@ -215,7 +215,7 @@ impl Parser {
             return Ok((None, self.parse_loop_variable()?));
         }
 
-        self.advance(); // consume '('
+        self.advance();
         self.skip_newlines();
         let index = self.parse_loop_variable()?;
         self.skip_newlines();
@@ -790,10 +790,8 @@ mod tests {
         ));
     }
 
-    /// The second pair-yielding head. Unlike `.enumerate()` the call stays in the tree:
-    /// it is an intrinsic on the receiver, resolved by the passes downstream.
-    /// `.rev()` is peeled off the range the way `.enumerate()` is, so no pass
-    /// downstream meets a method call on a value ranges do not have.
+    /// `.rev()` on a range literal folds into the range loop, so no pass downstream
+    /// meets a method call on a value ranges do not have.
     #[test]
     fn a_reversed_range_stays_a_range_loop() {
         let Stmt::ForRange {

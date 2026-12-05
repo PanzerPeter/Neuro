@@ -160,9 +160,9 @@ impl Lowerer {
             .insert(def.name.name.clone(), Rc::new(def.clone()));
     }
 
-    /// Resolve an enum's variants and payload field types into the lowering table
-    /// Mirrors the checker's registration; payload-type Copy/scalar
-    /// validation is the checker's job and not repeated here.
+    /// Resolve an enum's variants and payload types into the lowering table. Mirrors the
+    /// checker's registration; payload validation (Copy, scalar) is the checker's job and
+    /// is not repeated here.
     pub(super) fn register_enum(&mut self, def: &EnumDef) -> Result<(), LoweringError> {
         let variants = self.resolve_variants(def)?;
         self.enums.insert(def.name.name.clone(), variants);
@@ -320,9 +320,9 @@ impl Lowerer {
             if method.self_param == Some(SelfParam::RefMut) {
                 self.mut_self_method_names.insert(method.name.name.clone());
             }
-            // An owned `self` on a `Copy` receiver is valid for operator-trait methods
-            // The checker already rejected it on any non-`Copy` type, so every
-            // owned-`self` method reaching lowering is sound and is registered normally.
+            // An owned `self` on a `Copy` receiver is valid for operator-trait methods. The
+            // checker already rejected it on any non-`Copy` type, so every owned-`self`
+            // method reaching lowering is sound and is registered normally.
             let mangled = format!("{}__{}", struct_name, method.name.name);
             let self_ty = self.impl_target_type(struct_name)?;
             // A template has no signature until a call fixes its own parameters.

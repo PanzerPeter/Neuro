@@ -8,7 +8,7 @@ use crate::{Lowerer, LoweringError};
 
 impl Lowerer {
     /// Lower each hole to a typed expression, normalizing a spec-less hole to
-    /// [`FormatSpec::default`] so backends see one shape for every hole.
+    /// [`shared_types::FormatSpec::default`] so backends see one shape for every hole.
     ///
     /// A hole is lowered with no expected type: its own expression decides its
     /// type, and the rendering is chosen from that.

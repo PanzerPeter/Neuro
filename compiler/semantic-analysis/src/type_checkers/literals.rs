@@ -32,13 +32,13 @@ impl TypeChecker {
             Type::U16 => (0, u16::MAX as i128),
             Type::U32 => (0, u32::MAX as i128),
             Type::U64 => (0, u64::MAX as i128),
-            _ => return false, // Not an integer type
+            _ => return false,
         };
         value >= min && value <= max
     }
 
-    /// Infer the type of an integer literal based on expected type
-    /// Returns the inferred type and whether it's valid
+    /// Infer the type of an integer literal from its expected type, defaulting to `i32`.
+    /// An out-of-range value is recorded and answers `Unknown`.
     pub(crate) fn infer_integer_type(
         &mut self,
         value: i128,
@@ -61,12 +61,10 @@ impl TypeChecker {
                 });
                 return Type::Unknown;
             }
-            // If expected type is an integer type, try to use it
             if exp_ty.is_integer() {
                 if self.check_integer_range(value, exp_ty) {
                     return exp_ty.clone();
                 } else {
-                    // Value doesn't fit in expected type
                     self.record_error(TypeError::IntegerLiteralOutOfRange {
                         value,
                         ty: exp_ty.clone(),
@@ -77,12 +75,10 @@ impl TypeChecker {
             }
         }
 
-        // No expected type or expected type is not integer: default to i32
-        // Also validate that the value fits in i32
+        // Without an integer expectation the literal is an `i32`, so it must fit one.
         if self.check_integer_range(value, &Type::I32) {
             Type::I32
         } else {
-            // Value doesn't fit in default i32, report an error
             self.record_error(TypeError::IntegerLiteralOutOfRange {
                 value,
                 ty: Type::I32,
@@ -110,10 +106,10 @@ impl TypeChecker {
     }
 
     /// Refuse a float literal whose value rounds past its type's largest finite value (to
-    /// infinity, or for `f8e4m3` to its NaN pattern), as an integer
-    /// literal that does not fit is refused: the programmer wrote a number, not `inf`.
-    /// The lexer parses every float literal as an `f64`, so one past `f64`'s range has
-    /// already become infinite; the narrower types round from that `f64`.
+    /// infinity, or for `f8e4m3` to its NaN pattern). Like an integer literal that does not
+    /// fit, it is an error: the programmer wrote a number, not `inf`. The lexer parses every
+    /// float literal as an `f64`, so one past `f64`'s range has already become infinite; the
+    /// narrower types round from that `f64`.
     pub(crate) fn check_float_range(&mut self, value: f64, ty: &Type, span: Span) {
         let magnitude = value.abs();
         let overflows = match ty {

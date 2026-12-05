@@ -1,4 +1,4 @@
-//! Enum construction: variant lookup, payload typing, and the four literal shapes.
+//! Enum construction: variant lookup, payload typing, and the unit, tuple and struct forms.
 //!
 //! Reached from the `lower_expr_uncoerced` dispatch in this module's `mod.rs`.
 //! Every file here adds methods to the same `impl Lowerer` block.

@@ -154,8 +154,8 @@ impl<'ctx> CodegenContext<'ctx> {
             ));
         };
         let elem_llvm = self.get_any_llvm_type(&element)?;
-        // The value first (the language evaluates it before the place): it may reassign the tensor, releasing the buffer a
-        // data pointer read before it would still address.
+        // The value is evaluated first, as the language orders it before the place. It may
+        // reassign the tensor, releasing the buffer a data pointer read earlier would still address.
         let val = self.codegen_expr(value)?;
         let val = self.coerce_if_needed(val, elem_llvm, &element)?;
         let handle = self.tensor_receiver_handle(object, &source_ty)?;

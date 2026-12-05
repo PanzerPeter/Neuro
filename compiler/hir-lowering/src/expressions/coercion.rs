@@ -111,9 +111,9 @@ pub(super) fn is_string_view(ty: &HirType) -> bool {
     matches!(ty, HirType::Reference { inner, mutable: false } if matches!(**inner, HirType::String))
 }
 
-/// The scalar value a match-pattern literal denotes, as the low bits of an `i64`
-/// Integers as-is, `bool` as 0/1, `char` as its Unicode scalar value. Float
-/// and string literals are not matchable (the checker rejects them before lowering).
+/// The scalar value a match-pattern literal denotes, as the low bits of an `i64`: integers
+/// as-is, `bool` as 0/1, `char` as its Unicode scalar value. Float and string literals are
+/// not matchable (the checker rejects them before lowering).
 pub(super) fn literal_scalar(lit: &Literal) -> Result<i64, LoweringError> {
     match lit {
         Literal::Integer(n, _) => Ok(*n as i64),
@@ -126,7 +126,7 @@ pub(super) fn literal_scalar(lit: &Literal) -> Result<i64, LoweringError> {
 }
 
 /// The result type of a binary operator given its operand types. Comparisons and
-/// logical operators yield `bool`; `+` on two strings yields a new owned `string`
+/// logical operators yield `bool`; `+` on two strings yields a new owned `string`.
 /// Other arithmetic and bitwise operators yield the left operand's type.
 pub(super) fn binary_result_type(
     op: BinaryOp,
@@ -239,18 +239,18 @@ fn tensor_parts(ty: &HirType) -> Option<(&HirType, &[Option<usize>], &AxisNames)
     }
 }
 
-/// The freshly allocated result of an element-wise tensor operator.
-///
-/// The checker has already accepted the operands, so the join here re-derives the shape
-/// it settled rather than re-deciding it: a stage carries the rule it needs over the
-/// shared type instead of importing a sibling's. A pair that does not join is therefore
-/// a compiler bug and answers `UnsupportedOperand`, not a diagnostic.
 /// The broadcast join of two operand types, at least one a tensor, as a tensor of the left
 /// one's element: the shape an element-wise operation over both writes.
 pub(crate) fn broadcast_type(left: &HirType, right: &HirType) -> Result<HirType, LoweringError> {
     tensor_result_type(BinaryOp::Add, left, right)
 }
 
+/// The freshly allocated result of an element-wise tensor operator.
+///
+/// The checker has already accepted the operands, so the join here re-derives the shape
+/// it settled rather than re-deciding it: a stage carries the rule it needs over the
+/// shared type instead of importing a sibling's. A pair that does not join is therefore
+/// a compiler bug and answers `UnsupportedOperand`, not a diagnostic.
 fn tensor_result_type(
     op: BinaryOp,
     left: &HirType,

@@ -53,8 +53,8 @@ impl Refused {
 
 type Lowered<T> = Result<T, Refused>;
 
-/// The MLIR spelling of a scalar a kernel computes with. `f16` / `bf16` carry no
-/// arithmetic in the HIR, so a kernel has nothing to do with one.
+/// The MLIR spelling of a scalar a kernel computes with. `f16` and `bf16` have none here,
+/// so a kernel that uses one is refused.
 pub(crate) fn scalar_type(ty: &HirType) -> Option<&'static str> {
     Some(match ty {
         HirType::I8 | HirType::U8 => "i8",

@@ -1,5 +1,3 @@
-// Lexical error definitions
-
 use shared_types::Span;
 use thiserror::Error;
 

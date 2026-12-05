@@ -204,14 +204,10 @@ impl<'ctx> CodegenContext<'ctx> {
     /// unsigned magnitude in `radix`, prefixed by the ASCII byte `sign` unless that
     /// byte is zero.
     ///
-    /// This used to go through `snprintf`, twice: once against `(NULL, 0)` to learn the
-    /// rendered length and once more to render it. That is two traversals of a printf
-    /// format string, two variadic calls, and a locale consultation to turn an integer
-    /// into at most twenty digits, and it dominated the cost of every interpolated
-    /// hole, which is the most common thing a Neuro program does with a number. The
-    /// digits are produced directly here instead: one pass, no probe, and the divisor
-    /// is a compile-time constant per radix, so instruction selection turns it into a
-    /// multiply-and-shift rather than a hardware division.
+    /// The digits are produced directly rather than through `snprintf`, which needs a
+    /// probe call for the length and a second call to render, and a locale lookup. An
+    /// integer hole is the most common number rendering, so this path is hot. The divisor
+    /// is a constant per radix, so it becomes a multiply-and-shift, not a division.
     ///
     /// The caller supplies the magnitude and the sign byte separately because the
     /// checker has already narrowed what can reach here: `+` is rejected on unsigned
@@ -407,15 +403,12 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(func)
     }
 
-    /// Render `value` through `snprintf` into a fresh, exactly-sized buffer.
+    /// Render `value` into a fresh, exactly-sized buffer.
     ///
-    /// `snprintf` returns the length it *would* have written whatever it was given, so
-    /// one call into a scratch buffer large enough for every conversion the format
-    /// mini-language admits yields both the text and its length. The obvious
-    /// alternative (a `(NULL, 0)` probe call for the length, then a second call to
-    /// render) costs two traversals of the format string and two `double`-to-decimal
-    /// conversions for one result, and float rendering is hot enough in a language that
-    /// prints numbers for a living to be worth the stack.
+    /// `snprintf` returns the length it *would* have written, so one call into a scratch
+    /// buffer sized for every conversion the format mini-language admits yields both the
+    /// text and its length. A `(NULL, 0)` probe first would cost a second format traversal
+    /// and a second `double`-to-decimal conversion.
     ///
     /// The oversize branch exists so correctness never rests on
     /// [`SCRATCH_TEXT_BYTES`] being a large enough guess: when the render did not fit,

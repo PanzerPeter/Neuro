@@ -1,5 +1,3 @@
-// Top-level item nodes
-
 use shared_types::Span;
 
 use crate::expressions::HirExpr;

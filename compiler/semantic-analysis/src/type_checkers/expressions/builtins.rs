@@ -261,8 +261,6 @@ impl TypeChecker {
             // Text to number. Reads the receiver and keeps nothing of it, so it registers
             // no borrow.
             (Type::String, PARSE_METHOD) => Some(self.check_parse(type_args, args, call_span)),
-            // Array length, the compile-time `N` of `[T; N]`. Auto-derefs through
-            // a borrow of an array (`&[T; N]`). Takes no arguments and yields `u64`.
             // `.chars()`: the codepoint iterator. Nullary, and a borrow rather
             // than a move: the iterator holds a view into the receiver's UTF-8 bytes, so
             // it registers the same transient borrow `.slice` does.
@@ -298,6 +296,8 @@ impl TypeChecker {
                 self.check_char_at_arg(args, call_span);
                 Some(Type::Char)
             }
+            // Array length, the compile-time `N` of `[T; N]`. Auto-derefs through
+            // a borrow of an array (`&[T; N]`). Takes no arguments and yields `u64`.
             (Type::Array { .. }, "len") => {
                 if !args.is_empty() {
                     self.record_error(TypeError::ArgumentCountMismatch {
@@ -388,11 +388,6 @@ impl TypeChecker {
             (Type::Tensor { .. }, ZERO_GRAD_METHOD) => {
                 Some(self.check_zero_grad(recv, object, args, call_span))
             }
-            // `.to(device)` CONSUMES the tensor: it hands back a tensor whose buffer lives
-            // on the requested device and releases the source one, so the receiver is
-            // moved rather than borrowed. Matched on `recv` rather than the referent
-            // because a borrow cannot be consumed: `(&t).to(...)` falls through to
-            // `MethodNotFound` instead of quietly moving out of someone else's tensor.
             // The four shape-manipulation methods. An owned receiver is CONSUMED, its one
             // buffer moving into the differently shaped result; a borrow is read, as an
             // operator reads one, and the result is a fresh tensor. Their arguments are
@@ -472,9 +467,13 @@ impl TypeChecker {
             }
             // `.gather` reads its receiver and its indices, as a join reads its parts.
             (Type::Tensor { .. }, GATHER_METHOD) => Some(self.check_gather(recv, args, call_span)),
+            // `.to(device)` CONSUMES the tensor: it hands back a tensor whose buffer lives
+            // on the requested device and releases the source one, so the receiver is
+            // moved rather than borrowed. Matched on `recv` rather than the referent
+            // because a borrow cannot be consumed: `(&t).to(...)` falls through to
+            // `MethodNotFound` instead of quietly moving out of someone else's tensor.
             (Type::Tensor { .. }, TENSOR_TO_METHOD) if !matches!(recv, Type::Reference { .. }) => {
-                // A transfer allocates the destination buffer, so it needs the size the
-                // same way `.clone()` does.
+                // The one argument names the destination device.
                 self.check_call_args(args, &[Type::Enum(DEVICE_TYPE_NAME.to_string())], call_span);
                 self.record_move(object);
                 Some(recv.clone())
@@ -722,8 +721,8 @@ impl TypeChecker {
     /// through to ordinary function resolution. The result type is `Type::Unknown`: these
     /// builtins **diverge** (they abort and never return), so the call must satisfy any
     /// context: a unit statement, a non-`void` tail return (`func f() -> i32 { panic(..) }`),
-    /// or a value binding. `Type::Unknown` is the type system's "compatible with everything"
-    /// type, which is exactly the divergent (`never`) contract until a dedicated `!` type lands.
+    /// or a value binding. `Type::Unknown` is the checker's compatible-with-everything type,
+    /// which stands in for the divergent (`never`) contract, as there is no `!` type yet.
     pub(super) fn resolve_panic_builtin(
         &mut self,
         func_name: &str,

@@ -1,4 +1,4 @@
-// Unit tests for the tokenizer (moved out of lib.rs to keep the slice entry point lean).
+// Unit tests for the tokenizer.
 
 use super::*;
 use shared_types::{FloatSuffix, IntSuffix};
@@ -565,7 +565,7 @@ fn tokenize_bitwise_compound_assignment() {
 
 #[test]
 fn tokenize_zero_parameter_closure_is_not_a_pipeline() {
-    // `||` still wins over `|`, and neither is disturbed by the new token.
+    // `||` wins over `|`.
     let result = tokenize("|| 1").unwrap();
     assert!(matches!(result[0].kind, TokenKind::PipePipe));
 }
@@ -663,7 +663,6 @@ func add(a: i32, b: i32) -> i32 {
     assert!(result.len() > 10);
     assert!(matches!(result[0].kind, TokenKind::Newline));
     assert!(matches!(result[1].kind, TokenKind::Func));
-    // More detailed checks would go here
 }
 
 #[test]
@@ -730,7 +729,6 @@ fn newline_handling() {
 fn whitespace_handling() {
     let result = tokenize("func   \t  val").unwrap();
 
-    // Whitespace should be skipped
     assert_eq!(result.len(), 3); // func, val, EOF
     assert!(matches!(result[0].kind, TokenKind::Func));
     assert!(matches!(result[1].kind, TokenKind::Val));
@@ -934,7 +932,6 @@ fn triple_quoted_string_dedents_to_the_closing_delimiter() {
     assert!(matches!(result[1].kind, TokenKind::Eof));
 }
 
-/// The whole literal is one token: the lexer must not resume scanning inside the body.
 /// A CRLF source file must produce the same value as an LF one: the carriage
 /// return is line-ending punctuation, not content. Windows checkouts (git's
 /// `core.autocrlf`) hand the lexer CRLF, and a leaked `\r` would silently change

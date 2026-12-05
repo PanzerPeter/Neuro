@@ -9,9 +9,9 @@
 // `order: 2` asks for second derivatives as well (`.hessian()`), `order: 1` is the default
 // spelled out, and no other order has an accessor. A method takes first derivatives only.
 //
-// `wrt: [...]` picks what is differentiated: a parameter by name, or
-// a tensor reached from a method's receiver through exported fields and literal array
-// positions, `self.encoder.w` or `self.heads[1]`. Without it every tensor parameter is
+// `wrt: [...]` picks what is differentiated: a parameter by name, or a tensor reached from
+// a method's receiver through exported fields and literal array positions, `self.encoder.w`
+// or `self.heads[1]`. Without it every tensor parameter is
 // differentiated and a method's receiver is a constant. Whatever is differentiated is held
 // to one rule: `.backward()` writes its gradient slot after the call returns, so a
 // parameter is borrowed `&mut`, and a path through the receiver needs `&mut self`.

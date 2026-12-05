@@ -298,7 +298,7 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// Generate code for a for-range statement (`for i in start..end { ... }`).
+    /// Lower `for i in start..end { ... }`, with its `.rev()` and `.step(n)` walks.
     pub(crate) fn codegen_for_range(
         &mut self,
         head: ForRangeHead<'_>,

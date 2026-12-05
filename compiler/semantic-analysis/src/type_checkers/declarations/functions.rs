@@ -61,7 +61,6 @@ impl TypeChecker {
         // resolution. A parameter may not shadow a built-in type name.
         self.enter_generic_scope(&func.generics, &func.lifetimes);
 
-        // Check for duplicate parameter names
         use std::collections::HashSet;
         let mut param_names = HashSet::new();
         for param in &func.params {
@@ -95,12 +94,11 @@ impl TypeChecker {
             if let Some(param_ty) = resolved {
                 param_types.push(param_ty);
             } else {
-                // Skip this parameter if type resolution failed
+                // Already reported; `Unknown` keeps the parameter count for call checks.
                 param_types.push(Type::Unknown);
             }
         }
 
-        // Resolve return type (default to Void if not specified).
         let return_slot = if compiled_signature {
             NameSlot::Refused
         } else {
@@ -121,7 +119,6 @@ impl TypeChecker {
 
         self.check_main_signature(func, &param_types, &return_type);
 
-        // Register function signature.
         if self.functions.contains_key(&func.name.name)
             || self.generic_funcs.contains_key(&func.name.name)
         {

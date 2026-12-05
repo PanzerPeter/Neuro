@@ -101,8 +101,8 @@ pub(crate) fn build_module<'c>(
             HirItem::Impl(impl_block) => {
                 for method in &impl_block.methods {
                     let mut params: Vec<HirType> = Vec::new();
-                    // The receiver lowers to an opaque pointer to the struct; the
-                    // scaffold does not yet distinguish &self / &mut self / self.
+                    // The receiver is an opaque pointer to the struct, whichever of
+                    // `&self`, `&mut self` or `self` it is.
                     if method.self_param.is_some() {
                         params.push(receiver_type(&impl_block.self_type, &method.self_param));
                     }
@@ -395,8 +395,7 @@ pub(crate) fn dynamic_extent() -> u64 {
 /// Map a resolved HIR type to its MLIR type.
 ///
 /// Scalars map to their natural MLIR types and a tensor to a ranked MLIR tensor;
-/// every other aggregate or reference type maps to an opaque LLVM pointer until
-/// real struct lowering lands.
+/// every other aggregate or reference type maps to an opaque LLVM pointer.
 pub(crate) fn map_type<'c>(context: &'c Context, ty: &HirType) -> Result<Type<'c>, MlirError> {
     let mapped = match ty {
         HirType::I8 | HirType::U8 => IntegerType::new(context, I8_BITS).into(),
@@ -485,7 +484,6 @@ mod tests {
 
     #[test]
     fn lowers_free_function_to_func_declaration() {
-        // func add(a: i32, b: i32) -> i32
         let program = HirProgram {
             items: vec![HirItem::Function(HirFunction {
                 result_extents: Vec::new(),
@@ -509,7 +507,6 @@ mod tests {
 
     #[test]
     fn lowers_method_with_receiver_and_void_return() {
-        // impl Point { func reset(&mut self) }
         let program = HirProgram {
             items: vec![HirItem::Impl(HirImpl {
                 type_name: "Point".to_string(),
@@ -541,7 +538,6 @@ mod tests {
 
     #[test]
     fn lowers_lifted_closure_with_environment_pointer() {
-        // |x: i32| -> i32 { x + n }, lifted with `n` captured.
         let program = HirProgram {
             items: vec![HirItem::Closure(HirClosure {
                 name: "__closure_0".to_string(),

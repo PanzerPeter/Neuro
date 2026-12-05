@@ -150,8 +150,8 @@ impl<'ctx> CodegenContext<'ctx> {
         };
         let element_ty = (*element).clone();
         let elem_llvm = self.get_any_llvm_type(&element_ty)?;
-        // The value first (the language evaluates it before the place): when the array is an element of a `Vec`, the value may
-        // grow that `Vec` and free the buffer an address taken earlier would point into.
+        // The value is evaluated before the place. When the array is an element of a `Vec`,
+        // the value may grow that `Vec` and free the buffer an earlier address points into.
         let val = self.codegen_expr(value)?;
         let val = self.coerce_if_needed(val, elem_llvm, &element_ty)?;
         // Deliberately NOT `array_place_ptr`: its fallback materialises a temporary,
@@ -308,7 +308,6 @@ impl<'ctx> CodegenContext<'ctx> {
             .build_conditional_branch(cond, body_bb, exit_bb)?;
 
         self.builder.position_at_end(body_bb);
-        // Load the current element into the binding slot, then run the body.
         // SAFETY: this block is only reached when the loop condition proved
         // `i_val < size`, so the indexed element is inside the array.
         let elem_ptr = unsafe {

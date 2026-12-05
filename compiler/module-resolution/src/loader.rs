@@ -536,9 +536,9 @@ impl ModuleGraph {
         Ok(id)
     }
 
-    /// Reject two loaded modules that would share a path, so share every name. The one way
-    /// it happens is an inline block in the root file and a file at the root of the same
-    /// name: the root reaches its block, every other module the file.
+    /// Reject two loaded modules with the same path: their declarations would canonicalize to
+    /// the same names. The one way it happens is an inline block in the root file and a file
+    /// at the root of the same name.
     fn check_module_paths(&self) -> Result<(), ModuleError> {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (id, module) in self.modules.iter().enumerate() {
@@ -831,8 +831,8 @@ impl ModuleGraph {
         // the first declaration of a name sees the library's before the program's.
         let (library, files): (Vec<usize>, Vec<usize>) =
             (0..self.modules.len()).partition(|id| self.is_std(*id));
-        // A file module's id is its index in `modules` below, so the table the driver gets
-        // back reads by the id each item carries. The library's modules number after them.
+        // Stamps number the files first, then the library's modules, so the table the driver
+        // gets back (files only, in this order) reads by the id each item carries.
         let mut stamps: HashMap<usize, ModuleId> = files
             .iter()
             .chain(&library)

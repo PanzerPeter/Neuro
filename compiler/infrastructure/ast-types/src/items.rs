@@ -1,5 +1,3 @@
-// Top-level item AST nodes
-
 use shared_types::{Identifier, Span};
 
 use super::expressions::Expr;
@@ -382,8 +380,8 @@ pub struct NewtypeDef {
 ///
 /// A `default_body` of `None` is a **required** method: implementors must provide
 /// one. `Some(body)` is a **provided** (default) method whose body is copied into any
-/// implementor that omits it. The signature mirrors [`MethodDef`] minus `attributes`
-/// (traits carry no per-method attributes this phase).
+/// implementor that omits it. The signature mirrors [`MethodDef`] minus `attributes`,
+/// which trait methods do not carry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraitMethod {
     pub name: Identifier,

@@ -88,7 +88,6 @@ impl ImportScope {
         Ok(())
     }
 
-    /// Is `name` already bound in this module by an import?
     fn binds(&self, name: &str) -> bool {
         self.modules.contains_key(name)
             || self.items.contains_key(name)
@@ -367,7 +366,7 @@ fn bind_from_module(
                             import.exported,
                         )?
                     }
-                    // The language writes the prelude as `import std::prelude::{Option, Some, ...}`,
+                    // The language writes the prelude as `import std::prelude::{Option, Some}`,
                     // so its variants are importable from it by their bare names.
                     None if Some(module) == graph.prelude()
                         && let Some(entry) = prelude.iter().find(|v| &v.variant == name) =>

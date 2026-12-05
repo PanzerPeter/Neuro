@@ -158,7 +158,7 @@ impl Parser {
 
         match &token.kind {
             TokenKind::LeftParen => {
-                self.advance(); // consume '('
+                self.advance();
                 let (args, arg_labels) = self.parse_call_arguments()?;
                 let close = self.consume(TokenKind::RightParen, "')'")?;
                 let span = left.span().merge(close.span);
@@ -185,7 +185,7 @@ impl Parser {
                         span,
                     });
                 }
-                self.advance(); // consume '('
+                self.advance();
                 let (args, arg_labels) = self.parse_call_arguments()?;
                 let close = self.consume(TokenKind::RightParen, "')'")?;
                 let span = left.span().merge(close.span);
@@ -203,7 +203,7 @@ impl Parser {
             // struct field. (The lexer splits the float in chained `t.0.1` back into
             // two indices.)
             TokenKind::Dot => {
-                self.advance(); // consume '.'
+                self.advance();
                 if let Some(TokenKind::Integer(_)) = self.peek_kind() {
                     let idx_token = self.advance().ok_or_else(|| ParseError::UnexpectedEof {
                         expected: "tuple index".to_string(),
@@ -266,7 +266,7 @@ impl Parser {
             // tight postfix on the preceding primary. One plain argument is the
             // array / `Vec` / `HashMap` index; anything else is a tensor index.
             TokenKind::LeftBracket => {
-                self.advance(); // consume '['
+                self.advance();
                 let arguments = self.inside_delimiters(|p| p.parse_index_arguments())?;
                 let close = self.consume(TokenKind::RightBracket, "']' to close index")?;
                 let span = left.span().merge(close.span);
@@ -304,7 +304,7 @@ impl Parser {
             // which makes the operator left-associative: a following `|>` ends the
             // target and re-enters the loop with the call as its new left.
             TokenKind::PipeGreater => {
-                self.advance(); // consume '|>'
+                self.advance();
                 self.skip_newlines();
                 let target = self.parse_expr(Precedence::Pipeline)?;
                 pipe_into(left, target)
@@ -316,8 +316,8 @@ impl Parser {
             // closure `|p| right(left(p))`, and a composition operand is applied by
             // substitution, so `f >> g >> h` is one closure over the nested calls.
             TokenKind::Greater if self.at_compose() => {
-                self.advance(); // consume the first '>'
-                self.advance(); // consume the second '>'
+                self.advance();
+                self.advance();
                 self.skip_newlines();
                 let right = self.parse_expr(Precedence::Compose)?;
                 let span = left.span().merge(right.span());
@@ -346,7 +346,7 @@ impl Parser {
 
             // Type casts
             TokenKind::As => {
-                self.advance(); // consume 'as'
+                self.advance();
                 let target_type = self.parse_type()?;
                 let span = left.span().merge(target_type.span());
 
@@ -365,7 +365,7 @@ impl Parser {
                 let precedence = self.get_precedence(&op_token.kind);
                 // R-to-L coalescing (`??`): recurse at the next row down (`Range`), so the
                 // fallback takes another `??` but stops at `..`, `>>` and `|>`, which are
-                // looser. Appendix B row 13.
+                // looser.
                 let right_prec = if matches!(op_token.kind, TokenKind::QuestionQuestion) {
                     Precedence::Range
                 } else {
@@ -395,7 +395,6 @@ impl Parser {
         }
     }
 
-    /// Check if a token kind is a binary operator
     pub(super) fn is_binary_op(&self, kind: &TokenKind) -> bool {
         matches!(
             kind,
@@ -421,7 +420,6 @@ impl Parser {
         )
     }
 
-    /// Convert a token to a binary operator
     pub(super) fn token_to_binary_op(&self, token: &Token) -> ParseResult<BinaryOp> {
         match &token.kind {
             TokenKind::Plus => Ok(BinaryOp::Add),
@@ -456,7 +454,7 @@ impl Parser {
     /// `>>` is not a token. Lexing it as one would make `Vec<Vec<i32>>` end in a
     /// single token the type parser has to split, the cost every C-family grammar
     /// pays for nested generics; two adjacent `>` cost nothing and are unambiguous,
-    /// because right shift is the `.shr(n)` method here (Appendix B) and a comparison
+    /// because right shift is the `.shr(n)` method here and a comparison
     /// never has `>` as the first token of its right operand.
     pub(super) fn at_compose(&self) -> bool {
         let (Some(first), Some(second)) = (
@@ -481,7 +479,6 @@ impl Parser {
         self.get_precedence(kind)
     }
 
-    /// Get the precedence of an operator token
     pub(super) fn get_precedence(&self, kind: &TokenKind) -> Precedence {
         match kind {
             TokenKind::PipeGreater => Precedence::Pipeline,

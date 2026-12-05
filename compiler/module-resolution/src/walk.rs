@@ -253,12 +253,11 @@ impl Walker<'_> {
                 span,
             } => {
                 self.type_name(name)?;
-                // A path or an alias to the prelude's `Tensor` reaches it only now, so the
-                // tensor type the bare word parses as is built here. The parser could not know
-                // the name was `Tensor`, so a bare shape name read as a type (`T<f32, S>`) and a
-                // one-name shape as a slice type (`T<f32, [N]>`): each is read as the bare word's
-                // shape would have been, `[..S]` and `[N]`.
-                // A lifetime argument stays for the checker to refuse: `Tensor` declares none.
+                // A path or alias reaches the prelude's `Tensor` only here, so the tensor type is
+                // built here. The parser cannot know the name is `Tensor`, so it reads a bare
+                // shape name as a type (`T<f32, S>`) and a one-name shape as a slice
+                // (`T<f32, [N]>`). Both are rebuilt as `[..S]` and `[N]`. A lifetime argument
+                // stays for the checker to refuse: `Tensor` declares none.
                 if name.name == TENSOR
                     && lifetimes.is_empty()
                     && let [GenericArg::Type(element), shape] = args.as_mut_slice()

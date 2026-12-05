@@ -265,7 +265,8 @@ impl<'ctx> TypeMapper<'ctx> {
     /// `Tensor<f32, []>` is `[1 x float]` and not a zero-length array. A dynamic tensor's
     /// element count is a run-time value, so its layout is the zero-length array: the
     /// elements are reached by a flat index into the allocation, never through this type's
-    /// length. Host memory only; device buffers arrive with the GPU backend.
+    /// length. This is the host layout; a device tensor's buffer is allocated by the GPU
+    /// runtime instead.
     pub(crate) fn tensor_buffer_type(&self, ty: &Type) -> CodegenResult<BasicTypeEnum<'ctx>> {
         let Type::Tensor { element, shape } = ty else {
             return Err(CodegenError::UnsupportedType(format!(
@@ -471,9 +472,9 @@ impl<'ctx> TypeMapper<'ctx> {
                     .struct_type(&[ptr_type.into(), len_type.into()], false)
                     .into())
             }
-            // A reference to a trait object is a fat pointer `{ data ptr, vtable ptr }`
-            // `dyn Trait` is unsized, so the reference must additionally carry
-            // the method table that selects the concrete implementation at runtime.
+            // A reference to a trait object is a fat pointer `{ data ptr, vtable ptr }`.
+            // `dyn Trait` is unsized, so the reference must also carry the method table
+            // that selects the concrete implementation at run time.
             Type::Reference { inner, .. } if matches!(**inner, Type::DynObject(_)) => {
                 Ok(self.dyn_ref_type().into())
             }
@@ -487,8 +488,8 @@ impl<'ctx> TypeMapper<'ctx> {
             // other aggregate and `.len()` is an `extractvalue`.
             //
             // `&mut string` is excluded: a store through it has to reach the referent, so
-            // it stays the referent's address. `&&string` is excluded for the same reason
-            // this arm matches one level only: the outer reference borrows a reference.
+            // it stays the referent's address. `&&string` is not matched either: the outer
+            // reference borrows a reference, so it stays a pointer.
             Type::Reference {
                 inner,
                 mutable: false,

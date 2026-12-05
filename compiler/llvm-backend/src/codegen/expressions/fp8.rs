@@ -81,8 +81,8 @@ impl Fp8Format {
         f64::from_bits(((exponent + F64_BIAS) as u64) << F64_MANTISSA)
     }
 
-    /// What moves an `f64` exponent field, shifted down to the format's width, to the
-    /// format's own bias.
+    /// Subtracted from an `f64` bit pattern shifted down to this format's width, to move
+    /// its exponent from the `f64` bias to this format's bias.
     fn rebias(&self) -> u64 {
         ((F64_BIAS - self.bias) as u64) << self.mantissa
     }

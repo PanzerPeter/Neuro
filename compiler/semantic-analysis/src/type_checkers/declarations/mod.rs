@@ -86,8 +86,7 @@ impl TypeChecker {
     /// carrying its own `__` would break the property from the other side: a method
     /// `a__b` on struct `S` and a method `b` on a struct named `S__a` produce the same
     /// symbol. Reserving the separator closes the collision instead of ranking one
-    /// meaning over the other, and keeps generic methods on generic structs unambiguous
-    /// as that work lands.
+    /// meaning over the other, and keeps generic methods on generic structs unambiguous.
     pub(crate) fn check_reserved_names(&mut self, items: &[Item]) {
         for item in items {
             match item {
@@ -236,8 +235,8 @@ impl TypeChecker {
         }
     }
 
-    /// Put a definition's generic parameters in scope for signature and body resolution
-    /// Type parameters as [`Type::Generic`] placeholders, const parameters as
+    /// Put a definition's generic parameters in scope for signature and body resolution:
+    /// type parameters as [`Type::Generic`] placeholders, const parameters as
     /// in-scope values of their declared integer type. Replaces any previous scope.
     fn enter_generic_scope(
         &mut self,

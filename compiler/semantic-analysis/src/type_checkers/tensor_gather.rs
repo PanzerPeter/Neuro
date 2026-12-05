@@ -2,8 +2,8 @@
 //
 // Reached from the builtin-method arm of `check_call_expr`. The argument-binding pass hands a
 // labelled call over as `[ids, axis]`; an all-positional `t.gather(ids)` arrives as written,
-// along the leading axis. The axis is read as
-// syntax, as a join's is: it may be a dimension NAME no value scope declares.
+// along the leading axis. The axis is read as syntax, as a join's is: it may be a dimension
+// NAME no value scope declares.
 //
 // A gather READS both its receiver and its indices: it allocates its own result, so neither
 // is moved and a borrow of either is accepted. Whether each index lies inside the axis is a

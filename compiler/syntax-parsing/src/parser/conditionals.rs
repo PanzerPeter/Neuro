@@ -81,7 +81,7 @@ impl Parser {
     ) -> ParseResult<IfChain> {
         self.skip_newlines();
         if self.check(&TokenKind::Val) {
-            self.advance(); // consume 'val'
+            self.advance();
             return self.parse_if_val(start_span, in_statement);
         }
 
@@ -96,7 +96,7 @@ impl Parser {
         let mut has_else = false;
 
         while self.check(&TokenKind::Else) {
-            self.advance(); // consume 'else'
+            self.advance();
             self.skip_newlines();
 
             if !self.check(&TokenKind::If) {
@@ -154,7 +154,7 @@ impl Parser {
         self.skip_newlines_to_else(in_statement);
 
         let (otherwise, has_else) = if self.check(&TokenKind::Else) {
-            self.advance(); // consume 'else'
+            self.advance();
             self.skip_newlines();
             if self.check(&TokenKind::If) {
                 let if_span = self.advance().map_or(then_end, |token| token.span);

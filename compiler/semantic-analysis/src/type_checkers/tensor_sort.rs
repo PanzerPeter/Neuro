@@ -56,9 +56,6 @@ impl TypeChecker {
             });
             return Type::Unknown;
         }
-        // An extent parameter, a splice or a dynamic axis has no number here: an empty
-        // sorted axis and `k` past its extent are then checked at the instance or at run
-        // time, and only a concrete extent is checked now.
         if shape.is_empty() {
             self.record_error(TypeError::TensorSortRankZero {
                 method: method.to_string(),
@@ -70,7 +67,6 @@ impl TypeChecker {
         if method == TOPK_METHOD {
             return self.check_topk(element, shape, args, call_span);
         }
-        // An all-positional call is left unbound, so a surplus reaches here uncounted.
         if args.len() > 2 {
             self.record_error(TypeError::ArgumentCountMismatch {
                 expected: 2,
@@ -82,6 +78,9 @@ impl TypeChecker {
         let Some(axis) = self.sort_axis(shape, args.first(), method, call_span) else {
             return Type::Unknown;
         };
+        // An extent parameter, a splice or a dynamic axis has no number here: an empty
+        // sorted axis is then checked at the instance or at run time, and only a concrete
+        // extent is checked now.
         if !self.sorted_axis_is_populated(shape, axis, method, call_span) {
             return Type::Unknown;
         }

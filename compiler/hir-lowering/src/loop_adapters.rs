@@ -44,8 +44,8 @@ struct AdapterStep {
 /// The desugar of one head's adapter chain: what to emit around the loop, and what
 /// the loop itself must bind.
 pub(crate) struct AdapterPlan {
-    /// Bindings that precede the loop: one per adapter function, plus the yielded
-    /// -position cursor of an enumerated head.
+    /// Bindings that precede the loop: one per adapter function, plus the cursor an
+    /// enumerated head counts its yielded elements with.
     pub(crate) prelude: Vec<HirStmt>,
     /// The name the loop binds instead of the user's, holding the SOURCE element.
     pub(crate) element: String,

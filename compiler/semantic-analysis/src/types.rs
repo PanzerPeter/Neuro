@@ -348,18 +348,17 @@ pub enum Type {
     /// the type, so `Tensor<f32, [2, 2]>` and `Tensor<f32, [3, 3]>` are distinct and an
     /// empty `shape` is the rank-0 scalar tensor. A tensor owns its buffer, so it is
     /// never `Copy`: assignment and argument passing move it. An extent is symbolic
-    /// (`ArrayLen::Param`) inside a shape-generic definition and concrete everywhere
-    /// else.
+    /// (`ArrayLen::Param` or `ArrayLen::Expr`) inside a generic definition and concrete
+    /// everywhere else.
     Tensor {
         element: Box<Type>,
         shape: Vec<TensorAxis>,
     },
     /// A heap-backed standard collection: `Vec<T>`, `HashMap<K, V>`, `BTreeMap<K, V>`,
     /// or the growable text buffer `StringBuilder`. These are library types rather than
-    /// language primitives, but
-    /// the compiler knows them by name because the language has no allocator surface
-    /// to build them from. They own a heap buffer, so they are never `Copy`: assignment
-    /// moves, and the buffer is freed when the owner leaves scope.
+    /// language primitives, but the compiler knows them by name because the language has
+    /// no allocator surface to build them from. They own a heap buffer, so they are never
+    /// `Copy`: assignment moves, and the buffer is freed when the owner leaves scope.
     Collection {
         kind: CollectionKind,
         args: Vec<Type>,
@@ -612,7 +611,6 @@ impl Type {
         }
     }
 
-    /// Check if this is a numeric type (any integer or float)
     pub(crate) fn is_numeric(&self) -> bool {
         matches!(
             self,
@@ -660,7 +658,7 @@ impl Type {
         }
     }
 
-    /// Check if this is an integer type (signed or unsigned)
+    /// Whether this is a signed or unsigned integer type, of any width.
     pub fn is_integer(&self) -> bool {
         matches!(
             self,
@@ -741,12 +739,10 @@ impl Type {
         self.is_half_float() || self.is_fp8()
     }
 
-    /// Check if this is a boolean type
     pub(crate) fn is_bool(&self) -> bool {
         matches!(self, Type::Bool)
     }
 
-    /// Check if this is the `char` type.
     pub(crate) fn is_char(&self) -> bool {
         matches!(self, Type::Char)
     }
@@ -868,7 +864,7 @@ mod tests {
 
     #[test]
     fn extended_type_compatibility() {
-        // All new integer types should be compatible with themselves
+        // Each integer width is compatible with itself
         assert!(Type::I8.is_compatible_with(&Type::I8));
         assert!(Type::I16.is_compatible_with(&Type::I16));
         assert!(Type::U8.is_compatible_with(&Type::U8));

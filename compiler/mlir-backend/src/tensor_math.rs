@@ -341,7 +341,7 @@ mod tests {
     }
 
     /// The device math library is embedded, so a math function runs on a GPU whatever the
-    /// machine has installed, an environment naming a toolkit without one included.
+    /// machine has installed, even a toolkit that lacks one.
     #[test]
     fn a_math_function_runs_on_a_gpu_on_every_machine() {
         for target in [

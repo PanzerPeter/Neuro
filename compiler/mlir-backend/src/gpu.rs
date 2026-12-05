@@ -108,8 +108,8 @@ struct Tiling {
     policy: &'static str,
 }
 
-/// The innermost axis on thread x, 32 wide, so a warp reads 128 contiguous bytes of a
-/// row-major buffer, with 256 threads a block.
+/// The innermost axis on thread x, 256 threads a block, so a warp's 32 threads read 128
+/// contiguous bytes of a row-major `f32` buffer.
 const VECTOR: Tiling = Tiling {
     tiles: "256",
     policy: "innermost-first",
@@ -140,8 +140,8 @@ fn tiling(function: &HirFunction) -> Tiling {
     let mut extents: Vec<usize> = Vec::new();
     for shape in signature_shapes(function) {
         for (axis, extent) in shape.iter().rev().enumerate() {
-            // A dynamic axis may be as long as the grid can hold, so it is never assumed to fit the
-            // tiles that need a bounded grid y or z.
+            // A dynamic axis may be as long as the grid can hold, so it is never assumed to
+            // fit the tiles that need a bounded grid y or z.
             let extent = extent.unwrap_or(usize::MAX);
             match extents.get_mut(axis) {
                 Some(longest) => *longest = (*longest).max(extent),
@@ -204,12 +204,12 @@ const DEVICE_MEMREF_TO_LLVM: &str = "finalize-memref-to-llvm{use-generic-functio
 /// # Errors
 ///
 /// [`MlirError::InvalidGpuChip`] for a chip LLVM has no processor model for, which
-/// also keeps anything but a plain name out of the pass pipeline text it is spliced into. [`MlirError::GpuBodiesNotLowered`] naming every `@gpu` function whose body
-/// does not qualify. [`MlirError::DeviceLibrariesUnwritten`] when the embedded device math
-/// libraries cannot be written to a temporary directory. [`MlirError::GpuSerializationFailed`]
-/// when a device object cannot be produced, which for an AMD target means ROCm is not
-/// installed. Otherwise as
-/// [`translate_to_llvm_ir`](crate::translate_to_llvm_ir).
+/// also keeps anything but a plain name out of the pass pipeline text it is spliced into.
+/// [`MlirError::GpuBodiesNotLowered`] naming every `@gpu` function whose body does not
+/// qualify. [`MlirError::DeviceLibrariesUnwritten`] when the embedded device math libraries
+/// cannot be written to a temporary directory. [`MlirError::GpuSerializationFailed`] when a
+/// device object cannot be produced, which for an AMD target means ROCm is not installed.
+/// Otherwise as [`translate_to_llvm_ir`](crate::translate_to_llvm_ir).
 pub fn lower_for_gpu(
     program: &HirProgram,
     target: &GpuTarget,
@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn a_chip_llvm_does_not_know_is_refused_before_it_can_crash_isel() {
-        // An unknown AMD processor used to reach instruction selection and abort the compiler.
+        // An unknown AMD processor reaches instruction selection and aborts the compiler.
         for target in [
             GpuTarget::Amd {
                 chip: "gfx9999".to_string(),

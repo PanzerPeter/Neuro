@@ -149,7 +149,7 @@ const POOL_AWARE_PRELUDE: &str = "
     }
 ";
 
-/// Section 4.9's release order, read off the IR: every `PoolAware` value the block
+/// The release order, read off the IR: every `PoolAware` value the block
 /// owns is registered where it is built, and the sweep that releases them runs
 /// before the mark restore that reclaims the memory they live in.
 #[test]
@@ -1043,9 +1043,7 @@ fn guard_and_overflow_branches_are_weighted() {
     );
 }
 
-/// Calls to `free` in the body of the function named `name`.
-/// Releases emitted in `name`. Every release goes through the arena wrapper,
-/// which forwards to libc for anything the pool arena does not own.
+/// The number of `__neuro_release` calls emitted in the function named `name`.
 fn free_calls(ir: &str, name: &str) -> usize {
     function_body(ir, name)
         .matches("call void @__neuro_release(")
@@ -1242,9 +1240,9 @@ fn a_pass_through_transform_frees_only_what_it_replaced() {
 
 #[test]
 fn optimization_levels_run_an_ir_pipeline() {
-    // Codegen gives every local an `alloca`. Only an IR pass promotes those to SSA,
-    // not the `TargetMachine`'s optimization level, which runs none
-    // values, so a surviving `alloca` in this loop means no pipeline ran.
+    // Codegen gives every local an `alloca`. Only an IR pass promotes those to SSA
+    // values: the `TargetMachine`'s optimization level runs none, so a surviving
+    // `alloca` in this loop means no pipeline ran.
     let source = r#"
         func total(n: i32) -> i32 {
             mut sum: i32 = 0

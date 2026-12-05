@@ -50,8 +50,6 @@ impl TypeChecker {
         args: &[Expr],
         call_span: Span,
     ) -> Type {
-        // The result has the receiver's shape, so an extent parameter, a splice or a dynamic
-        // axis types it as written and each instance or run walks its own length.
         let expected = arity(method);
         if args.len() != expected {
             self.record_error(TypeError::ArgumentCountMismatch {
@@ -92,7 +90,7 @@ impl TypeChecker {
         // The function value is READ, not moved: it is evaluated once and called per
         // element, and stays usable after the traversal. A binding that may borrow is
         // read here and nowhere else, so it may be named, and so may a closure literal.
-        // One may not write an operand, which the traversal reads (and marks `noalias`).
+        // An operand the traversal reads must not be written, since it is marked `noalias`.
         let walked: Vec<&Expr> = std::iter::once(receiver)
             .chain((method == ZIP_METHOD).then(|| &args[0]))
             .collect();
@@ -177,6 +175,8 @@ impl TypeChecker {
             });
             return Type::Unknown;
         }
+        // The result has the receiver's shape, so an extent parameter, a splice or a dynamic
+        // axis types it as written and each instance or run walks its own length.
         Type::Tensor {
             element: Box::new(ret),
             shape: shape.to_vec(),

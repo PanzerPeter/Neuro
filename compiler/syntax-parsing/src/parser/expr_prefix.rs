@@ -88,7 +88,7 @@ impl Parser {
                     let mut qualifier = ident;
                     let mut member;
                     loop {
-                        self.advance(); // consume '::'
+                        self.advance();
                         let member_token = self.consume(
                             TokenKind::Identifier(String::new()),
                             "member name after '::'",
@@ -187,7 +187,7 @@ impl Parser {
             TokenKind::Amp => {
                 let mutable = self.check(&TokenKind::Mut);
                 if mutable {
-                    self.advance(); // consume 'mut'
+                    self.advance();
                 }
                 let operand = self.parse_expr(Precedence::Unary)?;
                 let span = token.span.merge(operand.span());
@@ -205,7 +205,7 @@ impl Parser {
                 let (outer, second) = super::types::split_amp_amp(token.span);
                 let mutable = self.check(&TokenKind::Mut);
                 if mutable {
-                    self.advance(); // consume 'mut'
+                    self.advance();
                 }
                 let operand = self.parse_expr(Precedence::Unary)?;
                 let inner = Expr::Reference {
@@ -249,7 +249,7 @@ impl Parser {
                 if p.check(&TokenKind::Comma) {
                     let mut elements = vec![first];
                     while p.check(&TokenKind::Comma) {
-                        p.advance(); // consume ','
+                        p.advance();
                         p.skip_newlines();
                         // A trailing comma before `)` closes the tuple.
                         if p.check(&TokenKind::RightParen) {
@@ -284,7 +284,7 @@ impl Parser {
                         if !p.check(&TokenKind::Comma) {
                             break;
                         }
-                        p.advance(); // consume ','
+                        p.advance();
                         if p.trailing_comma_before(&TokenKind::RightBracket) {
                             break;
                         }

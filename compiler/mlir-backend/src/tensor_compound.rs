@@ -6,7 +6,7 @@
 // parameter names, and the generic's destination is that buffer itself. The target keeps the
 // buffer it had, as the statement promises. The value is read with the host's trailing-axis
 // broadcast, a scalar at every element, and each element is computed with the host's checks,
-// the target's element on the left. A mask's `&=`, `|=` and `^=` are its logical operators.
+// the target's element on the left.
 
 use crate::{
     errors::MlirError,

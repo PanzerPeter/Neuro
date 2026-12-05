@@ -1,5 +1,3 @@
-// Code generation error definitions
-
 use thiserror::Error;
 
 /// Code generation errors with detailed context
@@ -41,10 +39,8 @@ pub enum CodegenError {
     ExportClash(String),
 }
 
-/// Every `inkwell` builder call answers `Result<_, BuilderError>`, and a builder
-/// failure is always an internal invariant break rather than a fault in the program
-/// being compiled. Converting here lets those calls use `?` directly; the rendered
-/// message is unchanged from the per-module `map_err` helpers this replaces.
+/// A builder failure is an internal invariant break, never a fault in the program
+/// being compiled, so every builder call can use `?` through this conversion.
 impl From<inkwell::builder::BuilderError> for CodegenError {
     fn from(error: inkwell::builder::BuilderError) -> Self {
         CodegenError::LlvmError(error.to_string())

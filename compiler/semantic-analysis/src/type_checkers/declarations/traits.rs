@@ -18,9 +18,10 @@ impl TypeChecker {
     /// Register a trait declaration's associated types and method signatures.
     ///
     /// Each signature is resolved in the trait's (non-generic) scope. A position naming
-    /// `Self` or an associated type is left as [`Type::Unknown`] here rather than resolved:
-    /// the declaration says which member exists, and only an implementor says what it is. The signature as written is kept so conformance can resolve it per impl.
-    /// A duplicate trait name or method is rejected.
+    /// `Self` or an associated type is left as [`Type::Unknown`]: the declaration says
+    /// which member exists, and only an implementor says what it is. The signature as
+    /// written is kept so conformance can resolve it per impl. A duplicate trait name or
+    /// method is rejected.
     pub(crate) fn register_trait(&mut self, def: &TraitDef) {
         let name = &def.name.name;
         if self.traits.contains_key(name)

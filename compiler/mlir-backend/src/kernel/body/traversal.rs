@@ -105,8 +105,8 @@ fn element_threads() -> [u32; 3] {
     [THREADS_PER_BLOCK, 1, 1]
 }
 
-/// The lifted closure a traversal calls. The outlining pass keeps only closure literals in
-/// a body, so the target is always known here.
+/// The lifted closure a traversal calls. Anything but a closure literal is refused rather
+/// than guessed at.
 fn closure<'p>(program: &'p HirProgram, callee: &HirExpr) -> Lowered<&'p HirClosure> {
     let HirExprKind::Closure { name, .. } = &callee.kind else {
         return Err(Refused::new(

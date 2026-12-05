@@ -248,7 +248,7 @@ impl Parser {
         let mut end_span = name.span;
 
         if self.check(&TokenKind::LeftParen) {
-            self.advance(); // consume '('
+            self.advance();
             self.skip_newlines();
 
             if !self.check(&TokenKind::RightParen) {
@@ -277,7 +277,7 @@ impl Parser {
                     if !self.check(&TokenKind::Comma) {
                         break;
                     }
-                    self.advance(); // consume ','
+                    self.advance();
                     self.skip_newlines();
                 }
             }

@@ -43,9 +43,8 @@ pub(crate) fn missing_method(struct_name: String, method: &str, span: Span) -> T
 impl TypeChecker {
     /// Type a range written as a value: `Range<T>` over the bounds' integer type.
     ///
-    /// A `Range<T>` the value is expected to be types an unsuffixed literal bound. A
-    /// program checked without the standard library's `Range` has no range value, and the
-    /// expression is the error it always was.
+    /// An expected `Range<T>` types an unsuffixed literal bound. Without the standard
+    /// library's `Range` there is no range value, so the expression stays an error.
     pub(crate) fn check_range_value(
         &mut self,
         start: &Expr,

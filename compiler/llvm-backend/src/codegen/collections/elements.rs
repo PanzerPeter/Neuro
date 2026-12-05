@@ -50,8 +50,8 @@ impl<'ctx> CodegenContext<'ctx> {
         self.build_owned_string_value(copy, len)
     }
 
-    /// The value to write into a slot, given `value`, the evaluated
-    /// `expr`, and move it out of whatever `expr` names.
+    /// The value a slot takes from `expr`, whose evaluated `value` is moved in: `expr`
+    /// is marked as having given its ownership up.
     pub(crate) fn value_for_collection_slot(
         &mut self,
         expr: &HirExpr,

@@ -741,10 +741,6 @@ impl Lowerer {
         )
     }
 
-    /// Instantiate the generic method `key` for one call, mirroring the checker: its own
-    /// parameters come from the turbofish, then from unifying its parameter annotations
-    /// against the lowered arguments. Queues the instance once and returns its method
-    /// name within the type, with its visible (non-`self`) parameter types and return type.
     /// Bind explicit turbofish arguments to `generics`, positionally.
     pub(crate) fn seed_turbofish(
         &mut self,
@@ -804,6 +800,10 @@ impl Lowerer {
         )
     }
 
+    /// Instantiate the generic method `key` for one call, mirroring the checker: its own
+    /// parameters come from the turbofish, then from unifying its parameter annotations
+    /// against the lowered arguments. Queues the instance once and returns its method
+    /// name within the type, with its visible (non-`self`) parameter types and return type.
     pub(crate) fn instantiate_generic_method(
         &mut self,
         key: &str,

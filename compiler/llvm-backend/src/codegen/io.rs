@@ -4,24 +4,19 @@
 // is not this module's concern: string interpolation has already rendered every hole into
 // the fat pointer by the time the call is reached, so a `print` is one argument wide.
 //
-// The bytes do not reach the POSIX `write` syscall one call at a time. A `write` is a
-// round trip into the kernel whether it carries four bytes or four thousand, and an
-// unbuffered `println` costs two of them, one for the text and one for the newline, so a
-// printing loop spent effectively all of its time in syscall entry rather than in the
-// program. The bytes are copied into a module-private page-sized buffer instead and
-// drained when it fills, which is what every other language's standard output does.
+// The bytes do not reach the POSIX `write` syscall one call at a time. Every `write` is a
+// kernel round trip whatever its size, and an unbuffered `println` makes two of them, so a
+// printing loop would spend its time in syscall entry. The bytes are copied into a
+// module-private page-sized buffer instead and drained when it fills.
 //
-// Buffering is only correct if the buffer is guaranteed to reach fd 1 before the process
-// stops running, and this language has exactly two ways to stop: `main` returns, or the
-// panic runtime aborts. `finalize_stdout_buffer` walks both and inserts the drain, which
-// is why no exit path needs to remember to.
-// Flushing ahead of a panic is what keeps its stderr diagnostic behind the output that
-// logically precedes it, rather than jumbled in front of it.
+// Buffering is only correct if the buffer reaches fd 1 before the process stops, and this
+// language has two ways to stop: `main` returns, or the panic runtime aborts.
+// `finalize_stdout_buffer` walks both and inserts the drain, so no exit path has to
+// remember it. Flushing ahead of a panic keeps its stderr diagnostic behind the output
+// that logically precedes it.
 //
-// A terminal is buffered by line rather than by page: a program printing progress must
-// show it as it happens, not a page at a time. `println` therefore ends with a call that
-// drains only when fd 1 is a terminal. It still beats the unbuffered version there, since
-// the text and its newline now leave in one `write` instead of two.
+// A terminal is buffered by line rather than by page, so progress output shows as it
+// happens. `println` therefore ends with a call that drains only when fd 1 is a terminal.
 //
 // The newline is the one byte `\n`. On Windows fd 1 is a CRT text-mode descriptor, so
 // that byte leaves the process as `\r\n`, the translation a C `printf` gets on the same
@@ -118,13 +113,10 @@ impl<'ctx> CodegenContext<'ctx> {
         let value = self.codegen_expr(text)?;
         let (ptr, len) = self.split_printable(value, name)?;
 
-        // An argument the caller built here, `println("n = {n}")` or `print(a + b)`, is a
-        // temporary nothing else can reach. `emit` has consumed the bytes by the time it
-        // returns, copied into the buffer or handed to `write` on the bypass path, and
-        // retains none of them, so the buffer is dead the moment the last one leaves, and
-        // the allocation and the free sit in the same block with nothing between them
-        // that could escape it. A place keeps its value, and a literal or a slice owns
-        // nothing for the release to give back.
+        // A caller-built argument, such as `println("n = {n}")`, is a temporary nothing else
+        // can reach. `emit` copies or writes the bytes before it returns and keeps none, so
+        // the release can follow the last call. A place keeps its value, and a literal or a
+        // slice owns nothing to release.
         let emit = self.get_or_build_emit()?;
         let text_args: [BasicMetadataValueEnum; 2] = [ptr.into(), len.into()];
         self.builder.build_call(emit, &text_args, "")?;

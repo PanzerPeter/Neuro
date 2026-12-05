@@ -31,12 +31,12 @@ impl Parser {
         let mut relative = false;
         let mut parents = 0u32;
         if self.check(&TokenKind::Dot) {
-            self.advance(); // consume '.'
+            self.advance();
             self.consume(TokenKind::Slash, "'/' after '.' in a relative import path")?;
             relative = true;
         } else {
             while self.check(&TokenKind::DotDot) {
-                self.advance(); // consume '..'
+                self.advance();
                 self.consume(TokenKind::Slash, "'/' after '..' in a relative import path")?;
                 relative = true;
                 parents += 1;
@@ -48,7 +48,7 @@ impl Parser {
         let mut selection = ImportSelection::Module;
 
         while self.check(&TokenKind::ColonColon) {
-            self.advance(); // consume '::'
+            self.advance();
             if self.check(&TokenKind::LeftBrace) {
                 let (names, span) = self.parse_import_list()?;
                 selection = ImportSelection::List(names);
@@ -79,7 +79,7 @@ impl Parser {
     /// Parse the `{a, b as c}` tail of an import, returning the entries and the closing
     /// brace's span. The `{` is the current token.
     fn parse_import_list(&mut self) -> ParseResult<(Vec<ImportName>, shared_types::Span)> {
-        self.advance(); // consume '{'
+        self.advance();
         self.skip_newlines();
 
         let mut names = Vec::new();
@@ -99,7 +99,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
         }
 
@@ -127,7 +127,7 @@ impl Parser {
     }
 
     fn parse_import_alias(&mut self) -> ParseResult<Identifier> {
-        self.advance(); // consume 'as'
+        self.advance();
         self.consume_identifier("name after 'as' in an import")
     }
 }

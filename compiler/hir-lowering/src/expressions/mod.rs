@@ -532,8 +532,6 @@ impl Lowerer {
                 span,
             } => self.lower_range_value(start, end, *inclusive, expected, *span),
 
-            // A `Tensor<T, [...]>` expectation turns the literal into a tensor
-            // literal; anything else leaves it a plain array.
             Expr::ArrayLiteral { elements, span } => match expected {
                 Some(HirType::Tensor { element, shape, .. }) => {
                     let element = (**element).clone();

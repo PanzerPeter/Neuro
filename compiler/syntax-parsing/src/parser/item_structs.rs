@@ -37,11 +37,9 @@ impl Parser {
         };
 
         self.skip_newlines();
-        // Optional generic parameter list `<'a, T, U: Bound>`.
         let lifetime_mark = self.lifetime_scope.len();
         let (mut generics, lifetimes) = self.parse_generic_params()?;
         self.skip_newlines();
-        // Optional `where` clause before the field block.
         let where_predicates = self.parse_where_clause(&mut generics)?;
         self.skip_newlines();
         self.consume(TokenKind::LeftBrace, "'{'")?;
@@ -88,7 +86,7 @@ impl Parser {
 
             self.skip_newlines();
             if self.check(&TokenKind::Comma) {
-                self.advance(); // consume ','
+                self.advance();
                 self.skip_newlines();
             } else {
                 break;
@@ -127,7 +125,7 @@ impl Parser {
             // field not named above is sourced from it. `..` only appears as the
             // final entry, so we stop scanning fields once we see it.
             if self.check(&TokenKind::DotDot) {
-                self.advance(); // consume '..'
+                self.advance();
                 self.skip_newlines();
                 base = Some(Box::new(self.parse_expr(Precedence::Lowest)?));
                 self.skip_newlines();
@@ -153,7 +151,7 @@ impl Parser {
             // Shorthand: `Point { x }` desugars to `Point { x: x }`. A field with
             // no `: value` binds the same-named identifier in scope.
             let value = if self.check(&TokenKind::Colon) {
-                self.advance(); // consume ':'
+                self.advance();
                 self.skip_newlines();
                 self.parse_expr(Precedence::Lowest)?
             } else {
@@ -169,7 +167,7 @@ impl Parser {
 
             self.skip_newlines();
             if self.check(&TokenKind::Comma) {
-                self.advance(); // consume ','
+                self.advance();
                 self.skip_newlines();
             } else {
                 break;

@@ -17,8 +17,8 @@ use shared_types::Span;
 use super::register::{CLONE_TRAIT, COPY_TRAIT};
 use crate::{Lowerer, LoweringError, MonoArg};
 
-/// Starts the name of the struct standing in for a type parameter. `$` cannot appear in a
-/// source identifier, so no program can name one.
+/// Prefix of the placeholder struct that stands in for a type parameter. `$` cannot appear
+/// in a source identifier, so no program can name one.
 const OPAQUE_PARAM: &str = "$param$";
 
 type Subst = HashMap<String, HirType>;

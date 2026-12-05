@@ -121,7 +121,7 @@ impl TypeChecker {
 
     /// Check one arm: its patterns, guard, and body. Introduces the pattern bindings
     /// into a fresh scope for the guard and body. Returns the body's type, and whether
-    /// whether it binds a value that owns something, which the arm moves out.
+    /// the arm binds a value that owns something, which the arm moves out.
     fn check_arm(
         &mut self,
         arm: &MatchArm,

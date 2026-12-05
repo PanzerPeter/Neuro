@@ -123,10 +123,8 @@ pub(crate) fn bind(
         slots[target] = Some(index);
     }
 
-    // Equal counts plus distinct targets fill every slot; an unfilled one is the caller's
-    // omission, which the parameter's own default covers when it has one and is otherwise
-    // a parameter that went unmentioned while some other took two names. Naming it is
-    // more useful than the count.
+    // An unfilled slot is an omission. The parameter's default covers it when it has one;
+    // otherwise naming the missing parameter is more useful than reporting the count.
     let mut order = Vec::with_capacity(slots.len());
     let mut defaults = Vec::new();
     for (index, slot) in slots.iter().enumerate() {

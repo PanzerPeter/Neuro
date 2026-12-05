@@ -41,7 +41,7 @@ impl Lowerer {
                     None => None,
                 };
                 // Final type: the declared annotation when present, otherwise the
-                // initializer's type (Phase 1 inference). The checker guarantees one
+                // initializer's type (inferred). The checker guarantees one
                 // of the two exists for a well-typed binding.
                 let final_ty = match (&declared, &init) {
                     (Some(d), _) => d.clone(),
@@ -637,7 +637,7 @@ impl Lowerer {
                 for (position, (index, extent)) in indices.iter().zip(extents.iter()).enumerate() {
                     let axis = match (index, extent) {
                         // A dynamic position is bound before the write, so the check and the
-                        // element it writes agree (R9).
+                        // element it writes agree.
                         (ast_types::TensorIndexArg::Position(expr), None) => {
                             let value = self.lower_expr(expr, None)?;
                             let ty = value.ty.clone();

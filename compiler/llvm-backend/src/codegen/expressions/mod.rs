@@ -418,7 +418,7 @@ impl<'ctx> CodegenContext<'ctx> {
                     }
                 }
                 let recv_ty = Type::from_hir(&object.ty);
-                // A trait-object receiver dispatches dynamically through its vtable
+                // A trait-object receiver dispatches dynamically through its vtable.
                 // The concrete implementation is unknown until runtime.
                 if let Type::DynObject(trait_name) = recv_ty.referent() {
                     let trait_name = trait_name.clone();

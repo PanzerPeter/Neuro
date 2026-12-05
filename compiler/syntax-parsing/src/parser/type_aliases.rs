@@ -1,12 +1,10 @@
 // Type-alias declarations: `type Name = TargetType`.
 //
-// A `type` alias is *transparent*: the alias and its target are interchangeable
-// and no new nominal type is introduced. We therefore resolve aliases entirely at
-// parse time by substituting every aliased type annotation with its target type,
-// exactly as compound assignment desugars before reaching later stages. The result
-// is that semantic analysis and codegen never observe an alias: an unknown target
-// name is reported by the existing semantic `UnknownTypeName` check against the
-// real type, with the diagnostic pointing at the alias *use* site.
+// A `type` alias is transparent: the alias and its target are interchangeable and
+// no new nominal type is introduced. Aliases are resolved at parse time by
+// substituting each aliased type annotation with its target, so semantic analysis
+// and codegen never see an alias. An unknown target is reported by the semantic
+// `UnknownTypeName` check, pointing at the alias use site.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -886,7 +884,6 @@ mod tests {
     fn alias_expands_in_var_annotation() {
         let src = "type Meters = f64\nfunc main() -> i32 { val d: Meters = 3.0\n return 0 }";
         let items = parse(src).expect("parses");
-        // The alias item must not survive into the program.
         assert_eq!(items.len(), 1);
         let ty = first_var_type(&items).expect("has a var decl");
         assert_eq!(named(&ty), "f64");
@@ -945,8 +942,7 @@ mod tests {
     fn alias_expands_in_cast_target() {
         let src = "type Real = f64\nfunc main() -> i32 { val x = 1 as Real\n return 0 }";
         let items = parse(src).expect("parses");
-        // The cast target must have been rewritten to f64; if not, semantic would
-        // later fail. Here we just assert the program parses and the alias is gone.
+        // Only the alias's removal is asserted here; the rewritten cast target is not checked.
         assert_eq!(items.len(), 1);
     }
 

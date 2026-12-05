@@ -38,7 +38,7 @@ impl Parser {
             variants.push(self.parse_enum_variant()?);
             self.skip_newlines();
             if self.check(&TokenKind::Comma) {
-                self.advance(); // consume ','
+                self.advance();
                 self.skip_newlines();
             } else {
                 break;
@@ -69,7 +69,7 @@ impl Parser {
         let start_span = name.span;
 
         if self.check(&TokenKind::LeftParen) {
-            self.advance(); // consume '('
+            self.advance();
             self.skip_newlines();
             let mut tys: Vec<ast_types::Type> = Vec::new();
             if !self.check(&TokenKind::RightParen) {
@@ -79,7 +79,7 @@ impl Parser {
                     if !self.check(&TokenKind::Comma) {
                         break;
                     }
-                    self.advance(); // consume ','
+                    self.advance();
                     self.skip_newlines();
                 }
             }
@@ -90,7 +90,7 @@ impl Parser {
                 span: start_span.merge(close.span),
             })
         } else if self.check(&TokenKind::LeftBrace) {
-            self.advance(); // consume '{'
+            self.advance();
             self.skip_newlines();
             let mut fields: Vec<FieldDef> = Vec::new();
             while !self.check(&TokenKind::RightBrace) && !self.is_at_end() {
@@ -110,7 +110,7 @@ impl Parser {
                 });
                 self.skip_newlines();
                 if self.check(&TokenKind::Comma) {
-                    self.advance(); // consume ','
+                    self.advance();
                     self.skip_newlines();
                 } else {
                     break;
@@ -148,7 +148,7 @@ impl Parser {
             // A variant takes no functional-update base, so `..base` settles that the
             // path names a struct in another module: `geometry::Point { x, ..origin }`.
             if self.check(&TokenKind::DotDot) {
-                self.advance(); // consume '..'
+                self.advance();
                 self.skip_newlines();
                 base = Some(Box::new(self.parse_expr(Precedence::Lowest)?));
                 self.skip_newlines();
@@ -158,7 +158,7 @@ impl Parser {
             self.skip_newlines();
             // Shorthand `Variant { x }` binds the same-named in-scope identifier.
             let value = if self.check(&TokenKind::Colon) {
-                self.advance(); // consume ':'
+                self.advance();
                 self.skip_newlines();
                 self.parse_expr(Precedence::Lowest)?
             } else {
@@ -172,7 +172,7 @@ impl Parser {
             });
             self.skip_newlines();
             if self.check(&TokenKind::Comma) {
-                self.advance(); // consume ','
+                self.advance();
                 self.skip_newlines();
             } else {
                 break;

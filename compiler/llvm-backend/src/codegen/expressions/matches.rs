@@ -345,7 +345,6 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// The place `step` reaches from the value of type `sem` at `place`, and its type.
     /// The address of payload slot `slot` of the enum value at `place`.
     fn payload_slot(
         &mut self,
@@ -526,6 +525,7 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
+    /// The place `step` reaches from the value of type `sem` at `place`, and its type.
     fn pattern_part(
         &mut self,
         place: PointerValue<'ctx>,

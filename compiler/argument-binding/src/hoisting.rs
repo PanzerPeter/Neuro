@@ -1,10 +1,9 @@
 // Evaluating a reordered named call's arguments in the order they were written.
 //
-// Binding permutes the arguments into the callee's declaration order, which is also the
-// order every later stage evaluates them in. For a call whose arguments only read values
-// that is invisible; for one whose arguments have effects it would run them in the wrong
-// order, so such a call is rewritten into a block that binds each argument to a
-// temporary in *source* order and then passes the temporaries in declaration order.
+// Later stages evaluate arguments in declaration order, so a permutation that moves an
+// effect-carrying argument would reorder its effect. Such a call becomes a block that
+// binds each argument to a temporary in *source* order, then passes them in declaration
+// order.
 
 use ast_types::{Expr, Stmt, Type};
 use shared_types::{Identifier, Span};

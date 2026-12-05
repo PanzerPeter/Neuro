@@ -104,7 +104,7 @@ pub enum TokenKind {
     #[token("false")]
     False,
 
-    // Phase 2 Keywords (added for completeness)
+    // Phase 2 keywords
     #[token("while")]
     While,
     #[token("loop")]
@@ -175,12 +175,9 @@ pub enum TokenKind {
     #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*", parse_float)]
     Float(f64),
 
-    // Suffixed float literals. Priority above the bare-Float patterns so logos
-    // longest-match picks `1.5f32` as a single FloatSuffix token rather than
-    // Float(1.5) + Identifier("f32"). Two patterns mirror the fractional and
-    // exponent-only forms of the Float regex. `f16`/`bf16` are the half-precision
-    // suffixes; `bf16` precedes the others in the alternation only for
-    // readability: logos matches the whole literal greedily regardless.
+    // Suffixed float literals. Higher priority than the bare-Float patterns so `1.5f32`
+    // lexes as one FloatSuffix token, not Float(1.5) + Identifier("f32"). Two patterns
+    // mirror the fractional and exponent-only forms of the Float regex.
     #[regex(
         r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?(bf16|f16|f32|f64)",
         parse_fractional_float_suffix,
@@ -281,8 +278,7 @@ pub enum TokenKind {
     #[token("%")]
     Percent,
 
-    // Compound assignment operators (must appear before single-char arithmetic tokens
-    // in the logos dispatch table; longest-match ensures += beats + then =)
+    // Compound assignment operators. logos' longest match picks `+=` over `+` then `=`.
     #[token("+=")]
     PlusEqual,
     #[token("-=")]
@@ -311,7 +307,6 @@ pub enum TokenKind {
     LessEqual,
     #[token(">=")]
     GreaterEqual,
-    // LeftShift must precede Less so logos longest-match picks `<<` over `<`
     #[token("<<")]
     LeftShift,
     #[token("<")]
@@ -326,7 +321,6 @@ pub enum TokenKind {
     Amp,
     #[token("||")]
     PipePipe,
-    // PipeGreater must precede Pipe so logos longest-match picks `|>` over `|`
     #[token("|>")]
     PipeGreater,
     #[token("|")]
@@ -357,8 +351,8 @@ pub enum TokenKind {
     DotDot,
     #[token(".")]
     Dot,
-    // Null/error coalescing. Full semantics arrive in Phase 2 with Option/Result;
-    // tokenized + parsed now so the R-to-L precedence (Appendix B row 14) is locked in.
+    // Null/error coalescing. Tokenized and parsed ahead of Option/Result so its
+    // right-to-left precedence is fixed now.
     #[token("??")]
     QuestionQuestion,
     // Error propagation `expr?`. Declared after `??` for readability only: logos

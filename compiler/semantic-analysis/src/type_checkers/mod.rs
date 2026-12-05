@@ -1,5 +1,3 @@
-// Main type checking engine
-
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -10,9 +8,7 @@ use crate::symbol_table::{MoveState, SymbolTable};
 use crate::types::{FunctionMode, Type};
 use crate::warnings::{Warning, WarningCode};
 
-/// Type checker state
 pub(crate) struct TypeChecker {
-    /// Symbol table for variables
     symbols: SymbolTable,
     /// Function signatures (global scope): includes mangled method names
     functions: HashMap<String, Type>,
@@ -169,7 +165,7 @@ pub(crate) struct TypeChecker {
     /// Operator-trait dispatch for `OP=`, keyed by the operator it updates with: the
     /// `*Assign` traits, kept apart because `Add` and `AddAssign` key the same `+`.
     operator_assign_impls: HashMap<(String, ast_types::BinaryOp), String>,
-    /// Trait bounds of the type parameters in scope while a generic definition is checked
+    /// Trait bounds of the type parameters in scope while a generic definition is checked.
     /// Parameter name → its declared bounds. Lets a generic body dispatch
     /// a trait method on a bounded type parameter. Empty outside a generic definition.
     pub(crate) generic_bounds: HashMap<String, Vec<BoundInfo>>,
@@ -428,7 +424,7 @@ pub(crate) struct TraitInfo {
     /// Associated type names the trait declares (`type Item`). Every impl must bind
     /// each one. A trait declaring any is not object-safe HERE because the binding form on
     /// a trait object (`&dyn Iterator<Item = u32>`) is unimplemented, not because such a
-    /// trait is undispatchable: binding it is what fixes the vtable's layout. Phase 5.
+    /// trait is undispatchable: binding it is what fixes the vtable's layout.
     pub(crate) assoc_types: Vec<String>,
     /// The direct supertraits. A binding is held open as [`open_trait_signature`] holds a
     /// signature, `Self` and `Self::Item` standing for what each use fills in.

@@ -11,7 +11,7 @@
 // Every result element still adds its products one at a time in the contracted letters'
 // order, starting from the zero its fill wrote, with a multiply and an add each rounded
 // on its own: the block is a vector of independent accumulators, never a split sum. That
-// is the order the 2026-10-03 ruling fixes for every backend, so the bits are the naive
+// is the order every backend is held to, so the bits are the naive
 // nest's on the host and on a GPU. No tensor-core MMA and no vendor BLAS: both split the
 // contracted extent or fuse the multiply into the add, and both change the last bits.
 //
@@ -50,7 +50,6 @@ const PEEL: &str = "neuro.peel";
 /// tiling and peeling made of it.
 const VECTORIZE: &str = "neuro.vectorize";
 
-/// A host block's rows.
 const HOST_ROWS: u64 = 4;
 
 /// The bytes of columns a host block spans: four 16-byte registers a row.

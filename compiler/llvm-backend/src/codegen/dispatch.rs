@@ -121,10 +121,9 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Emit the thunk that adapts one concrete method to the uniform vtable calling
     /// convention `(ptr self, args...) -> ret`.
     ///
-    /// The adaptation is needed because a `&self` method receives its struct *by value*,
-    /// while a trait object only ever holds a pointer to the receiver. The thunk
-    /// loads the receiver in that case and forwards; a `&mut self` method already takes a
-    /// pointer, so its thunk forwards the pointer unchanged.
+    /// The adaptation is needed because a receiver passed by value arrives as the struct
+    /// itself, while a trait object only ever holds a pointer to it. The thunk loads the
+    /// receiver in that case and forwards; a pointer-passed receiver is forwarded unchanged.
     fn emit_vtable_thunk(
         &mut self,
         trait_name: &str,

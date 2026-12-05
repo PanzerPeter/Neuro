@@ -37,8 +37,8 @@ impl<'ctx> CodegenContext<'ctx> {
         let value = self.codegen_expr(value_expr)?;
         let elem_llvm = self.collection_value_type(element_ty)?;
         let value = self.coerce_if_needed(value, elem_llvm, element_ty)?;
-        // Before the reserve: the copy may allocate, and a `pool` body's bump allocator
-        // hands out addresses in call order, not in a way the buffer's growth depends on.
+        // Settle the value before the reserve, so no slot address is taken before the
+        // buffer has reached its final size.
         let value = self.value_for_collection_slot(value_expr, value)?;
 
         self.emit_vec_reserve(header, element_ty)?;
@@ -184,9 +184,8 @@ impl<'ctx> CodegenContext<'ctx> {
             "vec.any",
         )?;
 
-        // Read the last element unconditionally under a clamped index: with `len == 0`
-        // the index saturates to 0, which is in bounds whenever a buffer exists, and the
-        // value is discarded by the `None` select. This keeps `pop` branch-free.
+        // With `len == 0` the index clamps to 0, so no out-of-range index is ever formed.
+        // `read_vec_slot` reads only when `present`, and the `None` select discards the rest.
         let last = self
             .builder
             .build_int_sub(len, i64_ty.const_int(1, false), "vec.last")?;
@@ -323,8 +322,8 @@ impl<'ctx> CodegenContext<'ctx> {
     ) -> CodegenResult<()> {
         let element_ty = collection_arg(collection_args(target_ty)?, 0)?;
         let elem_llvm = self.collection_value_type(&element_ty)?;
-        // The value first (the language evaluates it before the place): it may grow this very `Vec`, and a slot address taken
-        // before a reallocation points into the buffer the growth freed.
+        // The value first (the language evaluates it before the place): it may grow this very
+        // `Vec`, and a slot address taken before a reallocation points into the freed buffer.
         let val = self.codegen_expr(value)?;
         let val = self.coerce_if_needed(val, elem_llvm, &element_ty)?;
         let val = self.value_for_collection_slot(value, val)?;

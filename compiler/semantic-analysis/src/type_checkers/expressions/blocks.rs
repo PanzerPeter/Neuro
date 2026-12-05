@@ -40,7 +40,6 @@ impl TypeChecker {
         // resolve against, even when the `val` it initializes is annotated.
         let mut hint: Option<Type> = expected.cloned();
 
-        // Collect arm types: then + each else-if + optional else
         let then_ty = self.arm_value_type(then_block, hint.as_ref());
         if !stmts_diverge(then_block) {
             fell_through.push(self.symbols.snapshot_moves());
@@ -81,11 +80,9 @@ impl TypeChecker {
         self.symbols.restore_moves(&move_snapshot);
         self.symbols.settle_moves(&fell_through);
 
-        // All arms must agree on type. The result is the first arm that carries one:
-        // a divergent arm (a `panic`, an `unreachable`, a `return`) is `Unknown`, the
-        // compatible-with-everything type, so it says nothing about what the `if`
-        // evaluates to. Taking it as the result left the whole expression untyped and
-        // its binding undefined, purely because of the order the arms were written in.
+        // All arms must agree on type. The result is the first arm that carries one: a
+        // divergent arm (`panic`, `return`) is `Unknown` and says nothing about the value,
+        // so taking it first left the `if` untyped purely because of arm order.
         let result_ty = arm_types
             .iter()
             .find(|ty| !matches!(ty, Type::Unknown))

@@ -70,7 +70,6 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// Read a hashed slot's state byte.
     pub(super) fn load_slot_state(
         &mut self,
         header: PointerValue<'ctx>,
@@ -85,7 +84,6 @@ impl<'ctx> CodegenContext<'ctx> {
             .into_int_value())
     }
 
-    /// Read a slot's key.
     pub(super) fn load_slot_key(
         &mut self,
         kind: CollectionKind,
@@ -138,7 +136,6 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// Increment the live-entry count.
     pub(super) fn bump_len(&mut self, header: PointerValue<'ctx>) -> CodegenResult<()> {
         let len = self.load_header_field(header, FIELD_LEN, "len")?;
         let next = self.builder.build_int_add(

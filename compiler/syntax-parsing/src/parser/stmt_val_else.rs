@@ -41,7 +41,7 @@ impl Parser {
 
         self.skip_newlines();
         let ty = if self.check(&TokenKind::Colon) {
-            self.advance(); // consume ':'
+            self.advance();
             self.skip_newlines();
             let ty = self.parse_type()?;
             self.skip_newlines();
@@ -82,7 +82,7 @@ impl Parser {
         if !self.check(&TokenKind::Pipe) {
             return Ok(None);
         }
-        self.advance(); // consume '|'
+        self.advance();
         self.skip_newlines();
         let name = self.consume_identifier("a binding name after `else |`")?;
         self.skip_newlines();

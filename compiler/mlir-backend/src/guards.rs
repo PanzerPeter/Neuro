@@ -40,7 +40,6 @@ use neuro_hir::{HirTarget, HirType};
 
 use crate::{errors::MlirError, tensor_reduce::append};
 
-/// The status word's element width and extent: one `i64`.
 pub(crate) const STATUS_BITS: u32 = 64;
 const STATUS_EXTENT: i64 = 1;
 
@@ -52,7 +51,6 @@ pub(crate) const MAX_SITES: usize = (1 << SITE_BITS) - 1;
 /// Where the key's operation number starts, above 40 bits of element position.
 const UNIT_SHIFT: u32 = 52;
 
-/// The width of the flag an overflow intrinsic returns beside its value.
 const FLAG_BITS: u32 = 1;
 
 /// `memref.atomic_rmw`'s `kind` for an unsigned min: MLIR's `arith::AtomicRMWKind::minu`.
@@ -184,12 +182,10 @@ impl<'c, 'a> Lowering<'c, 'a> {
         }
     }
 
-    /// How many checks have been recorded so far.
     pub(crate) fn checks(&self) -> usize {
         self.sites.borrow().len()
     }
 
-    /// The checks recorded, in site order.
     pub(crate) fn into_sites(self) -> Vec<Guard> {
         self.sites.into_inner()
     }

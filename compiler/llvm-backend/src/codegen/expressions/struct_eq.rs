@@ -117,9 +117,8 @@ impl<'ctx> CodegenContext<'ctx> {
                 let rhs = self.load_string_operand(rhs)?;
                 self.codegen_string_eq(lhs, rhs)
             }
-            // A field whose `PartialEq` is written by hand is compared by its own `eq`. The
-            // impl, not an inherent method of that name: semantic analysis admitted the field
-            // through its derive or through the impl, which compares the type with itself.
+            // A field whose `PartialEq` is written by hand is compared by its own `eq`, reached
+            // through the impl rather than an inherent method of the same name.
             nominal @ (Type::Struct(name) | Type::Enum(name))
                 if self.partial_eq_impls.contains(name) =>
             {

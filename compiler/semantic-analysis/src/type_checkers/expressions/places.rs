@@ -67,10 +67,8 @@ impl TypeChecker {
         }
     }
 
-    /// Borrow `&place` / `&mut place`. The result type is `&T`
-    /// (or `&mut T`). Checking the operand reads its type without consuming it:
-    /// a borrow never moves the borrowed value, which is the whole point of a
-    /// reference.
+    /// Borrow `&place` / `&mut place`. The operand is read for its type only: a borrow
+    /// never moves the borrowed value.
     pub(super) fn check_reference_expr(
         &mut self,
         operand: &Expr,
@@ -226,11 +224,6 @@ impl TypeChecker {
         }
     }
 
-    /// Type the operand of a borrow without treating it as an access to the borrowee.
-    ///
-    /// `&x` reads `x`'s type, not its value, so the rule that freezes a mutably-borrowed
-    /// place against access through its own name does not apply to the borrow site
-    /// itself; the exclusivity rules above govern it instead.
     /// Type the base a store navigates to its place (`p.c` in `p.c.x = 1`). The base is
     /// not read: [`Self::refuse_store_while_borrowed`] judges the whole place against the
     /// borrows that overlap it, so a borrow of a sibling (`p.c.y`) does not see the store.
@@ -244,6 +237,11 @@ impl TypeChecker {
         ty
     }
 
+    /// Type the operand of a borrow without treating it as an access to the borrowee.
+    ///
+    /// `&x` reads `x`'s type, not its value, so the rule that freezes a mutably-borrowed
+    /// place against access through its own name does not apply to the borrow site
+    /// itself; the exclusivity rules above govern it instead.
     fn check_borrow_operand(&mut self, operand: &Expr) -> Option<Type> {
         let outer = self.in_borrow_operand;
         self.in_borrow_operand = true;

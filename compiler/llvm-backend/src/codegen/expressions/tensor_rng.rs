@@ -80,8 +80,8 @@ impl<'ctx> CodegenContext<'ctx> {
         let as_float = self
             .builder
             .build_unsigned_int_to_float(mantissa, f64_type, "rng.float")?;
-        // `+1` before scaling lifts the draw off zero without shrinking the interval to
-        // something a caller could distinguish: the result is `(0, 1]`.
+        // The `+1` lifts the draw off zero so the normal transform's `ln` never sees 0.
+        // The result is `(0, 1]`.
         let shifted =
             self.builder
                 .build_float_add(as_float, f64_type.const_float(1.0), "rng.shifted")?;

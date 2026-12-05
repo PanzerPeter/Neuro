@@ -14,7 +14,6 @@ use crate::{Lowerer, LoweringError, MonoArg};
 /// The prelude enum the fallible readers (`Vec::pop`, `Map::get`, `int.checked_*`) return.
 const OPTION_ENUM: &str = "Option";
 
-/// The associated function that builds an empty collection.
 pub(crate) const COLLECTION_CTOR: &str = "new";
 
 /// The `Vec` constructor that allocates room for a given number of elements up front.

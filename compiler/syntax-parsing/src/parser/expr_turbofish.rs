@@ -55,7 +55,7 @@ impl Parser {
         &mut self,
         type_name: Identifier,
     ) -> ParseResult<Expr> {
-        self.advance(); // consume '::'
+        self.advance();
         let super::types::TypeArgs {
             args,
             lifetimes,
@@ -152,7 +152,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
         }
         self.consume(TokenKind::Greater, "'>' to close turbofish arguments")?;

@@ -62,9 +62,8 @@ impl Lowerer {
                 hint = Some(body.ty.clone());
             }
             // The first arm that carries a type decides the match's, mirroring the
-            // checker. A divergent arm (a `panic` or an `unreachable` with no context
-            // type) lowers to `void` and describes nothing, so taking it made the whole
-            // match void purely because of the order the arms were written in.
+            // checker. A divergent arm (`panic`, `unreachable`) lowers to `void` and says
+            // nothing about the type, so it must not decide the match's type by position.
             if matches!(result_ty, HirType::Void) {
                 result_ty = body.ty.clone();
             }

@@ -4,7 +4,7 @@
 //! into a new owner: the initializer of a `val`/`mut`, the right-hand side of an
 //! assignment, a `return` value, or a by-value call argument. After a move the
 //! source binding is invalid, and reading it is a `UseOfMovedValue` error
-//! (emitted from the `Expr::Identifier` arm in `expressions.rs`).
+//! (emitted from the `Expr::Identifier` arm in `expressions/mod.rs`).
 //!
 //! It flags only place expressions in a consuming position. Each arm of an `if` or
 //! a `match` starts from the state before the region (see

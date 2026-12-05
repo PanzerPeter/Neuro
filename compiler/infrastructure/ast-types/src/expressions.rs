@@ -307,10 +307,10 @@ pub enum InterpPart {
 /// the ones its body moves out and every `Fn` value it only reads.
 ///
 /// Only the body check can tell a move (it takes the callee's receiver mode, the operand's
-/// type and every consuming position) or a function value's call mode, and lowering must
-/// capture exactly what the checker moved or a value is released twice. So the checker records the names here, on the
-/// literal, and lowering reads them: a field needs no key, where a side table's `Span` key
-/// would collide across modules.
+/// type and every consuming position) or a function value's call mode. Lowering must
+/// capture exactly what the checker moved, or a value is released twice. So the checker
+/// records the names here, on the literal, and lowering reads them: a field needs no key,
+/// where a side table's `Span` key would collide across modules.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClosureCapture {
     /// The `move` keyword.
@@ -597,9 +597,8 @@ pub enum BinaryOp {
     BitOr,
     BitXor,
     Shl,
-    /// Matrix multiplication `a @ b`. Not element-wise:
-    /// it contracts the operands' inner axis, which is why it has a precedence of its
-    /// own between `as` and `*`.
+    /// Matrix multiplication `a @ b`. Not element-wise: it contracts the operands' inner
+    /// axis, which is why it has a precedence of its own between `as` and `*`.
     MatMul,
     NullCoalesce,
 }

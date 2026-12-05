@@ -528,9 +528,8 @@ impl TypeChecker {
         //
         // The same check is what rejects `val x: u8 = -1`: a literal that does not fit
         // its type is a compile error, and -1 does not fit an unsigned type however it
-        // is spelled. Without it the two spellings of one quantity disagree,
-        // the literal silently became the type's maximum while the computed `0u8 - 1u8`
-        // panicked on the debug tier.
+        // is spelled. Without it `-1` could silently become the type's maximum, while the
+        // computed `0u8 - 1u8` panics on the debug tier.
         if let (
             UnaryOp::Negate,
             Expr::Literal(shared_types::Literal::Integer(magnitude, suffix), lit_span),
@@ -541,8 +540,6 @@ impl TypeChecker {
                 None => expected
                     .filter(|t| t.is_integer())
                     .cloned()
-                    // A literal with no annotation and no suffix defaults to `i32`,
-                    // exactly as an un-negated one does.
                     .unwrap_or(Type::I32),
             };
             if target.is_integer() {
@@ -572,7 +569,6 @@ impl TypeChecker {
             }
         }
 
-        // For unary operations, propagate expected type to operand if appropriate
         let expected_operand = match op {
             // A minus on a float literal is part of the literal, so an FP8 one is a value too.
             UnaryOp::Negate => expected
@@ -922,8 +918,6 @@ fn primitive_number(ty: &ast_types::Type) -> Option<Type> {
     })
 }
 
-/// An unsuffixed numeric literal, possibly negated or parenthesised: the one operand whose
-/// type is decided entirely by its context and whose check has no other effect.
 /// Whether `op`'s result has its operands' type, so a type expected of the result is
 /// the type expected of each operand.
 fn keeps_operand_type(op: BinaryOp) -> bool {
@@ -970,6 +964,8 @@ fn is_literal_arithmetic(expr: &Expr) -> bool {
     }
 }
 
+/// An unsuffixed numeric literal, possibly negated or parenthesised: the one operand whose
+/// type is decided entirely by its context and whose check has no other effect.
 pub(crate) fn is_bare_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(Literal::Integer(_, None) | Literal::Float(_, None), _) => true,

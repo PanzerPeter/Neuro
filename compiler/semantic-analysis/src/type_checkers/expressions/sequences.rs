@@ -150,9 +150,8 @@ impl TypeChecker {
                     size: ArrayLen::Fixed(n - start),
                 })
             }
-            // A rest pattern over a const-generic-sized array `[T; N]` cannot be
-            // split at compile time inside the template; it is resolved once
-            // monomorphized. Not supported as a template-body pattern this phase.
+            // A rest pattern over a const-generic `[T; N]` cannot be split inside the
+            // template, only after monomorphization, so a generic body does not support it yet.
             Type::Array { .. } => Some(Type::Unknown),
             other => {
                 self.record_error(TypeError::NotIndexable {

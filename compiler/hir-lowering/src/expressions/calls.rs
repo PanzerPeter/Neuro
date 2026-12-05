@@ -92,14 +92,14 @@ fn text_iterator(
 const RESULT_ENUM: &str = "Result";
 const PARSE_ERROR_ENUM: &str = "ParseError";
 
-/// The gradient slot's two surface accessors. `.backward()` is a statement the block
-/// lowering pairs with its `@grad` call, never an expression.
 /// The scalar types a parameter may name. An argument to one is typed by it in a
 /// generic call too, so a literal there takes it.
 const SCALAR_TYPE_NAMES: [&str; 16] = [
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f8e4m3", "f8e5m2", "f16", "bf16", "f32",
     "f64", "bool", "char",
 ];
+/// Gradient accessors on a tensor. `.backward()` is a statement, which the block lowering
+/// pairs with its `@grad` call, never an expression.
 const GRAD_METHOD: &str = "grad";
 const HESSIAN_METHOD: &str = "hessian";
 const ZERO_GRAD_METHOD: &str = "zero_grad";
@@ -535,7 +535,7 @@ impl Lowerer {
         })
     }
 
-    /// Lower a call to a generic function to a call to its monomorphized instance
+    /// Lower a call to a generic function to a call to its monomorphized instance.
     /// The concrete type arguments are inferred by unifying the template's
     /// parameter annotations against the lowered arguments' resolved types; the
     /// instance is queued for emission and the call refers to its mangled name.
@@ -621,7 +621,7 @@ impl Lowerer {
             });
         }
 
-        // A template's written return type names the extents its arguments bind (R6).
+        // A template's written return type names the extents its arguments bind.
         let ret = crate::extents::instantiate_result(
             crate::extents::ExtentSignature::of(&template.params, template.return_type.as_ref())
                 .as_ref(),
@@ -753,8 +753,8 @@ impl Lowerer {
                                 {
                                     None
                                 }
-                                // Only a hint: a name this scope cannot resolve leaves the
-                                // argument to be typed on its own, as before.
+                                // Only a hint: an unresolved name leaves the argument to be
+                                // typed on its own.
                                 None => self.resolve_type(inner).ok(),
                             }
                             .filter(|ty| matches!(ty, HirType::String))
@@ -902,7 +902,6 @@ impl Lowerer {
         )?;
 
         let instance = self.type_instance(base, member, &generics, &subst, &const_subst)?;
-        // The function's own parameters follow the type's in the turbofish.
         if self
             .generic_methods
             .contains_key(&format!("{}__{}", instance, member))
@@ -973,7 +972,8 @@ impl Lowerer {
         } else {
             self.instantiate_generic_struct(base, &instance_args)?
         };
-        // A path names the instance with no value of its type, so only this reaches it.
+        // A path names the instance without building a value of it, so its deferred
+        // methods are ensured here rather than at a construction.
         let named = if self.is_generic_enum(base) {
             HirType::Enum(instance.clone())
         } else {

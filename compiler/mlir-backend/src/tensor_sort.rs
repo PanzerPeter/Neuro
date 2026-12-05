@@ -282,13 +282,8 @@ fn merge_order<'c, 'a>(
             Ok(order)
         }
         Extent::Dynamic(length) => {
-            // A run of `n` takes `ceil(log2(n))` doublings, which is the bit length of `n - 1`
-            // (none for a run of one, and a run of zero has none to sort). Counted at run time,
-            // so the passes are loops over two buffers, `first` and `second`. Each loop iteration
-            // runs two passes with the buffers named statically (`first` to `second`, then back),
-            // the second guarded by `scf.if`, and a final copy brings the answer back to `first`
-            // when the count is odd. No buffer is carried through a loop: bufferization would copy
-            // the swapped ones on each iteration.
+            // A run of `n` takes `ceil(log2(n))` doublings: the bit length of `n - 1`, and none
+            // for a run of one or zero. The count is only known at run time, hence the loops.
             let one = index_constant(context, location, block, 1)?;
             let shorter = append(block, arith::subi(length, one, location))?;
             let word = IntegerType::new(context, 64).into();
@@ -321,8 +316,7 @@ fn merge_order<'c, 'a>(
             )?;
             identity_into(context, location, block, runs, first)?;
 
-            // Pass `k` doubles blocks of width `2^k` and is the bit length `k + 1` steps of the search.
-            // The loop index `p` runs passes `2p` and `2p + 1`, so pass `2p` is always there.
+            // Pass `k` merges blocks of width `2^k`, and its search takes `k + 1` steps. The loop index `p` runs passes `2p` and `2p + 1`, so pass `2p` is always there.
             let pairs = {
                 let plus_one = append(block, arith::addi(passes, one, location))?;
                 append(block, arith::shrui(plus_one, one, location))?

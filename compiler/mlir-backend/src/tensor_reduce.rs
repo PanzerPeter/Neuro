@@ -22,7 +22,7 @@
 // independent accumulators and vectorizes.
 //
 // The destination is seeded before the fold, because a reduction reads it at every point:
-// with `-0.0` for a sum (the one float that adds as nothing, signed zeros included), and
+// with `-0.0` for a sum (`SUM_SEED`, which every float survives unchanged), and
 // with the run's first element for `.max()` / `.min()`, which the fold then meets again
 // harmlessly. That is the LLVM backend's own start, so a NaN or an all-equal run picks the
 // same element on both.

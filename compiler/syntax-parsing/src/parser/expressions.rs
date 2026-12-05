@@ -18,7 +18,7 @@ impl Parser {
         self.nested(|p| p.parse_expr_inner(precedence))
     }
 
-    /// Inner expression parsing implementation
+    /// The body of [`Parser::parse_expr`], run inside its depth guard.
     fn parse_expr_inner(&mut self, precedence: Precedence) -> ParseResult<Expr> {
         self.skip_newlines();
 
@@ -105,7 +105,7 @@ impl Parser {
                         }
                     };
                     let ty = if self.check(&TokenKind::Colon) {
-                        self.advance(); // consume ':'
+                        self.advance();
                         Some(self.parse_type()?)
                     } else {
                         None
@@ -118,7 +118,7 @@ impl Parser {
                     if !self.check(&TokenKind::Comma) {
                         break;
                     }
-                    self.advance(); // consume ','
+                    self.advance();
                     if self.trailing_comma_before(&TokenKind::Pipe) {
                         break;
                     }
@@ -127,9 +127,8 @@ impl Parser {
             self.consume(TokenKind::Pipe, "'|' to close closure parameters")?;
         }
 
-        // Optional explicit return type `-> R`.
         let ret = if self.check(&TokenKind::Arrow) {
-            self.advance(); // consume '->'
+            self.advance();
             Some(self.parse_type()?)
         } else {
             None
@@ -210,7 +209,7 @@ impl Parser {
 
     /// Parse an unsafe block expression. The `unsafe` keyword has already been
     /// consumed; `start_span` is its span. The body is an ordinary statement
-    /// block: `unsafe` is inert in Phase 1.7, so this only records the node.
+    /// block: `unsafe` is inert here, so this only records the node.
     pub(super) fn parse_unsafe_expr(&mut self, start_span: Span) -> ParseResult<Expr> {
         self.skip_newlines();
         self.consume(TokenKind::LeftBrace, "'{' after 'unsafe'")?;
@@ -276,7 +275,7 @@ impl Parser {
                     if !p.check(&TokenKind::Comma) {
                         break;
                     }
-                    p.advance(); // consume ','
+                    p.advance();
                     if p.trailing_comma_before(&TokenKind::RightParen) {
                         break;
                     }

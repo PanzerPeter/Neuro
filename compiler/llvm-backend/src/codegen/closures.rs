@@ -225,7 +225,8 @@ impl<'ctx> CodegenContext<'ctx> {
     /// The layout of a closure's captured environment: the count and the release, one
     /// field per capture in order, then, for each capture that owns something, an `i1`
     /// ownership flag for the whole and one per owning position inside it, so a body
-    /// moving one part out leaves the release the rest. The definition site, the value site and the release must agree on it.
+    /// moving one part out leaves the release the rest. The definition site, the value
+    /// site and the release must agree on it.
     fn closure_env_layout(&self, captures: &[HirCapture]) -> CodegenResult<EnvLayout<'ctx>> {
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
         let mut field_tys: Vec<BasicTypeEnum<'ctx>> =

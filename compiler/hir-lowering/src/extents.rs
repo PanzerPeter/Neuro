@@ -1,8 +1,8 @@
 //! Named dynamic extents `?B`: where a name is bound, the run-time checks that agree
 //! its bindings, and the result a call takes from the extents its arguments carry.
 //!
-//! A name lives in a hidden `u64` local, `__extent_B`. The checker's binding rules (R6, R7,
-//! R10, R11) are re-derived here as ordinary HIR: an assignment where a name is first bound,
+//! A name lives in a hidden `u64` local, `__extent_B`. The checker's binding rules are
+//! re-derived here as ordinary HIR: an assignment where a name is first bound,
 //! and a comparison that panics where it is already bound. HIR has no names, so once this
 //! module has run the rest of lowering sees only the locals and checks it emitted.
 //!
@@ -240,7 +240,7 @@ fn panic_call(message: HirExpr, span: Span) -> HirExpr {
     )
 }
 
-/// `if !holds { failure }`: a run-time check asserts `holds`, the condition that must be true.
+/// `if !condition { failure }`: the run-time check that fails unless `condition` holds.
 pub(crate) fn guard(condition: HirExpr, failure: HirExpr, span: Span) -> HirStmt {
     let not = HirExpr::new(
         HirExprKind::Unary {
@@ -632,7 +632,7 @@ fn option_name(ty: &HirType) -> String {
 type Bindings = HashMap<String, Option<usize>>;
 
 /// The type a call yields: the callee's declared result, with each dynamic extent its written
-/// return type names replaced by the first extent an argument carries for it (R6). An axis no
+/// return type names replaced by the first extent an argument carries for it. An axis no
 /// argument fixes stays `?`, since every bound extent is equal at run time once the checks pass.
 pub(crate) fn instantiate_result(
     signature: Option<&ExtentSignature>,

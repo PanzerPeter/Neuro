@@ -2,8 +2,7 @@
 // plus the shape rule the element-wise ones share with in-place compound assignment.
 //
 // Reached from the binary-operator arm of `check_expr` and from
-// `check_tensor_compound_assign`. Adds methods to the same `impl TypeChecker` block as
-// the rest of `type_checkers`.
+// `check_tensor_compound_assign`.
 
 use super::TypeChecker;
 use crate::errors::TypeError;
@@ -211,8 +210,8 @@ impl TypeChecker {
         else {
             return false;
         };
-        // A mask's logical operators are its compound forms; arithmetic is the rest's. A
-        // tensor has no other bitwise operator, and so no other bitwise compound form.
+        // A mask's compound forms are its logical operators; arithmetic is the rest. A tensor
+        // has no other bitwise operator, so no other bitwise compound form.
         let mask_target = **target_element == Type::Bool;
         let admitted = match mask_target {
             true => is_mask_logic(op),
@@ -357,12 +356,10 @@ impl TypeChecker {
             return Type::Unknown;
         };
 
-        // The move is recorded only once the operands are known to combine: a rejected
-        // operator leaves the bindings usable, so the one diagnostic is the shape error
-        // rather than a use-after-move cascade behind it.
-        // Whether the right operand was already invalid on the way in. A move that
-        // predates this expression was reported where the operand was read, so only a
-        // move this expression itself performs is news below.
+        // The moves are recorded only once the operands are known to combine: a rejected
+        // operator leaves the bindings usable, so the shape error is the one diagnostic.
+        // A move that predates this expression was reported where the operand was read, so
+        // only a move this expression itself performs is news below.
         let right_moved_on_entry = self.place_moved_at(right).is_some();
 
         if matches!(lhs, Operand::Tensor { owned: true, .. }) {

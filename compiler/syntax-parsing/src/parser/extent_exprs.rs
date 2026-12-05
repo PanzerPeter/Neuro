@@ -84,7 +84,7 @@ impl Parser {
     /// `S.count()`, a shape parameter's element count: the extent a flattened `[..S]`
     /// has. It is the one call a shape admits, built as the body would parse it.
     fn parse_shape_count(&mut self, shape: Identifier) -> ParseResult<Expr> {
-        self.advance(); // consume '.'
+        self.advance();
         let method = self.consume(TokenKind::Identifier(String::new()), SHAPE_COUNT_FORM)?;
         if !matches!(&method.kind, TokenKind::Identifier(name) if name == SHAPE_COUNT_METHOD) {
             return Err(ParseError::UnexpectedToken {

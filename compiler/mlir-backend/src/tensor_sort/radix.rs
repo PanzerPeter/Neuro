@@ -1,8 +1,9 @@
 // The host's sort for an integer run at least `RADIX_BUCKETS` long: LSD radix, one byte a
-// pass, in `scf.for` loops over buffers, inside `host.rs`'s loop over runs. A pass counts each digit, turns the counts into
-// first slots, then places every position at its digit's next slot in run order, which is
-// what keeps it stable. Flipping the sign bit turns a signed order into an unsigned one, and
-// flipping every bit reverses it for `descending`, equal keys still in run order.
+// pass, in `scf.for` loops over buffers, inside `host.rs`'s loop over runs. A pass counts
+// each digit, turns the counts into first slots, then places every position at its digit's
+// next slot in run order, which is what keeps it stable. Flipping the sign bit turns a signed
+// order into an unsigned one, and flipping every bit reverses it for `descending`, equal keys
+// still in run order.
 //
 // A GPU body cannot take it: its loops are no `linalg`, so a launcher would run them on the
 // host against device memory, and a radix pass written in `linalg` would need a scan and a
@@ -79,7 +80,6 @@ pub(super) struct Radix<'c, 'v, 'r> {
 }
 
 impl<'c> Radix<'c, '_, '_> {
-    /// Every digit's count set to 0.
     fn clear(&self, block: &Block<'c>) -> Result<(), MlirError> {
         let index = Type::index(self.context);
         let step = Block::new(&[(index, self.location)]);

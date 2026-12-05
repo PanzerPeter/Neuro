@@ -134,10 +134,10 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
             if self.check(&TokenKind::RightParen) {
-                break; // trailing comma
+                break;
             }
         }
         let close = self.consume(TokenKind::RightParen, "')' to close destructuring pattern")?;
@@ -186,7 +186,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
         }
         let close = self.consume(TokenKind::RightBrace, "'}' to close struct pattern")?;
         if fields.is_empty() {
@@ -257,7 +257,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
         }
         self.consume(TokenKind::RightBracket, "']' to close array pattern")?;
         Ok(DestructurePattern::Array(elems))

@@ -59,8 +59,8 @@ pub(crate) enum Type {
     /// CodegenContext struct_defs table rather than embedding it in the type.
     Struct(std::string::String),
     /// User-defined enum, identified by name. Lowered to a tagged union
-    /// `{ i32 tag, [W x i64] payload }`; `W` is resolved from the enum-word table
-    /// the `TypeMapper` holds, so the type need not carry the layout itself.
+    /// `{ i32 tag, [W x [K x i64]] payload }`; `W` and `K` are derived from the payload
+    /// table the `TypeMapper` holds, so the type need not carry the layout itself.
     Enum(std::string::String),
     /// Borrow `&T` / `&mut T`. Lowered to an opaque LLVM pointer to the referent's
     /// storage; the referent type drives auto-deref of method/field receivers.

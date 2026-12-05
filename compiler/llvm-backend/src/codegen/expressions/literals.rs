@@ -260,8 +260,6 @@ impl<'ctx> CodegenContext<'ctx> {
                 // program's lifetime, followed by the `STRING_NULL_TERMINATOR`.
                 let global_string = self.text_global(s, "str");
 
-                // `len` is the content's UTF-8 byte count and excludes the appended terminator;
-                // it is the authoritative length (interior NULs included). See STRING_NULL_TERMINATOR.
                 let byte_len = self.context.i64_type().const_int(s.len() as u64, false);
 
                 // Build { ptr, i64 } via insertvalue instructions rather than a constant
@@ -520,8 +518,6 @@ impl<'ctx> CodegenContext<'ctx> {
                 global.set_constant(true);
                 global.set_linkage(inkwell::module::Linkage::Private);
                 let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
-                // Length excludes the appended terminator, an identical contract to the
-                // runtime-literal path above.
                 let len = self.context.i64_type().const_int(s.len() as u64, false);
                 let fat_type = self
                     .context

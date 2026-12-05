@@ -21,8 +21,6 @@ pub(super) fn is_arithmetic(op: BinaryOp) -> bool {
     )
 }
 
-/// Whether a field read of `ty` is a copy the replay can take as the primal did: a
-/// number, a `bool` or a `char`, all `Copy`.
 /// The receiver of `expr` when `expr` is `receiver.clone()` on a tensor.
 pub(super) fn cloned_tensor(expr: &HirExpr) -> Option<&HirExpr> {
     let HirExprKind::Call { callee, args } = &expr.kind else {
@@ -82,6 +80,8 @@ pub(super) fn clone_call(place: HirExpr, ty: &HirType) -> HirExpr {
     HirExpr::new(call, ty.clone(), span)
 }
 
+/// Whether a field read of `ty` is a copy the replay can take as the primal did: a
+/// number, a `bool` or a `char`, all `Copy`.
 pub(super) fn is_copied_field(ty: &HirType) -> bool {
     is_numeric(ty) || matches!(ty, HirType::Bool | HirType::Char)
 }

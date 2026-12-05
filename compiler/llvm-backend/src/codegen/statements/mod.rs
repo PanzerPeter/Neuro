@@ -66,11 +66,10 @@ impl<'ctx> CodegenContext<'ctx> {
                 self.mark_moved_for_drop(expr)?;
             }
             // Bound only now: until here the initializer's names still mean the bindings
-            // it reads, so `val x = x` disowns the `x` it shadows rather than itself.
-            // `bind_name` records the binding's nominal type for later place statements
-            // (field / index assignment) that must recover a struct or array name, and
-            // hands back whatever the name meant before. That goes into the enclosing
-            // scope's frame so leaving the block puts the outer binding back.
+            // it reads, so `val x = x` disowns the `x` it shadows rather than itself. The
+            // nominal type recorded here lets later field and index assignments recover a
+            // struct or array name. The shadowed entry goes into the enclosing scope's frame
+            // so leaving the block restores it.
             let shadowed = self.bind_name(name, alloca, alloca_ty, target_sem.clone());
             if let Some(scope) = self.name_scopes.last_mut() {
                 scope.push(shadowed);
@@ -314,9 +313,8 @@ impl<'ctx> CodegenContext<'ctx> {
             self.emit_top_scope_drops()?;
         }
         self.pop_drop_scope();
-        // After nested control flow the builder may be positioned at a block that is NOT
-        // then_bb (e.g. the merge block of an inner if).  Checking then_bb would miss that
-        // case, so we check whichever block the builder currently occupies.
+        // Nested control flow can leave the builder in an inner merge block, not then_bb,
+        // so test the block the builder occupies now.
         if let Some(current_bb) = self.builder.get_insert_block()
             && current_bb.get_terminator().is_none()
         {
@@ -345,7 +343,7 @@ impl<'ctx> CodegenContext<'ctx> {
             }
             self.pop_drop_scope();
         }
-        // Same: check current insert block, not the fixed else_bb, for the same reason.
+        // Test the current insert block here too, not the fixed else_bb.
         if let Some(current_bb) = self.builder.get_insert_block()
             && current_bb.get_terminator().is_none()
         {
@@ -354,7 +352,6 @@ impl<'ctx> CodegenContext<'ctx> {
                 .map_err(|e| CodegenError::LlvmError(format!("failed to build branch: {}", e)))?;
         }
 
-        // Continue at merge block
         self.builder.position_at_end(merge_bb);
 
         Ok(())

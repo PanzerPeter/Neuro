@@ -5,8 +5,8 @@
 //
 // A merge pass of width `w` walks each pair of sorted blocks of `w` positions in step, so a
 // pass is O(n) and the sort O(n log n) comparisons. Each pass reads and writes the keys beside
-// the positions, in two buffers each that the passes swap, so no pass reads the source out of
-// order. A right key goes first only if it strictly precedes the left one, which keeps equal
+// the positions, in two pairs of buffers that the passes swap, so no pass reads the source out
+// of order. A right key goes first only if it strictly precedes the left one, which keeps equal
 // elements in their order. Every loop works on buffers and the order is handed over as a
 // tensor only at the end: one-shot bufferization's analysis of tensors carried through loops
 // grows exponentially with the passes.

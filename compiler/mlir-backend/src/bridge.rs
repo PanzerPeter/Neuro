@@ -73,9 +73,9 @@ const HOST_MEMREF_TO_LLVM: &str = "finalize-memref-to-llvm";
 
 /// Loops over buffers into the `llvm` dialect, short of reconciling the casts.
 ///
-/// The first three entries are for a scheduled contraction (`schedule`): its register
-/// block's vector transfers unroll into one per row, its tiles are `memref.subview`s whose
-/// offsets become plain index arithmetic, and the vectors left convert with the rest.
+/// The first two entries are for a scheduled contraction (`schedule`): its register
+/// block's vector transfers unroll into one per row, and its tiles are `memref.subview`s
+/// whose offsets become plain index arithmetic.
 ///
 /// `memref_to_llvm` is where the CPU and GPU paths part: it decides which allocator
 /// a buffer the body allocates for itself calls.

@@ -46,7 +46,7 @@ const GRID_AXES: [&str; 3] = ["x", "y", "z"];
 /// The most blocks a launch may run along each grid axis: NVIDIA's per-axis limits.
 const MAX_BLOCKS: [u64; 3] = [(1 << 31) - 1, 65_535, 65_535];
 
-/// The names only a kernel body can see, each with one `u32` field per grid axis.
+/// The names only a kernel body can see. Each axis of one reads as a `u64`.
 const GRID_NAMES: [&str; 2] = ["thread_id", "block_id"];
 
 /// Attributes that cannot share a function with `@kernel`: `@gpu` lowers a whole-tensor
@@ -569,7 +569,6 @@ fn threads_argument(attr: &Attribute) -> Result<Vec<u64>, String> {
     Ok(threads)
 }
 
-/// How many elements a tensor of `shape` holds, when every extent is a number.
 /// Why a launch over `shape` in blocks shaped `threads` runs more blocks along an axis than
 /// a GPU can, if it does. An extent known only per instance is checked by nobody here.
 fn grid_past_block_limits(shape: &[TensorAxis], threads: &[u64]) -> Option<String> {
@@ -590,6 +589,7 @@ fn grid_past_block_limits(shape: &[TensorAxis], threads: &[u64]) -> Option<Strin
         })
 }
 
+/// How many elements a tensor of `shape` holds, when every extent is a number.
 fn element_count(shape: &[TensorAxis]) -> Option<u64> {
     shape
         .iter()

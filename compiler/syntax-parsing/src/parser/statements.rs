@@ -93,7 +93,7 @@ impl Parser {
 
         self.skip_newlines();
         let ty = if self.check(&TokenKind::Colon) {
-            self.advance(); // consume ':'
+            self.advance();
             self.skip_newlines();
             Some(self.parse_type()?)
         } else {
@@ -108,7 +108,7 @@ impl Parser {
                 span: start_span.merge(end),
             });
         }
-        self.advance(); // consume '='
+        self.advance();
         self.skip_newlines();
         let value = self.parse_expr(Precedence::Lowest)?;
         let span = start_span.merge(value.span());
@@ -123,7 +123,6 @@ impl Parser {
         })
     }
 
-    /// Parse a return statement
     pub(crate) fn parse_return_stmt(&mut self, start_span: Span) -> ParseResult<Stmt> {
         self.skip_newlines();
 
@@ -161,7 +160,7 @@ impl Parser {
             TokenKind::Val => {
                 let start_span = token.span;
                 let val_else = self.starts_val_else();
-                self.advance(); // consume 'val'
+                self.advance();
                 self.skip_newlines();
                 if val_else {
                     return self.parse_val_else(start_span);
@@ -170,50 +169,50 @@ impl Parser {
             }
             TokenKind::Mut => {
                 let start_span = token.span;
-                self.advance(); // consume 'mut'
+                self.advance();
                 self.skip_newlines();
                 self.parse_var_decl(true, start_span)
             }
             TokenKind::Const => {
                 let start_span = token.span;
-                self.advance(); // consume 'const'
+                self.advance();
                 self.skip_newlines();
                 self.parse_const_stmt(start_span)
             }
             TokenKind::Return => {
                 let start_span = token.span;
-                self.advance(); // consume 'return'
+                self.advance();
                 self.parse_return_stmt(start_span)
             }
             TokenKind::If => {
                 let start_span = token.span;
-                self.advance(); // consume 'if'
+                self.advance();
                 self.parse_if_chain(start_span, true)
                     .map(super::conditionals::IfChain::into_stmt)
             }
             TokenKind::While => {
                 let start_span = token.span;
-                self.advance(); // consume 'while'
+                self.advance();
                 self.parse_while_stmt(start_span, None)
             }
             TokenKind::Loop => {
                 let start_span = token.span;
-                self.advance(); // consume 'loop'
+                self.advance();
                 self.parse_loop_stmt(start_span, None)
             }
             TokenKind::For => {
                 let start_span = token.span;
-                self.advance(); // consume 'for'
+                self.advance();
                 self.parse_for_stmt(start_span, None)
             }
             TokenKind::Break => {
                 let span = token.span;
-                self.advance(); // consume 'break'
+                self.advance();
                 self.parse_break_stmt(span)
             }
             TokenKind::Continue => {
                 let span = token.span;
-                self.advance(); // consume 'continue'
+                self.advance();
                 let label = self.parse_optional_loop_label();
                 Ok(Stmt::Continue { label, span })
             }
@@ -299,7 +298,6 @@ impl Parser {
         Ok(())
     }
 
-    /// Parse a block of statements (within braces)
     pub(crate) fn parse_block(&mut self) -> ParseResult<Vec<Stmt>> {
         self.consume(TokenKind::LeftBrace, "'{'")?;
         self.skip_newlines();

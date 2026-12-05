@@ -196,8 +196,6 @@ impl TypeChecker {
     }
 }
 
-/// Whether a hole of `ty` renders through the float path: a half-precision value is
-/// widened to `f64` and printed exactly, as an `f32` is.
 /// The spec text to quote back in a diagnostic for a format kind.
 fn describe_kind(kind: FormatKind) -> &'static str {
     match kind {

@@ -1,5 +1,3 @@
-// Type AST nodes
-
 use shared_types::{Identifier, Span};
 
 /// One generic argument in a type application `Name<...>` or a call-site turbofish
@@ -96,7 +94,7 @@ pub struct TensorDim {
     pub extent: TensorExtent,
 }
 
-/// Type AST nodes
+/// A type annotation as written in source. Names are unresolved until later passes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     /// Named type: a primitive (`i32`, `string`, `bool`, ...), a struct, enum, or
@@ -186,10 +184,10 @@ pub enum Type {
     ///
     /// A static extent is part of the type, so `Tensor<f32, [2, 2]>` and
     /// `Tensor<f32, [3, 3]>` are distinct types; a [`TensorExtent::Dynamic`] `?` axis
-    /// is known only at run time. An empty
-    /// `shape` is the rank-0 scalar tensor `Tensor<T, []>`. `span` covers the type name
-    /// through the closing `>`. An extent may be a [`TensorExtent::Param`] inside a generic
-    /// definition, in which case monomorphization makes it concrete.
+    /// is known only at run time. An empty `shape` is the rank-0 scalar tensor
+    /// `Tensor<T, []>`. `span` covers the type name through the closing `>`. An extent
+    /// may be a [`TensorExtent::Param`] inside a generic definition, in which case
+    /// monomorphization makes it concrete.
     Tensor {
         element_type: Box<Type>,
         shape: Vec<TensorDim>,

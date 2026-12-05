@@ -1,4 +1,4 @@
-// Codegen for expressions: Builtin method calls and integer intrinsics.
+// Codegen for expressions: builtin method calls (string, slice, array, struct, tensor, numeric).
 
 use inkwell::intrinsics::Intrinsic;
 use inkwell::values::*;
@@ -363,8 +363,8 @@ impl<'ctx> CodegenContext<'ctx> {
     ///
     /// An owned `string` and an immutable `&string` are both already the struct. A `&mut
     /// string` receiver is the referent's address, so it is loaded through.
-    /// A `string` receiver a view is taken of. A fresh one lives to the end of its
-    /// statement, which is as long as the checker lets a view of it live.
+    /// For a `string` receiver a view is taken of. A fresh one is held to the end of its
+    /// statement, the longest the checker lets a view of it live.
     pub(super) fn viewed_string_receiver(
         &mut self,
         receiver: &HirExpr,

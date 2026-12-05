@@ -232,12 +232,11 @@ impl TypeChecker {
             });
         }
 
-        // An empty output subscript contracts everything away, so the result has no axes
-        // to describe. It is the element type rather than `Tensor<T, []>`, matching the
-        // whole-tensor `.sum()`: both spell "one number out of a buffer", and a reader
-        // should not have to know which one produced it to use the answer. A result that
-        // writes `...` is a tensor whatever the ellipsis covers, so a shape-generic
-        // contraction has one result kind at every instance.
+        // An empty output subscript contracts everything away, leaving no axes. The result
+        // is the element type rather than `Tensor<T, []>`, matching whole-tensor `.sum()`,
+        // so a reader need not know which one produced it. A result that writes `...`
+        // stays a tensor whatever the ellipsis covers, so a shape-generic contraction has
+        // one result kind at every instance.
         if shape.is_empty() && !boxed {
             return Some(element);
         }

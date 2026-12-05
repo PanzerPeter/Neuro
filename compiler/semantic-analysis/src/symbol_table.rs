@@ -253,8 +253,8 @@ pub(crate) fn closure_param_origin(place: &str) -> Option<&str> {
 /// Where a [`SymbolTable::hold_fn_param_origin`] place starts. `'` is in no source name.
 const FN_PARAM_PREFIX: &str = "'fnparam ";
 
-/// The closure parameter a [`SymbolTable::hold_fn_param_origin`] place stands for, if
-/// `place` is one.
+/// The function-valued closure parameter a [`SymbolTable::hold_fn_param_origin`] place
+/// stands for, if `place` is one.
 pub(crate) fn fn_param_origin(place: &str) -> Option<&str> {
     place.strip_prefix(FN_PARAM_PREFIX)
 }
@@ -273,7 +273,6 @@ pub(crate) struct TransientBorrow {
     exclusive: u32,
 }
 
-/// Symbol table with lexical scoping support
 #[derive(Debug)]
 pub(crate) struct SymbolTable {
     /// Stack of scopes (innermost scope is last)
@@ -291,18 +290,16 @@ impl SymbolTable {
         }
     }
 
-    /// Enter a new scope (e.g., function body, block)
     pub(crate) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.implicit.push(false);
     }
 
-    /// Exit the current scope, releasing every borrow held by a binding that
-    /// dies with it. A reference binding (`val r = &x`) holds a borrow against an
-    /// outer place; once `r` is gone the borrow is over, so the outer place's
-    /// persistent borrow count is decremented. Borrows targeting a
-    /// place that lived in the same dying scope need no release: the place is
-    /// gone too, so a target absent from the surviving scopes is simply skipped.
+    /// Exit the current scope, releasing every borrow held by a binding that dies with it.
+    /// A reference binding (`val r = &x`) holds a borrow against an outer place; once `r`
+    /// is gone the borrow is over, so the outer place's persistent count is decremented.
+    /// A borrow targeting a place from the same dying scope needs no release: the place
+    /// is gone too, so a target absent from the surviving scopes is simply skipped.
     ///
     /// The scopes shadowing declarations opened inside the block close with it, newest
     /// first, so a shadowed binding lives to the end of its block.
@@ -356,7 +353,6 @@ impl SymbolTable {
         }
     }
 
-    /// Define a variable in the current scope
     pub(crate) fn define(&mut self, name: String, ty: Type, mutable: bool) -> Result<(), String> {
         if let Some(current_scope) = self.scopes.last_mut() {
             if current_scope.contains_key(&name) {
@@ -384,7 +380,6 @@ impl SymbolTable {
             .rposition(|scope| scope.contains_key(name))
     }
 
-    /// Look up a variable in all scopes (innermost to outermost)
     pub(crate) fn lookup(&self, name: &str) -> Option<&SymbolInfo> {
         for scope in self.scopes.iter().rev() {
             if let Some(info) = scope.get(name) {
@@ -641,7 +636,7 @@ impl SymbolTable {
             .unwrap_or_default()
     }
 
-    /// Mark `holder` as holding a scope-bound closure.
+    /// Mark `holder` as declared with a type annotation.
     pub(crate) fn mark_annotated(&mut self, holder: &str) {
         if let Some(info) = self.lookup_mut(holder) {
             info.annotated = true;
@@ -1054,24 +1049,20 @@ mod tests {
     fn symbol_table_scoping() {
         let mut table = SymbolTable::new();
 
-        // Define in global scope
         assert!(table.define("x".to_string(), Type::I32, false).is_ok());
         assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::I32, false)));
 
-        // Define in nested scope
         table.push_scope();
         assert!(table.define("y".to_string(), Type::Bool, true).is_ok());
         assert_eq!(table.lookup("y"), Some(&SymbolInfo::new(Type::Bool, true)));
-        assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::I32, false))); // Can still see outer scope
+        assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::I32, false)));
 
-        // Shadow variable
         assert!(table.define("x".to_string(), Type::F64, true).is_ok());
-        assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::F64, true))); // Sees inner definition
+        assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::F64, true)));
 
-        // Pop scope
         table.pop_scope();
-        assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::I32, false))); // Back to outer definition
-        assert_eq!(table.lookup("y"), None); // Inner variable gone
+        assert_eq!(table.lookup("x"), Some(&SymbolInfo::new(Type::I32, false)));
+        assert_eq!(table.lookup("y"), None);
     }
 
     #[test]
@@ -1085,13 +1076,11 @@ mod tests {
     fn symbol_table_mutability_tracking() {
         let mut table = SymbolTable::new();
 
-        // Immutable variable
         assert!(table.define("x".to_string(), Type::I32, false).is_ok());
         let x_info = table.lookup("x").unwrap();
         assert!(!x_info.mutable);
         assert_eq!(x_info.ty, Type::I32);
 
-        // Mutable variable
         assert!(table.define("y".to_string(), Type::F64, true).is_ok());
         let y_info = table.lookup("y").unwrap();
         assert!(y_info.mutable);

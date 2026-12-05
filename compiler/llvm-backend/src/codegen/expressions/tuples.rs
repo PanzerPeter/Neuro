@@ -49,8 +49,8 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(agg.into())
     }
 
-    /// Lower a tuple element access `object.N`: build the tuple value and
-    /// `extractvalue` the N-th field.
+    /// Lower a tuple element access `object.N`: evaluate the tuple and `extractvalue`
+    /// its N-th field.
     pub(crate) fn codegen_tuple_index(
         &mut self,
         object: &HirExpr,

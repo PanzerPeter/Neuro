@@ -11,6 +11,15 @@ means.
 
 ## [Unreleased]
 
+## [5.66.1] - 2026-12-05
+
+### Changed
+
+- Comment pass over the compiler crates' sources (tests directories excluded): dropped
+  comments that restated the code, fixed stale and misleading ones (among them lexer notes that
+  claimed `logos` needs a declaration order, and a doc comment stranded above the wrong
+  function), and rewrote vague notes to give the reason. No code changed.
+
 ## [5.66.0] - 2026-12-05
 
 ### Added

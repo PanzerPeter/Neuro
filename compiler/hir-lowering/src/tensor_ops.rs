@@ -1251,7 +1251,7 @@ fn element(ty: &HirType) -> Option<&HirType> {
     }
 }
 
-/// Whether axis `axis` of the tensor type `ty` has a run-time extent.
+/// The rank of a tensor type, or 0 for any other type.
 fn tensor_rank(ty: &HirType) -> usize {
     match ty.referent() {
         HirType::Tensor { shape, .. } => shape.len(),

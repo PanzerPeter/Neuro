@@ -51,7 +51,6 @@ impl<'ctx> CodegenContext<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let enum_ty = self.type_mapper.enum_struct_type(enum_name)?;
 
-        // The payload array type is the enum struct's second field.
         let payload_array_ty = enum_ty
             .get_field_type_at_index(1)
             .ok_or_else(|| {

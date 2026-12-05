@@ -125,7 +125,7 @@ impl Lowerer {
         body: &Expr,
         ret_hint: Option<HirType>,
     ) -> Result<(Vec<HirStmt>, HirType), LoweringError> {
-        // A closure's return type is no signature's, as the checker takes it.
+        // The enclosing function's written return type does not govern a closure body.
         let saved = self.written_return.take();
         let lowered = self.lower_closure_stmts(body, ret_hint);
         self.written_return = saved;

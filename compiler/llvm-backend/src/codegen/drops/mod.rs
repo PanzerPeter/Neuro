@@ -160,8 +160,8 @@ impl<'ctx> CodegenContext<'ctx> {
     /// never ran (BUG-047).
     ///
     /// Only what [`is_fresh_value`] accepts is fresh; anything else may be a read of a value
-    /// some binding still owns. Inside a `pool` it
-    /// does nothing: the arena, not a scope, owns what the block allocates.
+    /// some binding still owns. Inside a `pool` it does nothing: the arena, not a scope,
+    /// owns what the block allocates.
     pub(crate) fn drop_unbound_temporary(
         &mut self,
         expr: &HirExpr,
@@ -493,7 +493,7 @@ impl<'ctx> CodegenContext<'ctx> {
     ///
     /// Allocates the binding's `i1` drop flag (initialized `true`) and pushes a
     /// [`DropEntry`] onto the innermost scope, handing the flag back. The caller must
-    /// have verified the binding's type needs one via [`drop_target`].
+    /// have verified the binding's type needs one via [`drop_target_of`](Self::drop_target_of).
     pub(crate) fn register_local_drop(
         &mut self,
         name: &str,

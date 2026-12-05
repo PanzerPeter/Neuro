@@ -106,8 +106,6 @@ impl TypeChecker {
             });
         }
 
-        // Newtype construction `Name(value)`: a call whose callee names a
-        // newtype builds a value of that newtype from a single inner-typed argument.
         if let Some(inner) = self.lookup_newtype_inner(func_name).cloned() {
             return Some(self.check_newtype_construction(func_name, &inner, args, span));
         }
@@ -941,8 +939,7 @@ impl TypeChecker {
             });
         }
 
-        // Seed the substitution with explicit turbofish arguments, then infer the
-        // rest from the call arguments. A const parameter binds to `Type::ConstValue`.
+        // A const parameter binds to `Type::ConstValue`, and an explicit turbofish seeds it.
         let mut subst = sig.fixed.clone();
         self.seed_turbofish(
             func_name,
@@ -1050,7 +1047,6 @@ impl TypeChecker {
                     }
                 }
             }
-            // A by-value argument moves a non-Copy binding into the callee.
             self.pass_argument(arg, param, &mut lent);
         }
         // An extent expression accepts until the names it reads are bound, which a later
@@ -1092,7 +1088,6 @@ impl TypeChecker {
         // argument has a matching `impl Trait for T`.
         self.check_trait_bounds(&sig.bounds, &subst, span);
 
-        // Value predicates (`where N > 0`) are checked against the concrete const values.
         self.check_where_predicates(&sig.where_predicates, &subst);
 
         let ret = self.substitute_generic(&sig.ret, &subst, span);
@@ -1345,8 +1340,6 @@ impl TypeChecker {
         match func {
             Expr::Identifier(ident) => self.check_plain_call(&ident.name, type_args, args, *span),
 
-            // Method call: `instance.method(args)`
-            // The object type determines which struct's methods to search.
             Expr::FieldAccess {
                 object,
                 field,
@@ -1639,7 +1632,6 @@ impl TypeChecker {
                     _ => return Some(Type::Unknown),
                 };
 
-                // param_types[0] is the implicit `self`; user-visible params start at [1]
                 let visible_params = if param_types.is_empty() {
                     &param_types[..]
                 } else {

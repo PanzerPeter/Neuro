@@ -402,7 +402,6 @@ impl<'ctx> CodegenContext<'ctx> {
         }
     }
 
-    /// Address of a hashed slot's state byte.
     fn hashed_slot_state_ptr(
         &mut self,
         header: PointerValue<'ctx>,

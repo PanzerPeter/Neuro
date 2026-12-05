@@ -82,7 +82,7 @@ impl Lowerer {
         ))
     }
 
-    /// A struct literal whose fields name dynamic extents (R6). Each field value is bound to
+    /// A struct literal whose fields name dynamic extents. Each field value is bound to
     /// a temporary in the order it is written, so the values are computed as before. The
     /// struct's names are fresh per literal: the first field naming one binds it, and each
     /// later field naming it is checked against it, in declaration order. Their locals live

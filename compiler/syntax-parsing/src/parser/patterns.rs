@@ -47,7 +47,7 @@ impl Parser {
         let start_span = first.span();
         let mut patterns = vec![first];
         while self.check(&TokenKind::Pipe) {
-            self.advance(); // consume '|'
+            self.advance();
             self.skip_newlines();
             patterns.push(self.parse_pattern()?);
         }
@@ -56,7 +56,7 @@ impl Parser {
         // trailing brace cannot be read as one; `=>` is not an operator and always
         // ends the guard expression.
         let guard = if self.check(&TokenKind::If) {
-            self.advance(); // consume 'if'
+            self.advance();
             self.skip_newlines();
             let guard = self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?;
             Some(Box::new(guard))
@@ -67,7 +67,7 @@ impl Parser {
         self.skip_newlines();
         self.consume(TokenKind::FatArrow, "'=>' after match pattern")?;
         self.skip_newlines();
-        // The spec's own `val-else` example writes bare `return` arm bodies.
+        // A bare `return`, `break` or `continue` is a valid arm body.
         let body = self.parse_expr_or_exit(Precedence::Lowest)?;
         let span = start_span.merge(body.span());
 
@@ -135,7 +135,7 @@ impl Parser {
                 }
                 let name = Identifier { name, span };
                 if self.check(&TokenKind::At) {
-                    self.advance(); // consume '@'
+                    self.advance();
                     let pattern = self.parse_pattern()?;
                     return Ok(Pattern::At {
                         span: span.merge(pattern.span()),
@@ -169,7 +169,7 @@ impl Parser {
                 let (start_lit, start_span) = self.parse_pattern_literal()?;
                 if self.check(&TokenKind::DotDot) || self.check(&TokenKind::DotDotEqual) {
                     let inclusive = self.check(&TokenKind::DotDotEqual);
-                    self.advance(); // consume '..' / '..='
+                    self.advance();
                     let (end_lit, end_span) = self.parse_pattern_literal()?;
                     return Ok(Pattern::Range {
                         start: start_lit,
@@ -205,7 +205,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
         }
         if rest.is_some()
@@ -246,10 +246,10 @@ impl Parser {
     /// (`shapes::Shape::Circle`) folds every segment before the variant into the enum
     /// name, which module resolution splits again.
     fn parse_enum_pattern(&mut self, mut enum_name: Identifier) -> ParseResult<Pattern> {
-        self.advance(); // consume '::'
+        self.advance();
         let mut variant = self.consume_identifier("enum variant name after '::'")?;
         while self.check(&TokenKind::ColonColon) {
-            self.advance(); // consume '::'
+            self.advance();
             let next = self.consume_identifier("enum variant name after '::'")?;
             enum_name = Identifier {
                 name: format!("{}::{}", enum_name.name, variant.name),
@@ -274,7 +274,7 @@ impl Parser {
         variant_span: Span,
     ) -> ParseResult<(EnumPatternPayload, Span)> {
         let payload = if self.check(&TokenKind::LeftParen) {
-            self.advance(); // consume '('
+            self.advance();
             self.skip_newlines();
             let mut subs = Vec::new();
             if !self.check(&TokenKind::RightParen) {
@@ -284,14 +284,14 @@ impl Parser {
                     if !self.check(&TokenKind::Comma) {
                         break;
                     }
-                    self.advance(); // consume ','
+                    self.advance();
                     self.skip_newlines();
                 }
             }
             let close = self.consume(TokenKind::RightParen, "')' to close variant pattern")?;
             (EnumPatternPayload::Tuple(subs), close.span)
         } else if self.check(&TokenKind::LeftBrace) {
-            self.advance(); // consume '{'
+            self.advance();
             self.skip_newlines();
             let mut fields = Vec::new();
             if !self.check(&TokenKind::RightBrace) {
@@ -307,7 +307,7 @@ impl Parser {
                     if !self.check(&TokenKind::Comma) {
                         break;
                     }
-                    self.advance(); // consume ','
+                    self.advance();
                     self.skip_newlines();
                 }
             }
@@ -325,7 +325,7 @@ impl Parser {
     fn parse_field_pattern(&mut self) -> ParseResult<FieldPattern> {
         let field = self.consume_identifier("field name in struct variant pattern")?;
         let (pattern, span) = if self.check(&TokenKind::Colon) {
-            self.advance(); // consume ':'
+            self.advance();
             self.skip_newlines();
             let pat = self.parse_pattern()?;
             let span = field.span.merge(pat.span());

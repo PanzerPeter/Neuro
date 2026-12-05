@@ -180,7 +180,6 @@ impl<'ctx> CodegenContext<'ctx> {
 
         let bool_ty = self.context.bool_type();
 
-        // Evaluate the LHS in the current block.
         let lhs = self.codegen_expr(left)?.into_int_value();
         // The phi's predecessor for the short-circuit edge is the block we end up
         // in after evaluating the LHS (it may itself have appended blocks).
@@ -214,7 +213,6 @@ impl<'ctx> CodegenContext<'ctx> {
             self.builder.build_unconditional_branch(merge_bb)?;
         }
 
-        // The short-circuit constant: `&&` yields false, `||` yields true.
         let short_circuit_val = match op {
             BinaryOp::And => bool_ty.const_int(0, false),
             _ => bool_ty.const_int(1, false),
@@ -794,7 +792,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else if left_ty.is_unsigned_int() {
-                    // Unsigned less than comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -805,7 +802,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else {
-                    // Signed less than comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -829,7 +825,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else if left_ty.is_unsigned_int() {
-                    // Unsigned greater than comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -840,7 +835,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else {
-                    // Signed greater than comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -864,7 +858,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else if left_ty.is_unsigned_int() {
-                    // Unsigned less than or equal comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -875,7 +868,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else {
-                    // Signed less than or equal comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -899,7 +891,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else if left_ty.is_unsigned_int() {
-                    // Unsigned greater than or equal comparison
                     Ok(self
                         .builder
                         .build_int_compare(
@@ -910,7 +901,6 @@ impl<'ctx> CodegenContext<'ctx> {
                         )?
                         .into())
                 } else {
-                    // Signed greater than or equal comparison
                     Ok(self
                         .builder
                         .build_int_compare(

@@ -1,5 +1,3 @@
-// Parse error definitions
-
 use lexical_analysis::{LexError, TokenKind};
 use shared_types::Span;
 use thiserror::Error;

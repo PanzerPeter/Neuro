@@ -1,5 +1,3 @@
-// Statement nodes
-
 use ast_types::BinaryOp;
 use shared_types::Span;
 
@@ -131,10 +129,10 @@ pub enum HirStmt {
     /// Only tensors reach this node: a `*Assign` impl on a user type lowers to its method
     /// call, and every other compound assignment is desugared to [`HirStmt::Assign`]
     /// over a binary expression during lowering, so a backend that ignores this variant
-    /// loses tensors and nothing else. `ty` is the target's tensor type, carrying the element type and
-    /// the extents the update loops over. `value` is either that same tensor type or a
-    /// reference to it: an owned operand is consumed by the update, a borrowed one is
-    /// only read.
+    /// loses tensors and nothing else. `ty` is the target's tensor type, carrying the
+    /// element type and the extents the update loops over. `value` is either that same
+    /// tensor type or a reference to it: an owned operand is consumed by the update, a
+    /// borrowed one is only read.
     TensorCompoundAssign {
         place: HirPlace,
         op: BinaryOp,

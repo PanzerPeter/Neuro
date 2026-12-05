@@ -403,7 +403,6 @@ enum Entry {
     LibraryTests,
 }
 
-/// Validate that a file has the .nr extension
 fn validate_source_file(path: &Path) -> Result<()> {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("nr") => Ok(()),
@@ -475,7 +474,7 @@ fn load_program(input: &Path) -> Result<LoadedProgram> {
     syntax_parsing::kind_passed_sizes(&mut items);
 
     // Named arguments are resolved against the whole program, so this runs only once the
-    // standard library and every module are in one list, and before type checking, which is what
+    // standard library and every module are in one list, and before type checking, which
     // lets every later pass see an ordinary positional call.
     let sources = sources.into_inner();
     argument_binding::bind_arguments(&mut items).map_err(|errors| {
@@ -676,9 +675,8 @@ fn check_file(path: &PathBuf) -> anyhow::Result<()> {
     match semantic_analysis::type_check_program(&ast, &module_parents) {
         Ok(warnings) => {
             print_warnings(&sources, &warnings);
-            // Lower the type-checked AST to typed HIR (Phase 1.8). The result is the
-            // backend-agnostic contract every backend will consume; building it here
-            // exercises the lowering end-to-end on every checked program.
+            // Typed HIR is the backend-agnostic contract every backend consumes. Building it
+            // here exercises the lowering end to end on every checked program.
             let hir = hir_lowering::lower_program(&ast)
                 .map_err(|error| report_lowering_error(&sources, &error))?;
             // Whether a `@gpu` body can become a kernel is decided by the backend that
@@ -774,9 +772,8 @@ fn compile_file(
         .context("Type checking failed")?;
     print_warnings(&sources, &warnings);
 
-    // Lower to typed HIR (Phase 1.8). The LLVM backend consumes this HIR directly:
-    // every node carries its resolved type, so the backend no longer re-derives types
-    // from the AST.
+    // The LLVM backend consumes this HIR directly: every node carries its resolved type,
+    // so the backend no longer re-derives types from the AST.
     log::debug!("Lowering to typed HIR...");
     let hir = hir_lowering::lower_program(&ast)
         .map_err(|error| report_lowering_error(&sources, &error))
@@ -882,7 +879,6 @@ fn compile_file(
     let output_path = if let Some(out) = output {
         out.to_path_buf()
     } else {
-        // Default: input name with the extension stripped (`.exe` on Windows).
         let mut default_output = input.with_extension("");
         if cfg!(target_os = "windows") {
             default_output.set_extension("exe");

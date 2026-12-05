@@ -590,8 +590,9 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok((text, PieceOwner::Owned))
     }
 
-    /// `snprintf` renders into a fresh buffer; the two fix-ups that follow may replace
-    /// it with another or hand it straight back, so ownership is chained through them.
+    /// The float renderer (or `snprintf` for what it declines) renders into a fresh buffer.
+    /// The fix-ups that follow may replace it or hand it straight back, so ownership is
+    /// chained through them.
     fn render_float(
         &self,
         value: BasicValueEnum<'ctx>,

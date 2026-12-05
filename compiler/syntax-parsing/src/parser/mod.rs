@@ -32,7 +32,6 @@ mod types;
 /// Maximum nesting depth, across every recursive production, to prevent stack overflow.
 const MAX_NESTING_DEPTH: usize = 256;
 
-/// Parser for Neuro source code
 pub(crate) struct Parser {
     pub(super) tokens: Vec<Token>,
     pub(super) current: usize,
@@ -60,7 +59,6 @@ pub(crate) struct Parser {
 }
 
 impl Parser {
-    /// Create a new parser from a token stream
     pub fn new(tokens: Vec<Token>) -> Self {
         Self {
             tokens,
@@ -74,22 +72,18 @@ impl Parser {
         }
     }
 
-    /// Get the current token without consuming it
     pub(super) fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.current)
     }
 
-    /// Get the current token kind
     pub(super) fn peek_kind(&self) -> Option<&TokenKind> {
         self.peek().map(|t| &t.kind)
     }
 
-    /// Check if we're at the end of the token stream
     pub(super) fn is_at_end(&self) -> bool {
         matches!(self.peek_kind(), Some(TokenKind::Eof) | None)
     }
 
-    /// Consume and return the current token
     pub(super) fn advance(&mut self) -> Option<Token> {
         if !self.is_at_end() {
             let token = self.tokens.get(self.current).cloned();
@@ -109,7 +103,8 @@ impl Parser {
             .map_or(fallback, |t| t.span)
     }
 
-    /// Check if the current token matches the given kind
+    /// Compares the variant only, not payloads: `check(&TokenKind::Identifier(String::new()))`
+    /// matches any identifier.
     pub(super) fn check(&self, kind: &TokenKind) -> bool {
         if let Some(current_kind) = self.peek_kind() {
             std::mem::discriminant(current_kind) == std::mem::discriminant(kind)
@@ -118,7 +113,7 @@ impl Parser {
         }
     }
 
-    /// Consume the current token if it matches the expected kind
+    /// `message` is what the error reports as expected.
     pub(super) fn consume(&mut self, expected: TokenKind, message: &str) -> ParseResult<Token> {
         if self.check(&expected) {
             self.advance().ok_or_else(|| ParseError::UnexpectedEof {
@@ -172,7 +167,7 @@ impl Parser {
                 Some(TokenKind::Identifier(_))
             )
         {
-            self.advance(); // consume '::'
+            self.advance();
             let segment = self.consume_identifier(role)?;
             name = shared_types::Identifier {
                 name: format!("{}::{}", name.name, segment.name),
@@ -251,7 +246,6 @@ impl Parser {
         result
     }
 
-    /// Skip newline tokens (whitespace handling)
     pub(super) fn skip_newlines(&mut self) {
         while matches!(self.peek_kind(), Some(TokenKind::Newline)) {
             self.advance();

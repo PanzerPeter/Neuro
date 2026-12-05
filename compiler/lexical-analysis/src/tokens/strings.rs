@@ -22,7 +22,7 @@ pub(super) fn decode_string_literal(
     let raw = lex.slice();
     let base = lex.span().start;
     let whole = Span::new(base, base + raw.len());
-    let content = &raw[1..raw.len() - 1]; // Strip quotes
+    let content = &raw[1..raw.len() - 1];
     // Most literals hold no escape and no brace, and decode to their own text: skip
     // building the per-character offset table the chunk decoder needs.
     if !content.contains(['\\', '{', '}']) {
@@ -148,11 +148,10 @@ pub(super) fn dedent_block_body(
         offset = line_end + 1;
     }
 
-    // Every content line pushed its own terminator, so the last one carries the
-    // newline that separates it from the closing delimiter's line. That newline is
-    // punctuation belonging to the delimiter, not content: dropping it is what makes
-    // a block "no leading or trailing blank". A trailing newline is still writable:
-    // leave a blank line before the closer and its terminator becomes the last one.
+    // Every content line pushed its own terminator, so the last one is the newline
+    // before the closing delimiter's line. That newline belongs to the delimiter, not the
+    // content, so dropping it keeps a block free of a trailing blank. A blank line before
+    // the closer keeps its own terminator as the last one.
     if out.last().is_some_and(|(_, ch)| *ch == '\n') {
         out.pop();
     }

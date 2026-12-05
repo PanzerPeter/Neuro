@@ -80,8 +80,8 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Release what the position `object.segment` loses to a store, then arm it for the
     /// value replacing it. A segment is a field name or a literal array position, at any depth.
-    /// `position_ptr` addresses the position and `position_llvm` is its type, which
-    /// find it when an index above it is known only at run time.
+    /// `position_ptr` addresses the position and `position_llvm` is its LLVM type, which is
+    /// needed when an index above it is known only at run time.
     ///
     /// Only a position inside a binding this frame owns has flags to consult; a place
     /// reached through a borrow belongs to whoever lent it and is left alone here.

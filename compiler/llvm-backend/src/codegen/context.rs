@@ -113,10 +113,8 @@ pub(crate) enum BuiltinMethod {
 /// name only the frontend can produce.
 pub(crate) fn resolve_builtin_method(recv: &Type, method: &str) -> Option<BuiltinMethod> {
     // Auto-deref an immutable borrow `&string` so `r.len()` / `r.clone()` resolve through
-    // the reference. The integer intrinsics below intentionally require a value
-    // receiver: reading a scalar through a reference needs the deref operator (later phase).
-    // The receiver type (possibly `&string`) is carried by the HIR receiver node, letting
-    // codegen decide whether to load through the reference.
+    // the reference. The receiver type (possibly `&string`) is carried by the HIR receiver
+    // node, letting codegen decide whether to load through the reference.
     match (recv.referent(), method) {
         (Type::String, "len") => Some(BuiltinMethod::StringLen),
         // A tensor is not `Copy`, so `.clone()` is its explicit deep copy. Auto-derefs
@@ -327,7 +325,7 @@ pub(crate) struct CodegenContext<'ctx> {
 
     /// When true (debug builds, `-O0`), integer `+`/`-`/`*` are emitted with
     /// overflow detection that traps at runtime. When false (release builds),
-    /// the plain wrapping instruction is emitted. See.
+    /// the plain wrapping instruction is emitted.
     pub(crate) overflow_checks: bool,
 
     /// Every file of the program, used to render `file:line:col` in panic-family
@@ -436,10 +434,10 @@ pub(crate) struct CodegenContext<'ctx> {
     pub(crate) pool_exits: Vec<PoolExit<'ctx>>,
 
     /// The storage of the bindings each open `pool` region declares, innermost last. A
-    /// store whose place is not rooted in one of the innermost region's own bindings lands somewhere
-    /// that outlives the block, so the language routes its allocation off the arena. A binding
-    /// this misses is simply treated as outliving, which costs the arena's speed on that
-    /// store and never its safety.
+    /// store whose place is not rooted in one of the innermost region's own bindings lands
+    /// somewhere that outlives the block, so the language routes its allocation off the
+    /// arena. A binding this misses is simply treated as outliving, which costs the arena's
+    /// speed on that store and never its safety.
     pub(crate) pool_locals: Vec<HashSet<PointerValue<'ctx>>>,
 
     /// One set per open `pool` region, beside `pool_locals`: the names its body moves
@@ -587,8 +585,6 @@ impl<'ctx> CodegenContext<'ctx> {
             })
     }
 
-    /// Declare the external function `name` with signature `ty`, or return the
-    /// declaration an earlier call already inserted.
     /// A private `.rodata` copy of `text`, byte for byte, with a trailing NUL.
     ///
     /// `Builder::build_global_string_ptr` passes the text through a C string, which ends at
@@ -604,6 +600,8 @@ impl<'ctx> CodegenContext<'ctx> {
         global
     }
 
+    /// Declare the external function `name` with signature `ty`, or return the
+    /// declaration an earlier call already inserted.
     pub(crate) fn extern_fn(&self, name: &str, ty: FunctionType<'ctx>) -> FunctionValue<'ctx> {
         self.module
             .get_function(name)

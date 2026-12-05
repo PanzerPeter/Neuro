@@ -13,7 +13,7 @@
 //!
 //! A dynamic axis keeps its `None` in the result, and the result's run-time extents are
 //! computed from the receiver's (`HirExtent`, operand 0). A reshape on a dynamic receiver
-//! checks its element count at run time before the cast, as R9 requires.
+//! checks its element count at run time before the cast.
 
 use std::collections::HashMap;
 

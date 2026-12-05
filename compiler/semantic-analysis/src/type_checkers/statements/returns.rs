@@ -64,9 +64,8 @@ impl TypeChecker {
     }
 
     /// Whether a value of `ty` can hold a reference: a reference itself, or a tuple,
-    /// array, collection, struct, enum or newtype with one somewhere inside. A value of such a type
-    /// holds the borrows it was built around, and a returned one is what the
-    /// returned-reference check walks.
+    /// array, collection, struct, enum or newtype with one somewhere inside. Such a value
+    /// holds the borrows it was built around, and the returned-reference check walks them.
     pub(crate) fn type_holds_reference(&self, ty: &Type) -> bool {
         self.holds_reference_within(ty, &mut Vec::new())
     }
@@ -106,8 +105,8 @@ impl TypeChecker {
                 .cloned()
                 .is_some_and(|inner| self.holds_reference_within(&inner, seen)),
             Type::Struct(name) | Type::Enum(name) => {
-                // A recursive type reaches itself only behind an indirection, which this
-                // walk has already answered for, so a name seen once is not entered again.
+                // A recursive type reaches itself only through an indirection, so a name
+                // already on this walk's path is not entered again.
                 if seen.contains(name) {
                     return false;
                 }

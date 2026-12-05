@@ -173,7 +173,6 @@ impl ExtentExpr {
         Ok(ExtentExpr { terms })
     }
 
-    /// The single term, when there is exactly one.
     fn single_term(&self) -> Option<(&Monomial, i128)> {
         let mut terms = self.terms.iter();
         match (terms.next(), terms.next()) {

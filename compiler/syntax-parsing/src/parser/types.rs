@@ -145,7 +145,7 @@ impl Parser {
                     if !self.check(&TokenKind::Comma) {
                         break;
                     }
-                    self.advance(); // consume ','
+                    self.advance();
                     if let ([_], Some(close)) = (elements.as_slice(), self.peek())
                         && close.kind == TokenKind::RightParen
                     {
@@ -156,9 +156,8 @@ impl Parser {
                 }
             }
             let close = self.consume(TokenKind::RightParen, "')' to close type list")?;
-            // `(T1, ...) -> R` is a closure/function type.
             if self.check(&TokenKind::Arrow) {
-                self.advance(); // consume '->'
+                self.advance();
                 let ret = self.parse_type()?;
                 let span = open.span.merge(ret.span());
                 let ret = if ret.is_unit() {
@@ -256,7 +255,7 @@ impl Parser {
                     span: kw.span,
                 }));
             }
-            self.advance(); // consume '::'
+            self.advance();
             let assoc = self.consume_identifier("associated type name after `Self::`")?;
             return Ok(Type::Named(Identifier {
                 name: format!("Self::{}", assoc.name),
@@ -276,7 +275,7 @@ impl Parser {
                 // name until module resolution verifies and strips it; no downstream pass
                 // ever sees a `::` in a type name.
                 while self.check(&TokenKind::ColonColon) {
-                    self.advance(); // consume '::'
+                    self.advance();
                     let segment =
                         self.consume(TokenKind::Identifier(String::new()), "type name after '::'")?;
                     if let TokenKind::Identifier(next) = segment.kind {
@@ -285,8 +284,7 @@ impl Parser {
                     }
                 }
                 let ident = Identifier { name, span };
-                // Generic type application `Name<T1, T2, ...>`. Without a
-                // following `<`, this is a plain named type. Arguments may be types or
+                // Generic type application `Name<T1, T2, ...>`. Arguments may be types or
                 // const (integer) values, as in `Ring<i32, 4>`.
                 if self.check(&TokenKind::Less) {
                     let qualified_tensor = ident
@@ -395,7 +393,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // ','
+            self.advance();
             self.skip_newlines();
         }
         let close = self.consume(TokenKind::Greater, "'>'")?;
@@ -460,7 +458,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
         }
         let close = self.consume(TokenKind::Greater, "'>' to close type arguments")?;
@@ -593,7 +591,7 @@ impl Parser {
             .ok_or_else(|| ParseError::UnexpectedEof {
                 expected: "a tensor dimension name".to_string(),
             })?;
-        self.advance(); // consume ':'
+        self.advance();
         self.skip_newlines();
         Ok(Some(Identifier { name, span }))
     }
@@ -685,7 +683,7 @@ impl Parser {
             if !self.check(&TokenKind::Comma) {
                 break;
             }
-            self.advance(); // consume ','
+            self.advance();
             self.skip_newlines();
         }
         let close = self.consume(TokenKind::RightBracket, "']' to close a tensor shape")?;
@@ -734,7 +732,7 @@ impl Parser {
         };
         let mutable = self.check(&TokenKind::Mut);
         if mutable {
-            self.advance(); // consume 'mut'
+            self.advance();
         }
         let inner = self.parse_type()?;
         let span = amp.merge(inner.span());
@@ -939,8 +937,8 @@ mod tests {
         ));
     }
 
-    /// A path to `Tensor` keeps its name for resolution to check, with the shape, bare
-    /// shape parameter included, read as the tensor syntax reads it.
+    /// A path to `Tensor` keeps its name so resolution can check it, and its shape,
+    /// including a bare shape parameter, is read the same as for the unqualified form.
     #[test]
     fn a_qualified_tensor_keeps_its_path_and_its_shape() {
         let items = parse("func f<S>(x: std::prelude::Tensor<f32, S>) { }").expect("parses");
@@ -1049,8 +1047,8 @@ mod tests {
         assert_eq!(shape[1].extent, TensorExtent::Literal(784));
     }
 
-    /// `?B` is one token pair: a named dynamic extent, distinct from `?` followed by an
-    /// axis, and it re-kinds nothing into a generic parameter.
+    /// `?B` is a `?` followed by a name: a named dynamic extent, which re-kinds nothing
+    /// into a generic parameter.
     #[test]
     fn a_dynamic_extent_may_be_named() {
         let items = parse("func f(x: Tensor<f32, [batch: ?B, 784]>, y: Tensor<i32, [?B]>) { }")
@@ -1113,8 +1111,8 @@ mod tests {
         ));
     }
 
-    /// A bare name used as an extent is an extent parameter, so the signature need not
-    /// spell anything on every dimension.
+    /// A shape parameter used only as a dimension extent is re-kinded to an extent
+    /// parameter.
     #[test]
     fn a_shape_parameter_is_re_kinded_to_an_extent() {
         let items = parse("func f<N>(x: Tensor<f32, [N, N]>) { }").expect("parses");

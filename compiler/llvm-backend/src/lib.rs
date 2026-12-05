@@ -153,7 +153,6 @@ pub enum GpuVendor {
 /// let object_code =
 ///     compile(&hir, OptimizationLevelSetting::O2, &sources, &[], GpuVendor::Nvidia)
 ///         .unwrap();
-/// // Write object_code to file or link to executable
 /// ```
 pub fn compile(
     program: &HirProgram,
@@ -349,7 +348,7 @@ fn build_module<'ctx>(
         }
     }
 
-    // Extract function signatures from the HIR (caller validated semantics already).
+    // Signatures come from the HIR, which semantic analysis has already checked.
     let mut func_types = HashMap::new();
     for item in items {
         match item {
@@ -377,7 +376,6 @@ fn build_module<'ctx>(
                     let mangled = format!("{}__{}", struct_name, method.name);
                     let mut param_types: Vec<Type> = Vec::new();
 
-                    // Implicit `self` parameter for instance methods.
                     if method.self_param.is_some() {
                         param_types.push(Type::from_hir(&impl_def.self_type));
                     }
@@ -530,11 +528,10 @@ fn build_module<'ctx>(
         }
     }
 
-    // Emit module-level constants as LLVM global constants before any function.
-    // This ensures all globals are defined before function bodies reference them.
-    // A constant may read one declared after it, so each round folds every constant
-    // whose operands are folded, until a round makes no progress; the checker refuses
-    // a cycle, so what is left then carries its own error.
+    // Globals go out before any function body can reference them. A constant may read
+    // one declared after it, so each round folds every constant whose operands are
+    // already folded, until a round makes no progress. The checker refuses a cycle, so
+    // what is left then carries its own error.
     let mut pending: Vec<&HirConst> = items
         .iter()
         .filter_map(|item| match item {
@@ -574,7 +571,6 @@ fn build_module<'ctx>(
     // its vtable already present regardless of item order.
     codegen_ctx.emit_vtables(items)?;
 
-    // Generate code for each function and impl method
     for item in items {
         match item {
             HirItem::Function(func_def)
@@ -675,7 +671,6 @@ fn build_module<'ctx>(
             .map_err(CodegenError::LlvmError)?;
     }
 
-    // Verify the module
     if let Err(err) = codegen_ctx.module.verify() {
         return Err(CodegenError::LlvmError(format!(
             "module verification failed: {}",

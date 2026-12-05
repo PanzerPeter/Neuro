@@ -1,6 +1,6 @@
 //! AST → HIR lowering.
 //!
-//! Feature slice implementing the Phase 1.8 lowering strategy: it consumes the
+//! Feature slice implementing the lowering strategy: it consumes the
 //! type-checked surface AST ([`ast_types`]) and produces the typed High-Level IR
 //! ([`neuro_hir`]) that every backend lowers from.
 //!
@@ -717,9 +717,6 @@ impl Lowerer {
         self.extent_names.retain(|entry| entry.depth <= depth);
     }
 
-    /// Define a binding in the innermost scope. A missing scope is a lowering bug
-    /// (every body opens a scope first), so the define is silently dropped rather
-    /// than panicking; the subsequent lookup would surface it as an error.
     /// The annotation of the binding `name` resolves to here, when it was declared with one.
     fn binding_annotation(&self, name: &str) -> Option<&ast_types::Type> {
         let depth = self
@@ -734,6 +731,9 @@ impl Lowerer {
             .map(|(_, _, ty)| ty)
     }
 
+    /// Define a binding in the innermost scope. A missing scope is a lowering bug
+    /// (every body opens a scope first), so the define is silently dropped rather
+    /// than panicking; the subsequent lookup would surface it as an error.
     fn define(&mut self, name: String, ty: HirType) {
         let depth = self.scopes.len();
         self.grid_aliases
@@ -1104,8 +1104,8 @@ fn resolve_array_size(
 }
 
 /// Separates a template's name from its type arguments in an instance's name. `$` is
-/// no identifier character, so no name a program declares can equal an instance's:
-/// with `_g` a function the program named `size_g_i32` took the symbol of `size<i32>`.
+/// not an identifier character, so no declared name can equal an instance's: without it,
+/// a function named `size_g_i32` would share the symbol of `size<i32>`.
 const INSTANCE_MARKER: &str = "$g";
 
 /// The mangled symbol name of a monomorphized function instance: the template name, the
@@ -1222,9 +1222,9 @@ fn mangle_type(ty: &HirType) -> String {
 ///
 /// Like [`mangle_instance`], this never contains `__`: codegen recovers a method's
 /// receiver struct by splitting the method symbol on `__`, so a struct name with `__`
-/// in it would corrupt that recovery. Once 1F puts generic methods on generic structs,
-/// a method of this instance is keyed `<instance>__<method>`, with exactly one `__`, which
-/// only holds because neither half can introduce another.
+/// in it would corrupt that recovery. A method of this instance is keyed
+/// `<instance>__<method>`, with exactly one `__`, which only holds because neither half
+/// can introduce another.
 fn mangle_struct_instance(base: &str, args: &[MonoArg]) -> String {
     let parts: Vec<String> = args
         .iter()

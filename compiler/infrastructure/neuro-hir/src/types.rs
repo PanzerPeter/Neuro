@@ -1,5 +1,3 @@
-// Resolved type representation
-
 use std::fmt;
 
 /// A shape whose every axis is static, from the extents alone.

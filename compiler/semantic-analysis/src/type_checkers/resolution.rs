@@ -154,31 +154,27 @@ impl TypeChecker {
                     }
                     self.self_type.clone()
                 }
-                // Signed integers
                 "i8" => Some(Type::I8),
                 "i16" => Some(Type::I16),
                 "i32" => Some(Type::I32),
                 "i64" => Some(Type::I64),
-                // Unsigned integers
                 "u8" => Some(Type::U8),
                 "u16" => Some(Type::U16),
                 "u32" => Some(Type::U32),
                 "u64" => Some(Type::U64),
-                // Floating point
                 "f8e4m3" => Some(Type::F8E4M3),
                 "f8e5m2" => Some(Type::F8E5M2),
                 "f16" => Some(Type::F16),
                 "bf16" => Some(Type::BF16),
                 "f32" => Some(Type::F32),
                 "f64" => Some(Type::F64),
-                // Other types
                 "bool" => Some(Type::Bool),
                 "char" => Some(Type::Char),
                 "string" => Some(Type::String),
                 "void" => Some(Type::Void),
-                // A collection's bare name is not a type, exactly like a generic
-                // struct's: `Vec` alone says nothing about what it holds. `StringBuilder` is the
-                // exception: it takes no arguments, so its bare name is already complete.
+                // A collection's bare name is not a type, exactly like a generic struct's:
+                // `Vec` alone says nothing about what it holds. `StringBuilder` is the
+                // exception, since it takes no arguments and its bare name is complete.
                 name if CollectionKind::from_name(name).is_some_and(|k| k.arity() == 0)
                     && !self.generic_scope.contains(name)
                     && !self.struct_defs.contains_key(name)
@@ -735,7 +731,7 @@ impl TypeChecker {
     /// type's size or identity, or a template with one instance per call cannot be placed
     /// behind a fixed-layout vtable. The associated-type clause is narrower: it
     /// holds only until a trait-object type can bind one (`&dyn Iterator<Item = u32>`),
-    /// which is a Phase 5 item, so the reason it reports names the missing form.
+    /// so the reason it reports names the missing form.
     /// Every supertrait is held to the same test, since its methods fill the same vtable.
     /// Returns `Ok(())` when safe, or `Err(reason)` naming the first offending member.
     pub(crate) fn trait_object_safety(&self, trait_name: &str) -> Result<(), String> {

@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn a_unit_axis_reshape_pairs_the_other_axes_in_order() {
         use super::unit_axes_map;
-        // `keep: true` on axis 1 of a `[4, 3]`: the `[4]` reads its axis at result axis 0.
+        // A `[4]` reshaped to `[4, 1]`: its axis is read at result axis 0.
         assert_eq!(
             unit_axes_map(&[Some(4)], &[Some(4), Some(1)]),
             Some(vec![Some(0)])
