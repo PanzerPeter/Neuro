@@ -7,6 +7,12 @@ use shared_types::{FloatSuffix, IntSuffix, Span};
 /// value, 65504, plus half a unit in the last place (32 / 2).
 const F16_OVERFLOW_AT: f64 = 65520.0;
 
+/// The same bounds for the FP8 formats: `f8e4m3`'s largest finite value 448 plus 16, past
+/// which it would round to its NaN pattern, and `f8e5m2`'s 57344 plus 4096. The tie at 464
+/// itself goes to 448, whose significand is the even one, so `f8e4m3` overflows only past it.
+const F8E4M3_OVERFLOW_PAST: f64 = 464.0;
+const F8E5M2_OVERFLOW_AT: f64 = 61440.0;
+
 /// The same bound for `bf16`: `2^128 - 2^119`, its largest finite value plus half an ulp.
 const BF16_OVERFLOW_AT: f64 = 3.396_177_529_230_46e38;
 
@@ -103,7 +109,8 @@ impl TypeChecker {
         }
     }
 
-    /// Refuse a float literal whose value rounds to infinity in its type, as an integer
+    /// Refuse a float literal whose value rounds past its type's largest finite value (to
+    /// infinity, or for `f8e4m3` to its NaN pattern), as an integer
     /// literal that does not fit is refused: the programmer wrote a number, not `inf`.
     /// The lexer parses every float literal as an `f64`, so one past `f64`'s range has
     /// already become infinite; the narrower types round from that `f64`.
@@ -114,6 +121,8 @@ impl TypeChecker {
             Type::F32 => (magnitude as f32).is_infinite(),
             Type::F16 => magnitude >= F16_OVERFLOW_AT,
             Type::BF16 => magnitude >= BF16_OVERFLOW_AT,
+            Type::F8E4M3 => magnitude > F8E4M3_OVERFLOW_PAST,
+            Type::F8E5M2 => magnitude >= F8E5M2_OVERFLOW_AT,
             // A `T: Float` literal must fit every float type, and `f16`'s range is the
             // narrowest.
             Type::Generic(_) => magnitude >= F16_OVERFLOW_AT,
@@ -130,7 +139,8 @@ impl TypeChecker {
     /// Infer the type of a float literal based on expected type
     pub(crate) fn infer_float_type(&self, expected: Option<&Type>) -> Type {
         match expected {
-            Some(exp_ty) if self.is_floating(exp_ty) => exp_ty.clone(),
+            // FP8 has no arithmetic, but a literal is a value, not an operation.
+            Some(exp_ty) if self.is_floating(exp_ty) || exp_ty.is_fp8() => exp_ty.clone(),
             _ => Type::F64,
         }
     }

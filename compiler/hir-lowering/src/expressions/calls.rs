@@ -96,9 +96,9 @@ const PARSE_ERROR_ENUM: &str = "ParseError";
 /// lowering pairs with its `@grad` call, never an expression.
 /// The scalar types a parameter may name. An argument to one is typed by it in a
 /// generic call too, so a literal there takes it.
-const SCALAR_TYPE_NAMES: [&str; 14] = [
-    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "bf16", "f32", "f64", "bool",
-    "char",
+const SCALAR_TYPE_NAMES: [&str; 16] = [
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f8e4m3", "f8e5m2", "f16", "bf16", "f32",
+    "f64", "bool", "char",
 ];
 const GRAD_METHOD: &str = "grad";
 const HESSIAN_METHOD: &str = "hessian";

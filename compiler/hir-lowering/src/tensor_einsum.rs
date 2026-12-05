@@ -124,10 +124,15 @@ impl Lowerer {
             resolved_inputs.push(axes);
         }
 
-        let Some(element) = element else {
-            return Err(malformed(
-                "`einsum` reached lowering with no operands".to_string(),
-            ));
+        let element = match element {
+            // FP8 operands contract in `f32` and return it.
+            Some(HirType::F8E4M3 | HirType::F8E5M2) => HirType::F32,
+            Some(element) => element,
+            None => {
+                return Err(malformed(
+                    "`einsum` reached lowering with no operands".to_string(),
+                ));
+            }
         };
 
         let mut result_axes = Vec::with_capacity(output.len());

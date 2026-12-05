@@ -64,7 +64,11 @@ pub enum HirType {
     U16,
     U32,
     U64,
-    /// Half-precision floats: narrow scalar contract, no arithmetic.
+    /// The OCP 8-bit floats: storage and conversion only, no arithmetic. `F8E4M3` is the
+    /// finite variant (no infinity, one NaN pattern).
+    F8E4M3,
+    F8E5M2,
+    /// Half-precision floats, each operation rounded to the operand type.
     F16,
     BF16,
     F32,
@@ -207,6 +211,8 @@ impl fmt::Display for HirType {
             HirType::U16 => write!(f, "u16"),
             HirType::U32 => write!(f, "u32"),
             HirType::U64 => write!(f, "u64"),
+            HirType::F8E4M3 => write!(f, "f8e4m3"),
+            HirType::F8E5M2 => write!(f, "f8e5m2"),
             HirType::F16 => write!(f, "f16"),
             HirType::BF16 => write!(f, "bf16"),
             HirType::F32 => write!(f, "f32"),

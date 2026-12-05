@@ -1,0 +1,8 @@
+0.3 in f8e4m3            = 0.3125
+copy == weight           = true
+1000 as f8e4m3           = 448.0
+70000 as f8e5m2          = inf
+1.0625 (a tie) as f8e4m3 = 1.0
+w @ x                    = [[15.875, 6.5], [2.375, 2.96875]]
+600 ones summed          = 600.0
+cast to f8e4m3 and back  = [0.1015625, 288.0, 448.0, -0.001953125]

@@ -95,7 +95,48 @@ fn swaps_written_axes(tensor: &Type) -> bool {
             .all(|axis| !matches!(axis.extent, ArrayLen::Splice(_)))
 }
 
+/// The methods an FP8 tensor has: what needs no arithmetic on its elements (moving, reading
+/// one, a shape cast, `.to`) and the `.cast` out of the format.
+fn fp8_tensor_method(method: &str) -> bool {
+    is_shape_method(method)
+        || matches!(
+            method,
+            CAST_METHOD
+                | TENSOR_TO_METHOD
+                | CLONE_METHOD
+                | DETACH_METHOD
+                | ITEM_METHOD
+                | FLAT_METHOD
+                | AS_SHAPE_METHOD
+        )
+}
+
 impl TypeChecker {
+    /// `Unknown` once `method` is refused on an FP8 receiver: a scalar has no method, a
+    /// tensor only [`fp8_tensor_method`]. The arguments are still checked, for their own
+    /// errors.
+    fn refuse_fp8_method(
+        &mut self,
+        recv: &Type,
+        method: &str,
+        args: &[Expr],
+        call_span: Span,
+    ) -> Option<Type> {
+        let fp8 = recv.fp8_operand()?;
+        if fp8 != recv.referent() && fp8_tensor_method(method) {
+            return None;
+        }
+        for arg in args {
+            self.check_expr(arg, None);
+        }
+        self.record_error(TypeError::fp8_operation(
+            format!("`.{method}()`"),
+            recv,
+            call_span,
+        ));
+        Some(Type::Unknown)
+    }
+
     /// Resolve a compiler-known intrinsic method on a builtin (non-struct) receiver.
     ///
     /// Returns `Some(return_type)` when `method` names an intrinsic for `recv` (recording
@@ -139,6 +180,9 @@ impl TypeChecker {
             if self.reject_splice(&shape, &format!("`.{method}`"), &referent, call_span) {
                 return Some(Type::Unknown);
             }
+        }
+        if let Some(refused) = self.refuse_fp8_method(recv, method, args, call_span) {
+            return Some(refused);
         }
         // String methods auto-deref through an immutable borrow `&string`, so the
         // referent drives the string match below.
@@ -866,7 +910,7 @@ impl TypeChecker {
             (Type::Generic(_), _) | (_, Type::Generic(_)) => {
                 self.is_arithmetic(element) && self.is_arithmetic(&target)
             }
-            (from, to) => self.is_arithmetic(to) && to.is_valid_cast(from),
+            (from, to) => (self.is_arithmetic(to) || to.is_fp8()) && to.is_valid_cast(from),
         };
         if !converts {
             self.record_error(TypeError::TensorCastUnsupported {

@@ -242,11 +242,13 @@ fn linkable_type(ty: &HirType) -> bool {
     }
 }
 
-/// An element or scalar a body handles as itself: a number, or a `bool`, which only a
-/// traversal passes to and from its function.
+/// An element or scalar a body handles as itself: a number, a `bool`, which only a
+/// traversal passes to and from its function, or an FP8 byte pattern, which a body moves and
+/// converts (`tensor_fp8.rs`) but computes nothing on.
 fn scalar(ty: &HirType) -> Option<Element> {
     match ty {
         HirType::Bool => Some(Element::Unsigned(1)),
+        HirType::F8E4M3 | HirType::F8E5M2 => Some(Element::Unsigned(8)),
         other => Element::computed(other),
     }
 }
@@ -401,6 +403,8 @@ pub(crate) fn map_type<'c>(context: &'c Context, ty: &HirType) -> Result<Type<'c
         HirType::I16 | HirType::U16 => IntegerType::new(context, I16_BITS).into(),
         HirType::I32 | HirType::U32 => IntegerType::new(context, I32_BITS).into(),
         HirType::I64 | HirType::U64 => IntegerType::new(context, I64_BITS).into(),
+        // An FP8 element is its byte pattern, converted by `tensor_fp8.rs`.
+        HirType::F8E4M3 | HirType::F8E5M2 => IntegerType::new(context, I8_BITS).into(),
         HirType::Bool => IntegerType::new(context, BOOL_BITS).into(),
         HirType::Char => IntegerType::new(context, CHAR_BITS).into(),
         HirType::F16 => Type::float16(context),

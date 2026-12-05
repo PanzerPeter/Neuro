@@ -524,8 +524,15 @@ impl TypeChecker {
         self.refuse_store_while_borrowed(place);
 
         // The element carries the arithmetic: `bool` has none, only the mask operators, whose
-        // compound forms `compound_assign_operand_fits` checks. A half-precision element
-        // does, although its scalar does not: the scalar restriction stops at tensor ops.
+        // compound forms `compound_assign_operand_fits` checks. FP8 has none at all.
+        if element.is_fp8() {
+            self.record_error(TypeError::fp8_operation(
+                format!("`{op}=`"),
+                tensor_ty,
+                span,
+            ));
+            return None;
+        }
         if !self.is_arithmetic(element) && *element != Type::Bool {
             self.record_error(TypeError::TensorElementNotArithmetic {
                 op: format!("{op}="),

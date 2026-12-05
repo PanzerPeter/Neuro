@@ -186,7 +186,7 @@ func before(left: &Stored, right: &Stored) -> bool {
 
 // The size of one element of `dtype`, or zero for a dtype no Neuro tensor holds.
 func dtype_size(dtype: &string) -> u64 {
-    if dtype == "BOOL" || dtype == "U8" || dtype == "I8" {
+    if dtype == "BOOL" || dtype == "U8" || dtype == "I8" || dtype == "F8_E4M3" || dtype == "F8_E5M2" {
         return 1
     }
     if dtype == "U16" || dtype == "I16" || dtype == "F16" || dtype == "BF16" {

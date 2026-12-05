@@ -20,6 +20,9 @@ const DLPACK_CODE_UINT: u8 = 1;
 const DLPACK_CODE_FLOAT: u8 = 2;
 const DLPACK_CODE_BFLOAT: u8 = 4;
 const DLPACK_CODE_BOOL: u8 = 6;
+/// `kDLFloat8_e4m3fn` and `kDLFloat8_e5m2`, DLPack 1.1's codes for the two OCP formats.
+const DLPACK_CODE_FLOAT8_E4M3FN: u8 = 10;
+const DLPACK_CODE_FLOAT8_E5M2: u8 = 12;
 
 /// A DLPack `DLDataType` minus its `lanes` field, which is always 1 here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,6 +389,8 @@ impl<'ctx> TypeMapper<'ctx> {
             Type::F32 => (DLPACK_CODE_FLOAT, 32),
             Type::F64 => (DLPACK_CODE_FLOAT, 64),
             Type::BF16 => (DLPACK_CODE_BFLOAT, 16),
+            Type::F8E4M3 => (DLPACK_CODE_FLOAT8_E4M3FN, 8),
+            Type::F8E5M2 => (DLPACK_CODE_FLOAT8_E5M2, 8),
             Type::Bool => (DLPACK_CODE_BOOL, 8),
             other => {
                 return Err(CodegenError::UnsupportedType(format!(
@@ -444,6 +449,8 @@ impl<'ctx> TypeMapper<'ctx> {
             Type::U16 => Ok(self.context.i16_type().into()),
             Type::U32 => Ok(self.context.i32_type().into()),
             Type::U64 => Ok(self.context.i64_type().into()),
+            // An FP8 value is its byte pattern.
+            Type::F8E4M3 | Type::F8E5M2 => Ok(self.context.i8_type().into()),
             // Floating point. `f16`/`bf16` lower to LLVM `half` / `bfloat`.
             Type::F16 => Ok(self.context.f16_type().into()),
             Type::BF16 => Ok(self.context.bf16_type().into()),
@@ -637,6 +644,8 @@ mod tests {
             (Type::F32, DLPACK_CODE_FLOAT, 32),
             (Type::F64, DLPACK_CODE_FLOAT, 64),
             (Type::BF16, DLPACK_CODE_BFLOAT, 16),
+            (Type::F8E4M3, DLPACK_CODE_FLOAT8_E4M3FN, 8),
+            (Type::F8E5M2, DLPACK_CODE_FLOAT8_E5M2, 8),
             (Type::Bool, DLPACK_CODE_BOOL, 8),
         ];
         for (element, code, bits) in cases {

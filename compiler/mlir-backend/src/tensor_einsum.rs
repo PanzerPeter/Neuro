@@ -20,7 +20,7 @@ use crate::{
     tensor_arithmetic::{
         Generic, OperandAxes, build_expression, cast_elements, dynamic_sizes, empty_tensor,
         fill_block, generic_op, half_precision, indexing_maps, iterator_types, result_extents,
-        tensor_parts, with_element,
+        tensor_parts, widen_operand, with_element,
     },
     tensor_reduce::{append, apply, yield_value},
 };
@@ -102,8 +102,11 @@ pub(crate) fn build_einsum<'c, 'a>(
     let mut maps = Vec::with_capacity(operands.len() + 1);
     let mut values = Vec::with_capacity(operands.len());
     for (operand, subscript) in operands.iter().zip(inputs) {
-        if tensor_parts(&operand.ty).map(|(e, _)| e) != Some(narrow) {
-            return Ok(None);
+        // Every operand holds the result's element, or an FP8 one whose result is `f32`.
+        match tensor_parts(&operand.ty) {
+            Some((from, _)) if from == narrow => {}
+            Some((HirType::F8E4M3 | HirType::F8E5M2, _)) if *narrow == HirType::F32 => {}
+            _ => return Ok(None),
         }
         let Some(axes) = subscript
             .iter()
@@ -118,16 +121,13 @@ pub(crate) fn build_einsum<'c, 'a>(
         else {
             return Ok(None);
         };
-        values.push(match half {
-            true => cast_elements(
-                context,
-                location,
-                block,
-                value,
-                (narrow, &with_element(&operand.ty, &wide)),
-            )?,
-            false => value,
-        });
+        values.push(widen_operand(
+            context,
+            location,
+            block,
+            (value, &operand.ty),
+            element,
+        )?);
     }
     // A dynamic output axis is read off the operand that walks its letter.
     let walks: Vec<(Value, &OperandAxes)> = values.iter().copied().zip(&maps).collect();

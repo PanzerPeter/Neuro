@@ -478,7 +478,9 @@ impl TypeChecker {
             });
             return None;
         };
-        if !element.is_compatible_with(other_element) {
+        // FP8 operands may mix the two formats: each is decoded and the product is `f32`.
+        let fp8 = element.is_fp8() && other_element.is_fp8();
+        if !fp8 && !element.is_compatible_with(other_element) {
             self.record_error(TypeError::Mismatch {
                 expected: left_ty.clone(),
                 found: right_ty.clone(),
@@ -544,7 +546,7 @@ impl TypeChecker {
             return mismatch(self);
         };
         result.extend([rows.clone(), columns.clone()]);
-        Some((element.clone(), result))
+        Some((if fp8 { Type::F32 } else { element.clone() }, result))
     }
 
     /// The element type and broadcast-joined shape of an element-wise operator's

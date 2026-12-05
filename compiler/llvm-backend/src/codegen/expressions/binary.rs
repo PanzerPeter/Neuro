@@ -6,6 +6,7 @@ use inkwell::values::*;
 use inkwell::{FloatPredicate, IntPredicate};
 use neuro_hir::HirExpr;
 
+use super::fp8::Fp8Format;
 use crate::codegen::context::CodegenContext;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
@@ -588,6 +589,14 @@ impl<'ctx> CodegenContext<'ctx> {
                 op: op.to_string(),
                 ty: format!("{:?}", left_ty),
             });
+        }
+
+        // FP8 has `==` and `!=` and nothing else. Both operands decode exactly to `f32`,
+        // which compares them as IEEE values: NaN unequal to itself, `-0` equal to `0`.
+        if let Some(format) = Fp8Format::of(left_ty) {
+            let lhs = self.fp8_to_f32(lhs.into_int_value(), format)?;
+            let rhs = self.fp8_to_f32(rhs.into_int_value(), format)?;
+            return self.codegen_scalar_binary(op, lhs.into(), rhs.into(), &Type::F32, offset);
         }
 
         // A half-precision operator computes in `f32`, and arithmetic rounds its answer back

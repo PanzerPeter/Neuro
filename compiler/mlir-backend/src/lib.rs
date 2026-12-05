@@ -26,6 +26,7 @@ mod tensor_arithmetic;
 mod tensor_cast;
 mod tensor_compound;
 mod tensor_einsum;
+mod tensor_fp8;
 mod tensor_gather;
 mod tensor_join;
 mod tensor_layout;

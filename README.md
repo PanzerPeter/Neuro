@@ -198,7 +198,7 @@ Every row is implemented, tested and usable today. Depth lives in the
 
 | Feature | Summary |
 |---|---|
-| **Types and inference** | `i8`-`u64`, `f16` / `bf16` / `f32` / `f64`, `bool`, `char`, `string`; literal suffixes, digit separators, `as` casts, aliases ([reference](docs/language-reference/types.md)) |
+| **Types and inference** | `i8`-`u64`, `f8e4m3` / `f8e5m2` storage, `f16` / `bf16` / `f32` / `f64`, `bool`, `char`, `string`; literal suffixes, digit separators, `as` casts, aliases ([reference](docs/language-reference/types.md)) |
 | **Control flow** | `if`, `while`, `loop`, `for` over ranges, collections, tensors and the iterator protocol, `'label` breaks, blocks as values ([reference](docs/language-reference/control-flow.md)) |
 | **Functions and closures** | Named arguments, implicit returns, `\|>` pipelines, `>>` composition; closures that capture by copy, borrow or `move` ([reference](docs/language-reference/functions.md)) |
 | **Generics and traits** | Monomorphized generics with size and const parameters and `where` clauses, `Numeric` / `Integer` / `Float` bounds, supertraits, associated types, operator traits, `impl` / `dyn` dispatch ([reference](docs/language-reference/generics-and-traits.md)) |

@@ -70,6 +70,8 @@ impl Lowerer {
                 "u16" => HirType::U16,
                 "u32" => HirType::U32,
                 "u64" => HirType::U64,
+                "f8e4m3" => HirType::F8E4M3,
+                "f8e5m2" => HirType::F8E5M2,
                 "f16" => HirType::F16,
                 "bf16" => HirType::BF16,
                 "f32" => HirType::F32,
@@ -332,6 +334,8 @@ fn is_tensor_scalar(ty: &HirType) -> bool {
             | HirType::U16
             | HirType::U32
             | HirType::U64
+            | HirType::F8E4M3
+            | HirType::F8E5M2
             | HirType::F16
             | HirType::BF16
             | HirType::F32

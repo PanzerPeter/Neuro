@@ -338,8 +338,13 @@ the conversion `as` performs on a scalar. Integers widen by sign, narrow by trun
 their bits when only the sign differs. A float becomes an integer truncated toward zero and
 saturated at the type's ends, NaN giving 0: an `fptosi` / `fptoui` wrapped in `cmpf` and `select`,
 so only `arith` is needed and a GPU body takes it too. A half converts through the `f32` that holds
-it exactly, and `f16` and `bf16` convert to each other the same way. `cast_elements`, which widens
-a half-precision operand elsewhere in this crate, calls `convert` as well.
+it exactly, and `f16` and `bf16` convert to each other the same way. An FP8 element is its byte in
+an `i8` (`map_type`); `tensor_fp8.rs` decodes it exactly to `f32` and encodes from an `f64` with one
+rounding to nearest, ties to even, saturating `f8e4m3` at ±448 and overflowing `f8e5m2` to
+infinity, all in `arith` so a GPU body takes it too. `cast_elements`, which widens
+a half-precision operand elsewhere in this crate, calls `convert` as well, and so does
+`widen_operand`, through which `@` and `einsum` decode FP8 operands of either format to the `f32`
+they accumulate in.
 
 **Math, layouts and contractions.** `build_expression` also lowers elementwise math
 (`tensor_math.rs`: one `linalg.generic` whose body is the `math` dialect op of the function's
@@ -558,7 +563,7 @@ of the user-facing ones, matching the LLVM backend's calling convention. The mod
 through the MLIR verifier before its textual form is returned.
 
 **Type mapping.** HIR scalars map to MLIR scalars (`i8`–`i64`, `i1` for `bool`, `i32` for
-`char`, `f16`/`bf16`/`f32`/`f64`). Every aggregate / reference / string type, meaning tuples,
+`char`, `f16`/`bf16`/`f32`/`f64`, `i8` for the two FP8 formats). Every aggregate / reference / string type, meaning tuples,
 enums, and the standard collections (`Vec` / `HashMap` / `BTreeMap`), maps to an opaque `!llvm.ptr`.
 A function value maps to `!llvm.struct<(ptr, ptr)>`, the LLVM backend's pair of the function and
 its environment. A newtype is transparent: `HirType::Newtype`

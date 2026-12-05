@@ -384,3 +384,31 @@ fn test_large_literal_fails_to_promote_to_i64() {
         _ => panic!("Expected IntegerLiteralOutOfRange error"),
     }
 }
+
+/// A float literal takes an FP8 type from its annotation, and is refused only once it
+/// rounds past the largest finite value: `f8e4m3`'s tie at 464 goes to 448, `f8e5m2`'s tie
+/// at 61440 goes to infinity.
+#[test]
+fn test_fp8_literal_bounds() {
+    for (ty, value, refused, expected) in [
+        ("f8e4m3", 464.0, false, Type::F8E4M3),
+        ("f8e4m3", 464.5, true, Type::F8E4M3),
+        ("f8e5m2", 61439.0, false, Type::F8E5M2),
+        ("f8e5m2", 61440.0, true, Type::F8E5M2),
+    ] {
+        let mut checker = TypeChecker::new();
+        let stmt = Stmt::VarDecl {
+            name: make_ident("x"),
+            ty: Some(make_type(ty)),
+            init: Some(Expr::Literal(Literal::Float(value, None), Span::new(0, 5))),
+            mutable: false,
+            span: Span::new(0, 10),
+        };
+        checker.check_stmt(&stmt);
+        assert_eq!(checker.has_errors(), refused, "{ty} = {value}");
+        assert_eq!(
+            checker.symbols.lookup("x").map(|s| s.ty.clone()),
+            Some(expected)
+        );
+    }
+}

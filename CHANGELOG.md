@@ -11,6 +11,27 @@ means.
 
 ## [Unreleased]
 
+## [5.66.0] - 2026-12-05
+
+### Added
+
+- `f8e4m3` and `f8e5m2`, the two OCP FP8 formats, as storage types. A scalar binds, copies,
+  compares with `==` / `!=` and converts with `as`; a float literal takes the type from context.
+  A conversion into FP8 rounds once to nearest, ties to even; `f8e4m3` saturates at 448 and
+  `f8e5m2` overflows to infinity. Any other operation is refused with a hint to widen with
+  `as f32` or `.cast::<f32>()`.
+- FP8 tensors: literals, `zeros` / `ones`, indexing, reshapes, `.clone`, `.to` between devices,
+  `.cast` both ways, `std::safetensors` (`F8_E4M3`, `F8_E5M2`) and DLPack handles with codes 10
+  and 12. `@` and `einsum` take FP8 operands of either format, mixed, and return an `f32` tensor
+  summed in `f32`, on the host and the GPU.
+- The DLPack differential harness checks `f16`, `bf16` and FP8 results against NumPy. NumPy has
+  no `bf16` or FP8 dtype, so those cases read the bytes through `ml_dtypes`, and skip without it.
+
+### Changed
+
+- A float literal that rounds past its type's largest finite value is reported as such ("its
+  value rounds past the largest finite one"), since for `f8e4m3` that value is not infinity.
+
 ## [5.65.2] - 2026-12-04
 
 ### Fixed

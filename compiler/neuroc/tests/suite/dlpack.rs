@@ -25,6 +25,8 @@ func main() -> i32 {
     val j = Tensor::<bf16, [4]>::zeros()
     val k = Tensor::<f32, [4]>::zeros()
     val l = Tensor::<f64, [4]>::zeros()
+    val m = Tensor::<f8e4m3, [4]>::zeros()
+    val n = Tensor::<f8e5m2, [4]>::zeros()
     return 9
 }
 "#;

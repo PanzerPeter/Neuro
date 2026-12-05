@@ -12,6 +12,7 @@ mod enums;
 mod format_float;
 mod format_helpers;
 mod format_layout;
+mod fp8;
 mod interp;
 mod literals;
 pub(crate) mod matches;

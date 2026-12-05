@@ -330,6 +330,16 @@ unrenderable. A statement-level `if` / `else if` / `while` condition that is
   `literal_follows_right_operand`). `is_float()` still means `f32` / `f64` only, because a
   gradient (`grad.rs`) and interpolation stay full-precision; each site that admits a half
   type also names `is_half_float()`.
+- `f8e4m3` / `f8e5m2` (`Type::is_fp8`) are storage formats. A scalar binds, is Copy, compares
+  with `==` / `!=` and casts with `as` (`is_narrow_float` admits them in `is_valid_cast`), and a
+  float literal, negated or not, takes an FP8 type from context; one past the largest finite
+  value is `FloatLiteralOutOfRange` (`f8e4m3` only past 464, whose tie goes to 448). Every other
+  operator, compound assignment, method and interpolation is `TypeError::Fp8Operation`, whose hint
+  names `as f32`. `Type::fp8_operand` finds the FP8 element under a borrow or a tensor, so one
+  guard covers both. A tensor keeps `fp8_tensor_method` (`builtins.rs`: the shape methods,
+  `.cast`, `.to`, `.clone`, `.detach`, `.item`, `.flat`, `.as_shape`), indexing and `@` / `einsum`,
+  whose operands may mix the two formats and whose result is `f32`; anything else is
+  `Fp8Operation` naming `.cast::<f32>()`.
 - Ordering comparisons (`< > <= >=`) are restricted to `is_numeric()`, the half floats and
   `char`, rejecting struct/string/bool operands.
 - A comparison whose LHS is itself a comparison is `ComparisonChain` (all six operators).
@@ -1662,7 +1672,7 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   `.permute` / `.flatten`, the only places one is resolved as an identifier rather than
   compared (see **Tensor shape manipulation**); HIR lowering carries the names for that one
   consumer and every backend still reads `TensorDim.extent` alone. `resolve_type` restricts the element to a fixed-width scalar (integers,
-  `f16`/`bf16`/`f32`/`f64`, `bool`) or a type parameter, and reports `NonScalarTensorElement`
+  `f8e4m3`/`f8e5m2`/`f16`/`bf16`/`f32`/`f64`, `bool`) or a type parameter, and reports `NonScalarTensorElement`
   otherwise. A parameter's type argument is checked where it is supplied:
   `substitute_tensor_element` refuses a non-scalar one at the call or annotation, and a tensor
   built only inside a generic body is refused per instance by lowering. A tensor owns

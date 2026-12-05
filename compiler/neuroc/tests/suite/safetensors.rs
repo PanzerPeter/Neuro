@@ -465,10 +465,10 @@ fn malformed_and_truncated_files_are_invalid_data() {
         (
             "dtype",
             safetensors(
-                r#"{"w":{"dtype":"F8_E4M3","shape":[2],"data_offsets":[0,2]}}"#,
+                r#"{"w":{"dtype":"F8_E8M0","shape":[2],"data_offsets":[0,2]}}"#,
                 &[0, 0],
             ),
-            "the tensor `w` has the dtype `F8_E4M3`, which no Neuro tensor holds",
+            "the tensor `w` has the dtype `F8_E8M0`, which no Neuro tensor holds",
         ),
         (
             "size",
@@ -669,6 +669,8 @@ fn every_element_type_round_trips() {
         ("u64", "[0, 18446744073709551615]", "U64"),
         ("i64", "[-9223372036854775808, 9223372036854775807]", "I64"),
         ("f64", "[3.141592653589793, -0.0]", "F64"),
+        ("f8e4m3", "[1.5, -448.0]", "F8_E4M3"),
+        ("f8e5m2", "[1.5, -57344.0]", "F8_E5M2"),
     ];
     let mut source = String::from(
         "func copy() -> Result<(), IoError> {\n    mut out = std::safetensors::Writer::new()\n",
@@ -702,6 +704,11 @@ fn every_element_type_round_trips() {
     assert_eq!(&data[2..4], &[0, 255], "u8");
     let f16_bits = [0x3e00u16.to_le_bytes(), 0x8000u16.to_le_bytes()].concat();
     assert_eq!(&data[14..18], f16_bits.as_slice(), "f16");
+    assert_eq!(
+        &data[94..98],
+        &[0x3C, 0xFE, 0x3E, 0xFB],
+        "f8e4m3 then f8e5m2"
+    );
 }
 
 /// A device tensor is read back before it is written, so the file holds its values.

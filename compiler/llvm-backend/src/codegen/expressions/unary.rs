@@ -34,6 +34,17 @@ impl<'ctx> CodegenContext<'ctx> {
             let negated = shared_types::Literal::Integer(magnitude.wrapping_neg(), *suffix);
             return self.codegen_literal(&negated, operand_ty);
         }
+        // FP8 has no `-` of its own; a minus written on a float literal is part of how
+        // the literal spells its value, which rounds as one number.
+        if let (
+            UnaryOp::Negate,
+            HirExprKind::Literal(shared_types::Literal::Float(magnitude, suffix)),
+        ) = (op, &operand.kind)
+            && operand_ty.is_fp8()
+        {
+            let negated = shared_types::Literal::Float(-magnitude, *suffix);
+            return self.codegen_literal(&negated, operand_ty);
+        }
 
         let val = self.codegen_expr(operand)?;
 

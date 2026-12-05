@@ -253,9 +253,12 @@ impl Lowerer {
     ) -> Result<HirExpr, LoweringError> {
         let literal = match element {
             HirType::Bool => Literal::Boolean(value != 0.0),
-            HirType::F16 | HirType::BF16 | HirType::F32 | HirType::F64 => {
-                Literal::Float(value, None)
-            }
+            HirType::F8E4M3
+            | HirType::F8E5M2
+            | HirType::F16
+            | HirType::BF16
+            | HirType::F32
+            | HirType::F64 => Literal::Float(value, None),
             _ => Literal::Integer(value as i128, None),
         };
         Ok(HirExpr::new(

@@ -252,8 +252,11 @@ pub enum Type {
     U16,
     U32,
     U64,
-    // Half-precision floating point. Narrow scalar contract: binding,
-    // move/copy, `==`/`!=`, and `as`-cast only: no scalar arithmetic or ordering.
+    // The OCP 8-bit floats. Narrow scalar contract: binding, `Copy`, `==` / `!=` and `as`,
+    // nothing else.
+    F8E4M3,
+    F8E5M2,
+    // Half-precision floating point, with the full scalar surface `f32` has.
     F16,
     BF16,
     // Floating point
@@ -430,6 +433,8 @@ impl Type {
             | (Type::U16, Type::U16)
             | (Type::U32, Type::U32)
             | (Type::U64, Type::U64)
+            | (Type::F8E4M3, Type::F8E4M3)
+            | (Type::F8E5M2, Type::F8E5M2)
             | (Type::F16, Type::F16)
             | (Type::BF16, Type::BF16)
             | (Type::F32, Type::F32)
@@ -647,10 +652,10 @@ impl Type {
             (Type::Char, t2) if t2.is_integer() => true,
             (t1, Type::Char) if t1.is_integer() => true,
             (Type::Char, Type::Char) => true,
-            // f16/bf16 half-precision: `as`-cast to/from any numeric type
-            // and to/from each other / themselves. No bool/char/string conversions.
-            (t1, t2) if t1.is_half_float() && (t2.is_numeric() || t2.is_half_float()) => true,
-            (t1, t2) if t2.is_half_float() && (t1.is_numeric() || t1.is_half_float()) => true,
+            // f16/bf16 half-precision and FP8: `as`-cast to/from any numeric type and to/from
+            // each other / themselves. No bool/char/string conversions.
+            (t1, t2) if t1.is_narrow_float() && (t2.is_numeric() || t2.is_narrow_float()) => true,
+            (t1, t2) if t2.is_narrow_float() && (t1.is_numeric() || t1.is_narrow_float()) => true,
             _ => false,
         }
     }
@@ -715,6 +720,27 @@ impl Type {
         matches!(self, Type::F16 | Type::BF16)
     }
 
+    /// Whether this is an FP8 type, which has storage, `==` / `!=` and `as`, and nothing else.
+    pub(crate) fn is_fp8(&self) -> bool {
+        matches!(self, Type::F8E4M3 | Type::F8E5M2)
+    }
+
+    /// The FP8 type this value is, or a tensor of: the operand an FP8 refusal names. A
+    /// borrow is read through.
+    pub(crate) fn fp8_operand(&self) -> Option<&Type> {
+        match self.referent() {
+            ty if ty.is_fp8() => Some(ty),
+            Type::Tensor { element, .. } if element.is_fp8() => Some(element),
+            _ => None,
+        }
+    }
+
+    /// A half-precision or FP8 float: the floats whose `as` conversions are not the
+    /// `f32` / `f64` pair's.
+    fn is_narrow_float(&self) -> bool {
+        self.is_half_float() || self.is_fp8()
+    }
+
     /// Check if this is a boolean type
     pub(crate) fn is_bool(&self) -> bool {
         matches!(self, Type::Bool)
@@ -737,6 +763,8 @@ impl fmt::Display for Type {
             Type::U16 => write!(f, "u16"),
             Type::U32 => write!(f, "u32"),
             Type::U64 => write!(f, "u64"),
+            Type::F8E4M3 => write!(f, "f8e4m3"),
+            Type::F8E5M2 => write!(f, "f8e5m2"),
             Type::F16 => write!(f, "f16"),
             Type::BF16 => write!(f, "bf16"),
             Type::F32 => write!(f, "f32"),

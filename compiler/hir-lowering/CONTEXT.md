@@ -681,7 +681,8 @@ way a device tensor comes to exist, so a backend may give it a device body too, 
 
 An operation is outlined when its tensors have an element with arithmetic (a number, or `f16` /
 `bf16`), static or dynamic shape alike; a slice or a permutation also takes a `bool` tensor, since
-it moves elements without computing them, and a mask operation (`mask_node`: a comparison,
+it moves elements without computing them, and a `.cast` (a layout node here) produces or reads an
+FP8 one, as `@` and `einsum` read one, and a mask operation (`mask_node`: a comparison,
 `&` / `|` / `^` / `~`, `.is_nan()`, `.select`) produces or reads one. A mask reduction is one
 function over its receiver like the other reductions, with no empty-run guard, and a mask target
 takes `&=` / `|=` / `^=` as a compound call. A maximal tree becomes one function over its leaves:

@@ -29,6 +29,8 @@ pub(super) fn is_tensor_element(ty: &Type) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
+            | Type::F8E4M3
+            | Type::F8E5M2
             | Type::F16
             | Type::BF16
             | Type::F32
@@ -163,6 +165,8 @@ impl TypeChecker {
                 "u32" => Some(Type::U32),
                 "u64" => Some(Type::U64),
                 // Floating point
+                "f8e4m3" => Some(Type::F8E4M3),
+                "f8e5m2" => Some(Type::F8E5M2),
                 "f16" => Some(Type::F16),
                 "bf16" => Some(Type::BF16),
                 "f32" => Some(Type::F32),

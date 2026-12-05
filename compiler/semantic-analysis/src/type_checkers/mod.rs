@@ -1077,7 +1077,7 @@ impl TypeChecker {
                 .map(|inner| self.is_derived_comparable(&inner))
                 .unwrap_or(false),
             Type::Bool | Type::Char | Type::String => true,
-            other => other.is_numeric() || other.is_half_float(),
+            other => other.is_numeric() || other.is_half_float() || other.is_fp8(),
         }
     }
 

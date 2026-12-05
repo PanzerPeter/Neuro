@@ -486,7 +486,7 @@
         },
         {
           "name": "storage.type.primitive.neuro",
-          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|bf16|f16|f32|f64|bool|string|char|void)\\b"
+          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f8e4m3|f8e5m2|bf16|f16|f32|f64|bool|string|char|void)\\b"
         },
         {
           "comment": "`f: once (T) -> U`, the one-shot callable in parameter type position. Matched before `#function_calls` so the call-shaped `once (` is not read as a call. `once` is contextual, not a lexer keyword, so it is only scoped here.",

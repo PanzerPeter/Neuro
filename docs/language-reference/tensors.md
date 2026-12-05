@@ -17,7 +17,7 @@ func loss(l: Tensor<f32, []>) { }        // rank-0 scalar tensor
 func image(px: Tensor<u8, [3, 224, 224]>) { }
 ```
 
-The shape is a bracketed list of non-negative integer literals, of extent parameters and constant expressions over them inside a generic definition ([Shape generics](#shape-generics)), or of `?`. A shape parameter stands for a whole shape, written `Tensor<T, S>` or spliced into a longer one as `[..S, N]` ([Shape parameters](#shape-parameters)). `[]` is the rank-0 scalar tensor. The element type is a fixed-width scalar: any integer type, `f16`, `bf16`, `f32`, `f64` or `bool`, or a type parameter inside a generic definition ([Element-type generics](#element-type-generics)).
+The shape is a bracketed list of non-negative integer literals, of extent parameters and constant expressions over them inside a generic definition ([Shape generics](#shape-generics)), or of `?`. A shape parameter stands for a whole shape, written `Tensor<T, S>` or spliced into a longer one as `[..S, N]` ([Shape parameters](#shape-parameters)). `[]` is the rank-0 scalar tensor. The element type is a fixed-width scalar: any integer type, `f8e4m3`, `f8e5m2`, `f16`, `bf16`, `f32`, `f64` or `bool`, or a type parameter inside a generic definition ([Element-type generics](#element-type-generics)).
 
 Rank and every extent are part of the type, so a mismatch is a compile error naming both types:
 
@@ -105,7 +105,7 @@ The buffer keeps one address for its whole life and is aligned to 64 bytes, as D
 
 A tensor held in a struct field, array element or enum payload is released with the value that holds it (see the [memory model](memory-model.md)).
 
-The handle is checked, not only asserted. `neuroc compile --emit obj` on a module of tensor-returning functions, linked into a shared library, yields results that `numpy.from_dlpack` imports, reading the dtype, rank, extents and strides off the handle. `tools/dlpack_differential.py` runs this for a representative set of operations (broadcasting, matrix product, reductions, integer element types, transposes, reshapes, rank-0 results and chained operators) and compares the elements with NumPy's answer. See [emitting an object file](../guides/cli-usage.md#emitting-an-object-file).
+The handle is checked, not only asserted. `neuroc compile --emit obj` on a module of tensor-returning functions, linked into a shared library, yields results that `numpy.from_dlpack` imports, reading the dtype, rank, extents and strides off the handle. `tools/dlpack_differential.py` runs this for a representative set of operations (broadcasting, matrix product, reductions, integer element types, transposes, reshapes, rank-0 results and chained operators, plus `f16`, `bf16` and FP8 results) and compares the elements with NumPy's answer. NumPy has no `bf16` or FP8 dtype, so for those the harness checks the handle's dtype code and width and views the bytes through `ml_dtypes`. See [emitting an object file](../guides/cli-usage.md#emitting-an-object-file).
 
 ## Element-wise arithmetic
 
@@ -199,6 +199,8 @@ val share = hits.cast::<f32>().mean()          // a fraction of a mask
 
 A borrowed receiver is read and an owned one is moved, as for the operators. The target must be a number, and a `bool` element converts to an integer only, so a mask reaches a float through one: `` `.cast::<f32>()` converts each element as `as` does, and `as` has no conversion from `bool` to `f32` ``. The cast runs on a GPU too, with the same answers.
 
+An FP8 tensor converts the same way: `.cast::<f8e4m3>()` rounds each element once, to nearest with ties to even, saturating at 448, and `.cast::<f32>()` is exact. `.cast` is how an FP8 tensor reaches any operation it does not have ([FP8 Types](types.md#fp8-types-f8e4m3--f8e5m2)).
+
 ## Matrix multiplication
 
 `@` is the matrix product. It is the one tensor operator that is not element-wise: it **contracts** an axis rather than walking one, so element `[i, j]` of the result is the dot product of row `i` of the left operand and column `j` of the right.
@@ -245,6 +247,8 @@ func bmm<S, M, K, N>(a: &Tensor<f32, [..S, M, K]>, b: &Tensor<f32, [..S, K, N]>)
 ```
 
 `@` shares the precedence row of `*`, `/` and `%`, as in Python, so a mix of them groups left to right: `w @ x * s` scales the product and `x * s @ w` scales the input. It binds tighter than `+` and looser than `as`, so `w @ x + b` adds the bias to the product. The `[N]` bias broadcasts down the product's rows under the element-wise rule above. Like every tensor operator, `@` takes owned or borrowed operands, so `&w @ &x` reads a weight without moving it out of its binding.
+
+Operands of `f8e4m3` or `f8e5m2`, mixed freely, multiply and sum in `f32` and return a `Tensor<f32, ...>`, so a long product does not saturate at 448. An FP8 operand beside a non-FP8 one is a type mismatch.
 
 On a user type, `@` dispatches through the `MatMul` trait, exactly as `+` dispatches through `Add` (see [Operators](operators.md#operator-overloading)).
 
@@ -845,7 +849,7 @@ A subscript that disagrees with its operands is a compile error **naming the let
 - An output letter no input binds: `` `einsum` writes 'k' on the right of `->` but no operand's subscript binds it ``.
 - An output letter written twice: `` `einsum` writes 'i' twice on the right of `->` ``.
 
-The rest are checked the same way: one comma-separated subscript per operand, one letter per axis, every operand a tensor, and every operand sharing one integer or float element type, half precision included. A lettered extent may be an extent parameter, so `einsum("ij,jk->ik", a, b)` serves every `[M, K]` and `[K, N]`, and a letter bound to two different parameters is the same conflict as one bound to two numbers. A letter may walk a dynamic axis when every operand that writes it carries the same name, and the axes `...` covers may be a shape parameter.
+The rest are checked the same way: one comma-separated subscript per operand, one letter per axis, every operand a tensor, and every operand sharing one integer or float element type, half precision included, or every operand FP8 in either format, which contracts in `f32` and yields `f32` as `@` does. A lettered extent may be an extent parameter, so `einsum("ij,jk->ik", a, b)` serves every `[M, K]` and `[K, N]`, and a letter bound to two different parameters is the same conflict as one bound to two numbers. A letter may walk a dynamic axis when every operand that writes it carries the same name, and the axes `...` covers may be a shape parameter.
 
 A result axis carries no dimension name. A subscript letter is a local label for the contraction, not a name the type keeps. The result's axes are unnamed, and an annotation may name them.
 

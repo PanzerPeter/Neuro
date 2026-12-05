@@ -8,12 +8,15 @@
 // bounds `-2^(w-1)` and `2^(w-1)` (`2^w` unsigned), which every float type holds exactly.
 // `f16` and `bf16` have the same width and neither holds the other, so one becomes the other
 // through `f32`, which holds both; a half also converts to an integer from its exact `f32`.
+// An FP8 element decodes to its exact `f32` and converts on from there, and every type encodes
+// to FP8 from the `f64` that holds it exactly (`tensor_fp8.rs`).
 
 use crate::{
     errors::MlirError,
     guards::Lowering,
     lower::map_type,
     tensor_arithmetic::{build_expression, cast_elements, half_precision, tensor_parts},
+    tensor_fp8::{self, Fp8Format},
     tensor_reduce::append,
 };
 
@@ -66,6 +69,14 @@ pub(crate) fn convert<'c, 'a>(
 ) -> Result<Value<'c, 'a>, MlirError> {
     if from == to {
         return Ok(value);
+    }
+    if let Some(format) = Fp8Format::of(from) {
+        let wide = tensor_fp8::decode(context, location, block, value, format)?;
+        return convert(context, location, block, wide, (&HirType::F32, to));
+    }
+    if let Some(format) = Fp8Format::of(to) {
+        let exact = convert(context, location, block, value, (from, &HirType::F64))?;
+        return tensor_fp8::encode(context, location, block, exact, format);
     }
     let target = map_type(context, to)?;
     match (integer_bits(from), integer_bits(to)) {
@@ -273,5 +284,16 @@ mod tests {
         assert!(!same_width.contains("arith.trunci"), "{same_width}");
         let mask = cast(HirType::Bool, HirType::I32);
         assert!(mask.contains("arith.extui"), "{mask}");
+    }
+
+    #[test]
+    fn fp8_decodes_to_f32_and_encodes_from_f64() {
+        let mlir = cast(HirType::F8E4M3, HirType::F32);
+        assert!(mlir.contains("arith.bitcast"), "{mlir}");
+        let mlir = cast(HirType::F32, HirType::F8E5M2);
+        assert!(
+            mlir.contains("arith.extf") && mlir.contains("arith.trunci"),
+            "{mlir}"
+        );
     }
 }

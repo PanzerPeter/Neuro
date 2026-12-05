@@ -13,6 +13,11 @@ Pipeline: write one Neuro module holding every case's function, `neuroc compile 
 link it into a shared library with the platform C compiler, `ctypes`-load it, call each
 function, wrap the returned pointer in a DLPack capsule, and hand it to `numpy.from_dlpack`.
 
+NumPy has no dtype for `bf16` or the two FP8 formats, so for those the harness first checks
+the handle's `dtype.code` and `dtype.bits`, relabels the handle as an unsigned integer of the
+same width, imports that, and views the result as the matching `ml_dtypes` type. Those cases
+need `ml_dtypes` (the NumPy dtype package JAX uses) and are skipped without it.
+
 NumPy takes OWNERSHIP of each array it imports, so releasing them at the end runs the
 handle's own `deleter`: the single release path the spec requires. A double free or a
 deleter that frees the wrong block crashes the interpreter here instead of going unnoticed.
@@ -42,6 +47,12 @@ except ImportError:
     print("numpy is not installed; nothing to compare against", file=sys.stderr)
     sys.exit(EXIT_SKIPPED)
 
+# The dtypes of `bf16` and FP8, which NumPy lacks. Optional: only their cases need it.
+try:
+    import ml_dtypes
+except ImportError:
+    ml_dtypes = None
+
 # `from_dlpack` learned the versioned capsule ("dltensor_versioned") in 2.1. Older NumPy
 # only accepts the deprecated unversioned structure, which this compiler does not produce.
 MINIMUM_NUMPY = (2, 1)
@@ -51,6 +62,13 @@ DLPACK_DEVICE_CPU = 1
 
 # DLPack's `data` pointer alignment guarantee, which every imported array must satisfy.
 DLPACK_DATA_ALIGN = 64
+
+# `DLDataTypeCode` values from `dlpack.h`: the unsigned integer a foreign handle is relabelled
+# as, and the codes of the element types NumPy cannot import.
+DLPACK_UINT = 1
+DLPACK_BFLOAT = 4
+DLPACK_FLOAT8_E4M3FN = 10
+DLPACK_FLOAT8_E5M2 = 12
 
 
 def find_c_compiler():
@@ -79,12 +97,27 @@ class Case:
     `source` declares the function; `reference` recomputes the same value with NumPy from
     literals written out again on this side. The duplication is the point: a reference that
     read its inputs from the Neuro program would test the compiler against itself.
+
+    `foreign` is `(code, bits, name)` for an element type NumPy has no dtype for: the
+    handle must carry that DLPack code and width, and the imported bytes are viewed as the
+    `ml_dtypes` type `name`. `reference` then builds its arrays with `ml_dtypes` too, as it
+    does for a case whose result NumPy has but whose inputs it lacks (`uses_ml_dtypes`).
     """
 
-    def __init__(self, name, source, reference):
+    def __init__(self, name, source, reference, foreign=None, uses_ml_dtypes=False):
         self.name = name
         self.source = source
         self.reference = reference
+        self.foreign = foreign
+        self.uses_ml_dtypes = uses_ml_dtypes or foreign is not None
+
+    def runnable(self):
+        return ml_dtypes is not None or not self.uses_ml_dtypes
+
+
+def ml(name):
+    """The `ml_dtypes` type `name`, looked up only when a reference runs."""
+    return getattr(ml_dtypes, name)
 
 
 CASES = [
@@ -272,7 +305,141 @@ func chained_operators() -> Tensor<f32, [2, 2]> {
         @ np.array([[5, 6], [7, 8]], dtype=np.float32)
         + np.array([100, 200], dtype=np.float32),
     ),
+    # `f16` arithmetic rounds once per operation, and NumPy's `float16` computes each one in
+    # `float32` and rounds once, which for `+ - * /` and `sqrt` is the correctly rounded
+    # result: an exact oracle. The product's sums are exact, so any accumulation agrees.
+    Case(
+        "f16_arithmetic",
+        """
+func f16_arithmetic() -> Tensor<f16, [4]> {
+    val a: Tensor<f16, [4]> = [1.5, -2.25, 100.0, 0.1]
+    val b: Tensor<f16, [4]> = [0.1, 3.0, 65.0, 7.0]
+    val r = (&a + &b) * &b / (&a - &b)
+    return r
+}
+""",
+        lambda: (
+            lambda a, b: (a + b) * b / (a - b)
+        )(
+            np.array([1.5, -2.25, 100.0, 0.1], dtype=np.float16),
+            np.array([0.1, 3.0, 65.0, 7.0], dtype=np.float16),
+        ),
+    ),
+    Case(
+        "f16_sqrt",
+        """
+func f16_sqrt() -> Tensor<f16, [4]> {
+    val a: Tensor<f16, [4]> = [2.0, 0.1, 1000.0, 3.0]
+    val r = a.sqrt()
+    return r
+}
+""",
+        lambda: np.sqrt(np.array([2.0, 0.1, 1000.0, 3.0], dtype=np.float16)),
+    ),
+    Case(
+        "f16_matmul",
+        """
+func f16_matmul() -> Tensor<f16, [2, 2]> {
+    val a: Tensor<f16, [2, 3]> = [[1.0, 2.0, 0.5], [3.0, -4.0, 0.25]]
+    val b: Tensor<f16, [3, 2]> = [[0.5, 0.25], [1.0, 2.0], [8.0, -16.0]]
+    val r = a @ b
+    return r
+}
+""",
+        lambda: np.array([[1, 2, 0.5], [3, -4, 0.25]], dtype=np.float16)
+        @ np.array([[0.5, 0.25], [1, 2], [8, -16]], dtype=np.float16),
+    ),
+    Case(
+        "bf16_arithmetic",
+        """
+func bf16_arithmetic() -> Tensor<bf16, [4]> {
+    val a: Tensor<bf16, [4]> = [1.5, -2.25, 100.0, 0.1]
+    val b: Tensor<bf16, [4]> = [0.1, 3.0, 65.0, 7.0]
+    val r = (&a + &b) * &b
+    return r
+}
+""",
+        lambda: (lambda a, b: (a + b) * b)(
+            np.array([1.5, -2.25, 100.0, 0.1], dtype=ml("bfloat16")),
+            np.array([0.1, 3.0, 65.0, 7.0], dtype=ml("bfloat16")),
+        ),
+        foreign=(DLPACK_BFLOAT, 16, "bfloat16"),
+    ),
+    # A conversion into FP8 rounds once to nearest, ties to even. `ml_dtypes` turns an
+    # `f8e4m3` overflow into NaN where Neuro saturates at 448, so the reference clips first;
+    # `f8e5m2` overflows to infinity in both.
+    Case(
+        "fp8_e4m3_cast",
+        """
+func fp8_e4m3_cast() -> Tensor<f8e4m3, [6]> {
+    val x: Tensor<f32, [6]> = [0.1, 300.0, 1000.0, -464.0, 0.0029296875, 1.0625]
+    val r = x.cast::<f8e4m3>()
+    return r
+}
+""",
+        lambda: np.clip(
+            np.array([0.1, 300, 1000, -464, 0.0029296875, 1.0625], dtype=np.float32), -448, 448
+        ).astype(ml("float8_e4m3fn")),
+        foreign=(DLPACK_FLOAT8_E4M3FN, 8, "float8_e4m3fn"),
+    ),
+    Case(
+        "fp8_e5m2_cast",
+        """
+func fp8_e5m2_cast() -> Tensor<f8e5m2, [5]> {
+    val x: Tensor<f32, [5]> = [0.3, 70000.0, -60000.0, 0.00001, 1.125]
+    val r = x.cast::<f8e5m2>()
+    return r
+}
+""",
+        lambda: np.array([0.3, 70000, -60000, 0.00001, 1.125], dtype=np.float32).astype(
+            ml("float8_e5m2")
+        ),
+        foreign=(DLPACK_FLOAT8_E5M2, 8, "float8_e5m2"),
+    ),
+    # `@` on two FP8 operands of different formats multiplies and sums in `f32`.
+    Case(
+        "fp8_matmul",
+        """
+func fp8_matmul() -> Tensor<f32, [2, 2]> {
+    val a: Tensor<f8e4m3, [2, 2]> = [[0.3, 2.0], [3.0, -4.5]]
+    val b: Tensor<f8e5m2, [2, 2]> = [[0.5, 0.3], [1.0, 2.5]]
+    val r = a @ b
+    return r
+}
+""",
+        lambda: np.array([[0.3, 2], [3, -4.5]]).astype(ml("float8_e4m3fn")).astype(np.float32)
+        @ np.array([[0.5, 0.3], [1, 2.5]]).astype(ml("float8_e5m2")).astype(np.float32),
+        uses_ml_dtypes=True,
+    ),
 ]
+
+
+class DLDataType(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+
+class DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device_type", ctypes.c_int32),
+        ("device_id", ctypes.c_int32),
+        ("ndim", ctypes.c_int32),
+        ("dtype", DLDataType),
+        ("shape", ctypes.c_void_p),
+        ("strides", ctypes.c_void_p),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+class DLManagedTensorVersioned(ctypes.Structure):
+    _fields_ = [
+        ("major", ctypes.c_uint32),
+        ("minor", ctypes.c_uint32),
+        ("manager_ctx", ctypes.c_void_p),
+        ("deleter", ctypes.c_void_p),
+        ("flags", ctypes.c_uint64),
+        ("dl_tensor", DLTensor),
+    ]
 
 
 _capsule_new = ctypes.pythonapi.PyCapsule_New
@@ -383,27 +550,38 @@ def build_library(neuroc, work_dir):
     return library_path
 
 
-def import_tensor(library, name):
+def import_tensor(library, case):
     """Call one exported Neuro function and import its handle into NumPy.
 
     The ownership assertion is not incidental. If the importer had copied instead of
     consuming, every value below would still match while the handle's `deleter` never ran,
     and the spec's single-release-path guarantee would go untested.
     """
-    entry = getattr(library, name)
+    entry = getattr(library, case.name)
     entry.restype = ctypes.c_void_p
     entry.argtypes = []
     pointer = entry()
     if not pointer:
-        raise Failure(f"{name} returned a null handle")
+        raise Failure(f"{case.name} returned a null handle")
+    if case.foreign:
+        code, bits, dtype_name = case.foreign
+        dtype = DLManagedTensorVersioned.from_address(pointer).dl_tensor.dtype
+        if (dtype.code, dtype.bits, dtype.lanes) != (code, bits, 1):
+            raise Failure(
+                f"dtype: handle says code {dtype.code}, {dtype.bits} bits, {dtype.lanes} "
+                f"lanes; {dtype_name} is code {code}, {bits} bits, 1 lane"
+            )
+        dtype.code = DLPACK_UINT
     handle = NeuroTensor(pointer)
     imported = np.from_dlpack(handle)
     if not handle.was_consumed():
         raise Failure("NumPy did not take ownership of the handle; nothing will release it")
+    if case.foreign:
+        imported = imported.view(ml(case.foreign[2]))
     return imported
 
 
-def run(neuroc, corrupt):
+def run(neuroc, cases, corrupt):
     """Compile, import and compare every case. Returns the list of failure reports."""
     failures = []
     imported = []
@@ -412,12 +590,12 @@ def run(neuroc, corrupt):
     # comparison; the check below has already run by then.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work_dir:
         library = ctypes.CDLL(str(build_library(neuroc, Path(work_dir))))
-        for case in CASES:
+        for case in cases:
             expected = case.reference()
             if corrupt:
                 expected = expected + expected.dtype.type(1)
             try:
-                produced = import_tensor(library, case.name)
+                produced = import_tensor(library, case)
                 imported.append(produced)
                 check(produced, expected)
             except Failure as failure:
@@ -463,14 +641,21 @@ def main():
         print(f"neuroc not found at {neuroc}", file=sys.stderr)
         return EXIT_SKIPPED
 
+    cases = [case for case in CASES if case.runnable()]
+    if len(cases) < len(CASES):
+        print(
+            f"ml_dtypes is not installed; skipping {len(CASES) - len(cases)} case(s) on bf16 or FP8",
+            file=sys.stderr,
+        )
+
     try:
-        failures = run(neuroc, corrupt=args.self_test)
+        failures = run(neuroc, cases, corrupt=args.self_test)
     except Failure as failure:
         print(failure, file=sys.stderr)
         return 1
 
     if args.self_test:
-        missed = len(CASES) - len(failures)
+        missed = len(cases) - len(failures)
         if missed:
             print(
                 f"self-test: {missed} corrupted case(s) were accepted; the comparison "
@@ -478,16 +663,16 @@ def main():
                 file=sys.stderr,
             )
             return 1
-        print(f"self-test: all {len(CASES)} corrupted cases rejected")
+        print(f"self-test: all {len(cases)} corrupted cases rejected")
         return 0
 
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:
-        print(f"{len(failures)} of {len(CASES)} cases disagree with NumPy", file=sys.stderr)
+        print(f"{len(failures)} of {len(cases)} cases disagree with NumPy", file=sys.stderr)
         return 1
 
-    print(f"{len(CASES)} tensor results agree with NumPy through the DLPack handle")
+    print(f"{len(cases)} tensor results agree with NumPy through the DLPack handle")
     return 0
 
 

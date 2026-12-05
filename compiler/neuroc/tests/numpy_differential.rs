@@ -7,7 +7,8 @@
 //! decision to run it at all.
 //!
 //! A missing prerequisite SKIPS rather than fails. The harness needs python3, NumPy 2.1 or
-//! newer, and a C compiler to link the shared library; none of those is required to build
+//! newer, and a C compiler to link the shared library (and `ml_dtypes` for its `bf16` and FP8
+//! cases, which skip on their own without it); none of those is required to build
 //! the compiler, and a contributor without them must still be able to run the suite. The
 //! harness reports a missing prerequisite as exit 77 so it is distinguishable from a real
 //! disagreement, which fails.

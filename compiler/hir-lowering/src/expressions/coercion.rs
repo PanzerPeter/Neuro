@@ -69,11 +69,16 @@ pub(crate) fn auto_deref(mut expr: HirExpr) -> HirExpr {
     expr
 }
 
-/// A number, `bool` or `char`: the values a built-in operator reads in one load.
+/// A number (FP8 included), `bool` or `char`: the values a built-in operator reads in one load.
 pub(crate) fn is_scalar(ty: &HirType) -> bool {
     matches!(
         ty,
-        HirType::Bool | HirType::Char | HirType::F16 | HirType::BF16
+        HirType::Bool
+            | HirType::Char
+            | HirType::F8E4M3
+            | HirType::F8E5M2
+            | HirType::F16
+            | HirType::BF16
     ) || is_numeric(ty)
 }
 
@@ -89,7 +94,7 @@ pub(super) fn literal_type(lit: &Literal, expected: Option<&HirType>) -> HirType
         },
         Literal::Float(_, Some(suffix)) => float_suffix_type(suffix),
         Literal::Float(_, None) => match expected {
-            Some(t) if is_float(t) => t.clone(),
+            Some(t) if is_float(t) || matches!(t, HirType::F8E4M3 | HirType::F8E5M2) => t.clone(),
             _ => HirType::F64,
         },
         Literal::Boolean(_) => HirType::Bool,
@@ -192,7 +197,13 @@ fn has_operator_lowering(ty: &HirType) -> bool {
     match ty {
         HirType::Newtype { inner, .. } => has_operator_lowering(inner),
         HirType::Reference { inner, .. } => matches!(**inner, HirType::String),
-        HirType::Bool | HirType::Char | HirType::String | HirType::F16 | HirType::BF16 => true,
+        HirType::Bool
+        | HirType::Char
+        | HirType::String
+        | HirType::F8E4M3
+        | HirType::F8E5M2
+        | HirType::F16
+        | HirType::BF16 => true,
         other => is_numeric(other),
     }
 }
@@ -254,7 +265,12 @@ fn tensor_result_type(
         // is separated before the element-wise rule rather than inside it.
         (Some(l), Some(r)) if op == BinaryOp::MatMul => {
             let (shape, names) = matmul_shape(l.1, l.2, r.1, r.2).ok_or_else(unsupported)?;
-            (l.0, shape, names)
+            // FP8 operands, of either format, contract in `f32` and return it.
+            let element = match l.0 {
+                HirType::F8E4M3 | HirType::F8E5M2 => &HirType::F32,
+                other => other,
+            };
+            (element, shape, names)
         }
         (Some(l), Some(r)) => {
             let (shape, names) = broadcast_shapes(l.1, l.2, r.1, r.2).ok_or_else(unsupported)?;

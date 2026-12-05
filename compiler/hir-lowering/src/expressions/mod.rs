@@ -281,7 +281,13 @@ impl Lowerer {
 
             Expr::Unary { op, operand, span } => {
                 let operand_expected = match op {
-                    UnaryOp::Negate => expected.filter(|t| is_numeric(t) || crate::is_float(t)),
+                    // A minus on a float literal is part of the literal, an FP8 one's too.
+                    UnaryOp::Negate => expected.filter(|t| {
+                        is_numeric(t)
+                            || crate::is_float(t)
+                            || (matches!(t, HirType::F8E4M3 | HirType::F8E5M2)
+                                && matches!(**operand, Expr::Literal(Literal::Float(..), _)))
+                    }),
                     UnaryOp::Not => None,
                     UnaryOp::BitNot => expected.filter(|t| is_integer(t)),
                 };

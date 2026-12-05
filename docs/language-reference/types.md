@@ -116,12 +116,14 @@ None of these methods trap.
 
 | Type | Size | Precision | Range (approx) |
 |------|------|-----------|----------------|
+| `f8e4m3` | 8-bit | 4 significant bits | ±1.6e-2 to ±448 |
+| `f8e5m2` | 8-bit | 3 significant bits | ±6.1e-5 to ±57344 |
 | `f16` | 16-bit | ~3 decimal digits | ±6.1e-5 to ±65504 |
 | `bf16` | 16-bit | ~2 decimal digits | ±1.18e-38 to ±3.39e38 |
 | `f32` | 32-bit | ~7 decimal digits | ±1.18e-38 to ±3.40e38 |
 | `f64` | 64-bit | ~15 decimal digits | ±2.23e-308 to ±1.80e308 |
 
-`f16` is the IEEE-754 half float. `bf16` is bfloat16, which trades mantissa bits for an `f32`-sized exponent range. Both are ordinary floats, computed through `f32` (see [Half-Precision Types](#half-precision-types-f16--bf16)).
+`f16` is the IEEE-754 half float. `bf16` is bfloat16, which trades mantissa bits for an `f32`-sized exponent range. Both are ordinary floats, computed through `f32` (see [Half-Precision Types](#half-precision-types-f16--bf16)). `f8e4m3` and `f8e5m2` are storage formats with no arithmetic of their own (see [FP8 Types](#fp8-types-f8e4m3--f8e5m2)).
 
 **Default type**: a float literal is `f64` unless context says otherwise.
 
@@ -134,7 +136,7 @@ val c = 1e10f32       // exponent form with suffix
 val d = 1.5e-5f64     // fractional + exponent with suffix
 ```
 
-The valid suffixes are `f16`, `bf16`, `f32`, and `f64`. The suffix attaches directly to the literal with no whitespace between. A float literal that rounds to infinity in its type is a compile error: `1e400`, `1e39f32`, and `70000.0f16` are all refused.
+The valid suffixes are `f16`, `bf16`, `f32`, and `f64`. The suffix attaches directly to the literal with no whitespace between. A float literal that rounds past the largest finite value of its type is a compile error: `1e400`, `1e39f32`, and `70000.0f16` are all refused, and so is `500.0` where an `f8e4m3` is expected.
 
 #### Float Methods
 
@@ -176,6 +178,27 @@ val carried = (one as f32 + step as f32 + step as f32) as bf16   // 1.0078125
 There is no implicit widening. An `f16` meets only `f16`, so `h + 1.0f32` and `h + 1` are type errors. A program that wants `f32` accumulation writes `as f32`, as `carried` does. An interpolated hole prints a half value exactly as it prints an `f32`: `"{h}"` and `"{h as f32}"` give the same text.
 
 As tensor element types they take the tensor operators and reductions. A reduction accumulates in `f32`, so a long `bf16` sum does not stall the way a 16-bit running total would. See [Tensors](tensors.md).
+
+### FP8 Types (`f8e4m3` / `f8e5m2`)
+
+`f8e4m3` and `f8e5m2` are the two OCP 8-bit float formats, used to store weights and activations at a quarter of `f32`'s size. `f8e4m3` keeps more precision and tops out at 448, with no infinity. `f8e5m2` keeps more range, up to 57344, and has IEEE infinities. Three or two significand bits make a per-operation result too coarse to be worth defining, so FP8 is for storing and moving values, and the arithmetic happens after widening.
+
+A scalar binds, is `Copy`, compares with `==` and `!=`, and converts with `as` to and from every numeric type. A float literal takes an FP8 type from context (`val w: f8e4m3 = 0.3`, and `-0.3`). Any other operator, a method call or an interpolated hole is a compile error that names the conversion:
+
+```text
+error: `+` is not defined on `f8e4m3`, an FP8 storage format: convert it with `as f32` first
+```
+
+A conversion into FP8 rounds once, to the nearest value with ties to even, from the source's exact value: `1.0625 as f8e4m3` is a tie and gives `1.0`. Past the largest finite value, `f8e4m3` saturates to ±448 (infinity included) and `f8e5m2` gives infinity. NaN stays NaN in both.
+
+```neuro
+val w: f8e4m3 = 0.3                 // stored as 0.3125
+val big = 1000.0 as f8e4m3          // 448.0
+val wide = 70000.0 as f8e5m2        // inf
+val back = w as f32 * 2.0           // widen, then compute
+```
+
+As tensor element types they are built from a literal, `zeros` or `ones`, indexed, reshaped, cloned, moved between devices, saved with `std::safetensors` and converted with `.cast`. `@` and `einsum` take FP8 operands of either format, even mixed, and return an `f32` tensor, with every product and sum computed in `f32`. Every other tensor operation names `.cast::<f32>()`. See [Tensors](tensors.md#converting-elements).
 
 ### Digit Separators
 
@@ -241,6 +264,7 @@ Explicit conversions use `as`. There are no implicit conversions.
 | integer | `char` | The integer as a code point: `97 as char` is `'a'`. |
 | `char` | integer | The code point: `'A' as i32` is `65`. |
 | `f16` / `bf16` | any numeric type | Allowed. See [Half-Precision Types](#half-precision-types-f16--bf16). |
+| `f8e4m3` / `f8e5m2` | any numeric type | Allowed. Into FP8 it rounds once, ties to even. See [FP8 Types](#fp8-types-f8e4m3--f8e5m2). |
 | integer | `bool` | Not allowed. Compare with `!= 0` instead. |
 | float | `bool` or `char` | Not allowed. |
 | `char` | float or `bool` | Not allowed. |
@@ -665,7 +689,8 @@ error: type mismatch: expected i32, found bool
 | `return type mismatch: expected i32, found bool` | A `return` value does not match the declared return type. |
 | `integer literal 300 out of range for type i8` | A literal, with or without a suffix, does not fit its type. An unannotated literal past `i32` gets the same message. |
 | ``literal -1 is negative and u8 is unsigned: use a signed type, or `0u8.wrapping_sub(1u8)` if the two's-complement wrap was intended`` | A negative literal for an unsigned type. |
-| `float literal out of range for type f32: its value rounds to infinity` | A float literal that rounds to infinity in its type. |
+| `float literal out of range for type f32: its value rounds past the largest finite one` | A float literal that rounds past the largest finite value of its type. |
+| `` `+` is not defined on `f8e4m3`, an FP8 storage format: convert it with `as f32` first `` | An operation FP8 does not have. A tensor's hint names `.cast::<f32>()`. |
 | ``constant expression has no value: `+` overflows u8, whose values do not include the result`` | A `const` initializer whose arithmetic overflows its type. |
 | `cannot apply binary operator + to types char and i32` | Arithmetic on a `char`. Cast it to an integer first. |
 | `type mismatch: expected bool, found i32` | `1 as bool`. An integer does not cast to `bool`. |

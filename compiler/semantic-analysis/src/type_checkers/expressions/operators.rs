@@ -116,6 +116,20 @@ impl TypeChecker {
             return Some(Type::Unknown);
         }
 
+        // FP8 has `==` and `!=` and no other operator; a tensor of it has `@` as well,
+        // which the tensor path below owns.
+        let tensor_operand = matches!(left_ty.referent(), Type::Tensor { .. })
+            || matches!(right_ty.referent(), Type::Tensor { .. });
+        if let Some(fp8) = [&left_ty, &right_ty]
+            .into_iter()
+            .find(|ty| ty.fp8_operand().is_some())
+            && !(tensor_operand && matches!(op, BinaryOp::MatMul))
+            && (tensor_operand || !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual))
+        {
+            self.record_error(TypeError::fp8_operation(format!("`{op}`"), fp8, *span));
+            return Some(Type::Unknown);
+        }
+
         // A tensor operand takes the element-wise rule with its broadcast shape
         // join, on either side of the operator. Checked before the built-in numeric path
         // below, which reads a tensor as a non-numeric operand and rejects it.
@@ -392,7 +406,7 @@ impl TypeChecker {
                 .unwrap_or(false),
             Type::Generic(_) | Type::Unknown => true,
             Type::Bool | Type::Char | Type::String => true,
-            other => other.is_numeric() || other.is_half_float(),
+            other => other.is_numeric() || other.is_half_float() || other.is_fp8(),
         }
     }
 
@@ -560,7 +574,9 @@ impl TypeChecker {
 
         // For unary operations, propagate expected type to operand if appropriate
         let expected_operand = match op {
-            UnaryOp::Negate => expected.filter(|t| self.is_arithmetic(t)),
+            // A minus on a float literal is part of the literal, so an FP8 one is a value too.
+            UnaryOp::Negate => expected
+                .filter(|t| self.is_arithmetic(t) || (t.is_fp8() && is_float_literal(operand))),
             UnaryOp::Not => None,
             UnaryOp::BitNot => expected.filter(|t| self.is_integral(t)),
         };
@@ -581,6 +597,21 @@ impl TypeChecker {
                 self.record_consumed_receiver(operand, &operand_ty, *span);
             }
             return Some(method.result);
+        }
+
+        if let Some(fp8) = operand_ty.fp8_operand()
+            && !(matches!(op, UnaryOp::Negate) && fp8.is_fp8() && is_float_literal(operand))
+        {
+            let operand_ty = operand_ty.clone();
+            self.record_error(TypeError::fp8_operation(
+                format!("`{op}`"),
+                &operand_ty,
+                *span,
+            ));
+            return Some(Type::Unknown);
+        }
+        if operand_ty.is_fp8() {
+            return Some(operand_ty);
         }
 
         match op {
@@ -881,6 +912,8 @@ fn primitive_number(ty: &ast_types::Type) -> Option<Type> {
         "u16" => Type::U16,
         "u32" => Type::U32,
         "u64" => Type::U64,
+        "f8e4m3" => Type::F8E4M3,
+        "f8e5m2" => Type::F8E5M2,
         "f16" => Type::F16,
         "bf16" => Type::BF16,
         "f32" => Type::F32,
@@ -948,4 +981,10 @@ pub(crate) fn is_bare_literal(expr: &Expr) -> bool {
         } => is_bare_literal(operand),
         _ => false,
     }
+}
+
+/// Whether `expr` is an unsuffixed or suffixed float literal, the one operand a minus on an FP8
+/// value may take.
+fn is_float_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Literal(shared_types::Literal::Float(..), _))
 }

@@ -865,7 +865,7 @@ outlined operation borrows `layer.w`.
 A tensor value *is* the exchange structure DLPack 1.1 defines, so the pointer a Neuro
 program passes around is the pointer a foreign consumer takes: there is no wrap step at an FFI
 boundary. `type_mapping.rs` holds the layout (`dlpack_managed_tensor_type`), the dtype table
-(`dlpack_dtype`, covering every integer, float, `bf16`, and `bool` element), and the buffer sizing
+(`dlpack_dtype`, covering every integer, float, `bf16`, FP8 and `bool` element), and the buffer sizing
 (`tensor_buffer_bytes` for a static tensor); `codegen/dlpack.rs` holds the emission and
 `codegen/extents.rs` the run-time sizes (below).
 
@@ -1819,6 +1819,18 @@ type to confuse it with.
 New libc declarations these need: `free`, `realloc`, `memmove`, `memset`, `aligned_alloc`
 (alongside the existing `malloc`, `memcpy`, `memcmp`, `write`, `abort`, `snprintf`), each declared
 on first use in `context.rs`.
+
+## FP8 Scalars
+LLVM has no FP8 type, so `map_type` gives `f8e4m3` and `f8e5m2` an `i8` holding the byte
+pattern, and `codegen/expressions/fp8.rs` does everything else as a conversion. `Fp8Format`
+describes the two layouts; `fp8_to_f32` decodes exactly with integer operations, and
+`fp8_from_f64` encodes from an `f64` (every source widens to it exactly) with one rounding to
+nearest, ties to even: `f8e4m3` saturates at ±448, infinity included, and `f8e5m2` overflows to
+infinity. `convert_fp8` routes an `as` either way through those two, a literal becomes a
+constant byte through the Rust `encode` (`fp8_constant`, also for a negated literal in `unary.rs`),
+and `==` / `!=` decode both operands and compare the `f32`s. The Rust `encode` / `decode` pair is
+the reference the unit tests check against a search over every code; the MLIR backend's
+`tensor_fp8.rs` computes the same functions for tensors.
 
 ## Soft-Float ABI
 On generic x86-64, LLVM lowers `fpext` / `fptrunc` on `half` / `bfloat` (and f16/bf16

@@ -4,6 +4,7 @@ use inkwell::intrinsics::Intrinsic;
 use inkwell::values::*;
 use neuro_hir::{HirExpr, HirExprKind};
 
+use super::fp8::Fp8Format;
 use crate::codegen::context::CodegenContext;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
@@ -228,6 +229,9 @@ impl<'ctx> CodegenContext<'ctx> {
             }
             shared_types::Literal::Float(val, suffix_opt) => {
                 use shared_types::FloatSuffix;
+                if let Some(format) = Fp8Format::of(ty) {
+                    return Ok(self.fp8_constant(*val, format));
+                }
                 let llvm_ty = match ty {
                     Type::F16 => self.context.f16_type(),
                     Type::BF16 => self.context.bf16_type(),
@@ -481,6 +485,9 @@ impl<'ctx> CodegenContext<'ctx> {
         v: &FoldedConst,
         ty: &crate::types::Type,
     ) -> BasicValueEnum<'ctx> {
+        if let (FoldedConst::Float(f), Some(format)) = (v, Fp8Format::of(ty)) {
+            return self.fp8_constant(*f, format);
+        }
         match v {
             FoldedConst::Int(i) => {
                 let llvm_int = self.type_mapper.map_int_type(ty);
@@ -578,6 +585,9 @@ impl<'ctx> CodegenContext<'ctx> {
         }
 
         let target_llvm = self.type_mapper.map_type(target_type)?;
+        if inner_ty.is_fp8() || target_type.is_fp8() {
+            return self.convert_fp8(value, (&inner_ty, target_type), target_llvm);
+        }
 
         match (&inner_ty, target_type) {
             // Bool to int

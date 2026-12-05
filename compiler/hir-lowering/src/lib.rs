@@ -1160,6 +1160,8 @@ fn mangle_type(ty: &HirType) -> String {
         HirType::U16 => "u16".to_string(),
         HirType::U32 => "u32".to_string(),
         HirType::U64 => "u64".to_string(),
+        HirType::F8E4M3 => "f8e4m3".to_string(),
+        HirType::F8E5M2 => "f8e5m2".to_string(),
         HirType::F16 => "f16".to_string(),
         HirType::BF16 => "bf16".to_string(),
         HirType::F32 => "f32".to_string(),

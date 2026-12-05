@@ -37,6 +37,9 @@ it the *typed* contract:
    a fully resolved `HirType`. `HirType` has **no `Unknown` variant**. Reaching the HIR implies
    the program type-checked. Its variant set mirrors what the semantic analyzer produces,
    with no generic variant: `hir-lowering` monomorphizes every template first (see below).
+   `HirType::F8E4M3` and `HirType::F8E5M2` are the FP8 storage formats: the frontend lets
+   through only conversions, `==` / `!=` and data movement on them, and an FP8 `@` or `einsum`
+   is already typed `f32`, so a backend stores one as its byte and converts it.
    `HirType::Tensor { element, shape, names }` carries `Tensor<T, [d0, ...]>`. An axis's
    extent is `Option<usize>`, and `None` is the `?` of a dynamic shape: a backend may
    move, store and release such a tensor, since a value is a DLPack handle, but every

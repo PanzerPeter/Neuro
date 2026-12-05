@@ -36,8 +36,12 @@ pub(crate) enum Type {
     U16,
     U32,
     U64,
-    /// Half-precision floats, lowered to LLVM `half` / `bfloat`. Scalar
-    /// contract is storage + `==`/`!=` + `as`-cast only; no arithmetic.
+    /// The OCP 8-bit floats. LLVM has no such type, so each is its byte pattern in an
+    /// `i8`, converted by `codegen/expressions/fp8.rs`.
+    F8E4M3,
+    F8E5M2,
+    /// Half-precision floats, lowered to LLVM `half` / `bfloat`. Each arithmetic operation
+    /// widens to `f32` and rounds back once.
     F16,
     BF16,
     F32,
@@ -150,6 +154,8 @@ impl Type {
             HirType::U16 => Type::U16,
             HirType::U32 => Type::U32,
             HirType::U64 => Type::U64,
+            HirType::F8E4M3 => Type::F8E4M3,
+            HirType::F8E5M2 => Type::F8E5M2,
             HirType::F16 => Type::F16,
             HirType::BF16 => Type::BF16,
             HirType::F32 => Type::F32,
@@ -201,6 +207,8 @@ impl Type {
             Type::U16 => "u16".to_string(),
             Type::U32 => "u32".to_string(),
             Type::U64 => "u64".to_string(),
+            Type::F8E4M3 => "f8e4m3".to_string(),
+            Type::F8E5M2 => "f8e5m2".to_string(),
             Type::F16 => "f16".to_string(),
             Type::BF16 => "bf16".to_string(),
             Type::F32 => "f32".to_string(),
@@ -271,11 +279,15 @@ impl Type {
         self.is_unsigned_int() || matches!(self, Type::Char)
     }
 
+    /// Whether this is an FP8 type, held as its byte pattern in an `i8`.
+    pub(crate) fn is_fp8(&self) -> bool {
+        matches!(self, Type::F8E4M3 | Type::F8E5M2)
+    }
+
     /// Whether this type lowers to an LLVM floating-point value. Unlike the
     /// semantic predicate, this **includes** `f16`/`bf16`: at the LLVM level they
     /// are floats (`half`/`bfloat`), so equality and `as`-cast lowering route
-    /// through the float instructions. Arithmetic never reaches here, because semantic
-    /// analysis rejects it for half-precision.
+    /// through the float instructions. FP8 is not one: it is an `i8` pattern.
     pub(crate) fn is_float(&self) -> bool {
         matches!(self, Type::F16 | Type::BF16 | Type::F32 | Type::F64)
     }

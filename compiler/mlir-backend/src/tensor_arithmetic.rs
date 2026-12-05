@@ -521,7 +521,8 @@ fn build_matmul<'c, 'a>(
         return Ok(None);
     };
     // A half-precision product accumulates in `f32` and is rounded once at the end, so
-    // its operands are widened and the whole contraction runs as an `f32` one.
+    // its operands are widened and the whole contraction runs as an `f32` one. An FP8 product
+    // is an `f32` one already, over its operands decoded.
     let wide = HirType::F32;
     let half = half_precision(narrow);
     let element = if half { &wide } else { narrow };
@@ -541,25 +542,8 @@ fn build_matmul<'c, 'a>(
     let Some(rhs) = build_expression(context, location, block, right, scope, lowering)? else {
         return Ok(None);
     };
-    let (lhs, rhs) = match half {
-        true => (
-            cast_elements(
-                context,
-                location,
-                block,
-                lhs,
-                (narrow, &with_element(&left.ty, &wide)),
-            )?,
-            cast_elements(
-                context,
-                location,
-                block,
-                rhs,
-                (narrow, &with_element(&right.ty, &wide)),
-            )?,
-        ),
-        false => (lhs, rhs),
-    };
+    let lhs = widen_operand(context, location, block, (lhs, &left.ty), element)?;
+    let rhs = widen_operand(context, location, block, (rhs, &right.ty), element)?;
     let computed = with_element(&expression.ty, element);
 
     let tensor_type = map_type(context, &computed)?;
@@ -656,6 +640,27 @@ fn build_matmul<'c, 'a>(
             cast_elements(context, location, block, product, (element, &expression.ty)).map(Some)
         }
         false => Ok(Some(product)),
+    }
+}
+
+/// `operand`, a tensor of type `ty`, converted to `element` when it holds another type: a half
+/// or FP8 operand of a contraction that computes in `f32`.
+pub(crate) fn widen_operand<'c, 'a>(
+    context: &'c Context,
+    location: Location<'c>,
+    block: &'a Block<'c>,
+    (operand, ty): (Value<'c, 'a>, &HirType),
+    element: &HirType,
+) -> Result<Value<'c, 'a>, MlirError> {
+    match tensor_parts(ty) {
+        Some((from, _)) if from != element => cast_elements(
+            context,
+            location,
+            block,
+            operand,
+            (from, &with_element(ty, element)),
+        ),
+        _ => Ok(operand),
     }
 }
 

@@ -1388,10 +1388,11 @@ impl TypeChecker {
                 // A turbofish names a generic method's own parameters, so on any other
                 // method it names nothing, exactly as on a non-generic free function.
                 // `.to_checked::<T>()` and `.parse::<T>()` are the builtins that read their
-                // turbofish, as their target type.
+                // turbofish, as their target type. An FP8 receiver's `.to_checked` is
+                // refused on its own, so its turbofish is not reported twice.
                 let receiver = obj_ty.referent();
                 let reads_turbofish = (field.name == TO_CHECKED_METHOD
-                    && (receiver.is_float() || receiver.is_half_float()))
+                    && (receiver.is_float() || receiver.is_half_float() || receiver.is_fp8()))
                     || (field.name == PARSE_METHOD && matches!(receiver, Type::String))
                     || (field.name == AS_SHAPE_METHOD && matches!(receiver, Type::Tensor { .. }))
                     || (field.name == CAST_METHOD && matches!(receiver, Type::Tensor { .. }));

@@ -46,6 +46,14 @@ impl TypeChecker {
                     });
                     continue;
                 }
+            } else if rendered.is_fp8() {
+                // FP8 renders nothing of its own: the value is read through a wider type.
+                self.record_error(TypeError::fp8_operation(
+                    "interpolation".to_string(),
+                    &rendered,
+                    hole_span,
+                ));
+                continue;
             } else if kind == FormatKind::Debug && self.debugs_by_trait(&rendered) {
                 // Rendered by its `Debug` impl, or per instance under a `T: Debug` bound.
             } else if !self.is_formattable(&rendered, kind) {

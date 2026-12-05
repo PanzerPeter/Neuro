@@ -823,7 +823,7 @@ pub enum TypeError {
     },
 
     #[error(
-        "`einsum` operand {position} holds {found} elements but the first holds {expected}; every operand of one contraction shares an element type"
+        "`einsum` operand {position} holds {found} elements but the first holds {expected}; every operand of one contraction shares an element type, or every one is FP8"
     )]
     EinsumElementMismatch {
         position: usize,
@@ -1131,8 +1131,22 @@ pub enum TypeError {
     #[error("integer literal {value} out of range for type {ty}")]
     IntegerLiteralOutOfRange { value: i128, ty: Type, span: Span },
 
-    #[error("float literal out of range for type {ty}: its value rounds to infinity")]
+    #[error(
+        "float literal out of range for type {ty}: its value rounds past the largest finite one"
+    )]
     FloatLiteralOutOfRange { ty: Type, span: Span },
+
+    /// FP8 is a storage and exchange format: a scalar has `==`, `!=` and `as`, a tensor
+    /// `.cast`, `@` and data movement, and nothing else.
+    #[error(
+        "{what} is not defined on `{ty}`, an FP8 storage format: convert it with {remedy} first"
+    )]
+    Fp8Operation {
+        what: String,
+        ty: Type,
+        remedy: &'static str,
+        span: Span,
+    },
 
     #[error(
         "literal -{magnitude} is negative and {ty} is unsigned: use a signed type, or `0{ty}.wrapping_sub({magnitude}{ty})` if the two's-complement wrap was intended"
@@ -1843,6 +1857,21 @@ pub enum TypeError {
 }
 
 impl TypeError {
+    /// `what`, refused on the FP8 operand `operand` (a scalar or a tensor), naming the
+    /// conversion that leads out: `as` for a scalar, `.cast` for a tensor.
+    pub(crate) fn fp8_operation(what: String, operand: &Type, span: Span) -> Self {
+        let remedy = match operand.referent() {
+            Type::Tensor { .. } => "`.cast::<f32>()`",
+            _ => "`as f32`",
+        };
+        Self::Fp8Operation {
+            what,
+            ty: operand.referent().clone(),
+            remedy,
+            span,
+        }
+    }
+
     /// The source span this error points at.
     ///
     /// Every variant carries one: the driver resolves it against the source file
@@ -2024,6 +2053,7 @@ impl TypeError {
             | Self::AssignToImmutable { span, .. }
             | Self::IntegerLiteralOutOfRange { span, .. }
             | Self::FloatLiteralOutOfRange { span, .. }
+            | Self::Fp8Operation { span, .. }
             | Self::NegativeLiteralForUnsignedType { span, .. }
             | Self::BreakOutsideLoop { span, .. }
             | Self::ContinueOutsideLoop { span, .. }

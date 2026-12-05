@@ -63,6 +63,8 @@ fn text_literal(value: String, span: Span) -> HirExpr {
 fn dtype(element: &HirType) -> Result<&'static str, LoweringError> {
     let name = match element {
         HirType::Bool => "BOOL",
+        HirType::F8E4M3 => "F8_E4M3",
+        HirType::F8E5M2 => "F8_E5M2",
         HirType::U8 => "U8",
         HirType::I8 => "I8",
         HirType::U16 => "U16",

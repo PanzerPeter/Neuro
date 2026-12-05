@@ -125,9 +125,9 @@ fn arithmetic(ty: &HirType) -> bool {
 }
 
 /// A value a body passes to and from a traversal's function as itself: an element with
-/// arithmetic, or a `bool`.
+/// arithmetic, a `bool`, or an FP8 pattern a body only moves or converts.
 fn scalar(ty: &HirType) -> bool {
-    arithmetic(ty) || *ty == HirType::Bool
+    arithmetic(ty) || matches!(ty, HirType::Bool | HirType::F8E4M3 | HirType::F8E5M2)
 }
 
 /// Whether `ty` is a mask: a tensor of `bool`.
@@ -174,7 +174,8 @@ fn index_is_checked(object_ty: &HirType, axes: &[HirTensorAxis]) -> bool {
 /// same function can compute or read. Element-wise arithmetic, `@` and a permuting shape cast
 /// take their operands as written; elementwise math, a slice, a join and an `einsum` only read
 /// theirs, so each must be another node or a tensor that is lent. A slice, a join or a
-/// permutation moves elements without computing them, so it takes a `bool` tensor too.
+/// permutation moves elements without computing them, so it takes a `bool` tensor too, and a
+/// `.cast` may produce an FP8 one.
 fn operator_node(expr: &HirExpr) -> bool {
     let layout = matches!(
         expr.kind,
@@ -183,6 +184,7 @@ fn operator_node(expr: &HirExpr) -> bool {
             ..
         } | HirExprKind::TensorIndex { .. }
             | HirExprKind::TensorJoin { .. }
+            | HirExprKind::Cast { .. }
     );
     if !computed_tensor(&expr.ty) && !(layout && walked_tensor(&expr.ty)) && !mask_node(expr) {
         return false;

@@ -25,8 +25,8 @@ use std::collections::HashMap;
 
 /// Built-in type names a newtype may not shadow.
 const BUILTIN_TYPE_NAMES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "bf16", "f32", "f64", "bool",
-    "char", "string", "void",
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f8e4m3", "f8e5m2", "f16", "bf16", "f32",
+    "f64", "bool", "char", "string", "void",
 ];
 
 /// Whether `name` is a built-in primitive type name.

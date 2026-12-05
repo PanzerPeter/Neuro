@@ -196,6 +196,8 @@ impl TypeChecker {
             });
             return Some(Type::Unknown);
         };
+        // FP8 operands contract in `f32` and return it.
+        let element = if element.is_fp8() { Type::F32 } else { element };
 
         let mut shape = Vec::with_capacity(parsed.output.len());
         let mut seen: Vec<char> = Vec::with_capacity(parsed.output.len());
@@ -323,7 +325,7 @@ impl TypeChecker {
         let operand_element = (**operand_element).clone();
         match element {
             None => {
-                if !self.is_arithmetic(&operand_element) {
+                if !self.is_arithmetic(&operand_element) && !operand_element.is_fp8() {
                     self.record_error(TypeError::EinsumElementType {
                         element: operand_element,
                         span,
@@ -332,7 +334,11 @@ impl TypeChecker {
                 }
                 *element = Some(operand_element);
             }
-            Some(expected) if *expected != operand_element => {
+            // The two FP8 formats mix: each operand is decoded on its own.
+            Some(expected)
+                if *expected != operand_element
+                    && !(expected.is_fp8() && operand_element.is_fp8()) =>
+            {
                 self.record_error(TypeError::EinsumElementMismatch {
                     position,
                     expected: expected.clone(),
