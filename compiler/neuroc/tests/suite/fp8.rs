@@ -188,7 +188,7 @@ func main() -> i32 {
     let output = Command::new(exe).output().expect("the program starts");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
         "2.5 4.25 -2.5 -7.25 600.0\n"
     );
 }
@@ -278,7 +278,7 @@ func main() -> i32 {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
         "2.5 4.25 -2.5 -7.25 0.25\n0.3125 inf\n"
     );
 }
