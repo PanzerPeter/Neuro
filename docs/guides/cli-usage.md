@@ -62,7 +62,7 @@ neuroc compile examples/basics/hello.nr -o bin/hello -O2
 
 #### Choosing a GPU
 
-`--gpu-arch` names a chip, and the prefix picks the vendor. `sm_NN` is an NVIDIA compute capability. The kernels ship as PTX, which the CUDA driver compiles for any GPU at or above it, so the default `sm_60` covers every recent NVIDIA card. `gfxNNN` is an AMD architecture. The kernels are compiled to a code object for exactly that chip, and the program opens HIP (`libamdhip64.so`) instead of the CUDA driver.
+`--gpu-arch` names a chip, and the prefix picks the vendor. `sm_NN` is an NVIDIA compute capability. The kernels ship as PTX, which the CUDA driver compiles for any GPU at or above it, so the default `sm_60` covers every recent NVIDIA card. The chip also decides where `@` runs: from `sm_80` a half-precision `@` runs on tensor cores, and from `sm_89` an FP8 one does too ([Running on a GPU](../language-reference/tensors.md#running-on-a-gpu-gpu)). A binary built for a newer chip does not run on an older GPU. `gfxNNN` is an AMD architecture. The kernels are compiled to a code object for exactly that chip, and the program opens HIP (`libamdhip64.so`) instead of the CUDA driver.
 
 ```bash
 neuroc compile --gpu-arch gfx90a model.nr    # an MI200-series GPU

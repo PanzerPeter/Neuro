@@ -1,0 +1,3 @@
+batch 0: small 2, medium 2, large 2, fp8 agrees: true
+batch 1: small 1, medium 2, large 3, fp8 agrees: true
+batch 2: small 3, medium 1, large 2, fp8 agrees: true

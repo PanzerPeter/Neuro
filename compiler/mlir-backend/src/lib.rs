@@ -32,6 +32,7 @@ mod tensor_join;
 mod tensor_layout;
 mod tensor_mask;
 mod tensor_math;
+mod tensor_mma;
 mod tensor_position;
 mod tensor_reduce;
 mod tensor_sort;

@@ -305,6 +305,8 @@ logic is shared. The runtime opens `libcuda.so.1` or `libamdhip64.so` with `dlop
 creates one non-blocking stream per device the first time one is asked for there and hands it to
 every caller on that device (`mgpuStreamDestroy` leaves it alone; a stream per launch cost more
 than a small kernel runs),
+and returns from `mgpuLaunchKernel` without launching when a grid axis is zero (an empty
+run-time extent; the driver refuses such a launch),
 so the binary does not need the driver to load and a missing GPU becomes a diagnostic rather than
 a dynamic-loader error. First use is the launchers' module-load constructor, so a program with a
 `@gpu` function checks for a GPU before `main`. The runtime reports every failure through

@@ -110,6 +110,7 @@ tensors/tensor_gpu.nr                 2  gpu
 tensors/tensor_device.nr              11  gpu
 tensors/tensor_kernel.nr              2  gpu
 tensors/kernel_partition.nr           36  gpu
+tensors/tensor_half_gpu.nr            1  gpu
 
 # --- ownership: moves, borrows, exclusivity, lifetimes, Drop ----------------
 ownership/borrow_exclusivity.nr  31
@@ -214,6 +215,7 @@ integration/training/td_value_fit.nr                9
 # --- integration/gpu: GPU kernels and device tensors ------------------------
 integration/gpu/file_training.nr                    12  gpu
 integration/gpu/gpu_layer.nr                        3  gpu
+integration/gpu/mixed_precision.nr                  3  gpu
 
 # --- integration/tensors: tensor surface beyond the feature examples --------
 integration/tensors/batched_heads.nr                80

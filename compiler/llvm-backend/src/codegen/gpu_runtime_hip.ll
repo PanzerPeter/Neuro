@@ -534,28 +534,36 @@ define dso_local ptr @mgpuModuleGetFunction(ptr noundef %0, ptr noundef %1) loca
 
 define dso_local void @mgpuLaunchKernel(ptr noundef %0, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4, i64 noundef %5, i64 noundef %6, i32 noundef %7, ptr noundef %8, ptr noundef %9, ptr noundef %10, i64 noundef %11) local_unnamed_addr {
   %13 = alloca [128 x i8], align 16
-  %14 = load ptr, ptr @drv.7, align 8
-  %15 = trunc i64 %1 to i32
-  %16 = trunc i64 %2 to i32
-  %17 = trunc i64 %3 to i32
-  %18 = trunc i64 %4 to i32
-  %19 = trunc i64 %5 to i32
-  %20 = trunc i64 %6 to i32
-  %21 = tail call i32 %14(ptr noundef %0, i32 noundef %15, i32 noundef %16, i32 noundef %17, i32 noundef %18, i32 noundef %19, i32 noundef %20, i32 noundef %7, ptr noundef %8, ptr noundef %9, ptr noundef %10)
-  %22 = icmp eq i32 %21, 0
-  br i1 %22, label %29, label %23
+  %14 = icmp eq i64 %1, 0
+  %15 = icmp eq i64 %2, 0
+  %16 = or i1 %14, %15
+  %17 = icmp eq i64 %3, 0
+  %18 = or i1 %16, %17
+  br i1 %18, label %35, label %19
 
-23:                                               ; preds = %12
+19:                                               ; preds = %12
+  %20 = load ptr, ptr @drv.7, align 8
+  %21 = trunc i64 %1 to i32
+  %22 = trunc i64 %2 to i32
+  %23 = trunc i64 %3 to i32
+  %24 = trunc i64 %4 to i32
+  %25 = trunc i64 %5 to i32
+  %26 = trunc i64 %6 to i32
+  %27 = tail call i32 %20(ptr noundef %0, i32 noundef %21, i32 noundef %22, i32 noundef %23, i32 noundef %24, i32 noundef %25, i32 noundef %26, i32 noundef %7, ptr noundef %8, ptr noundef %9, ptr noundef %10)
+  %28 = icmp eq i32 %27, 0
+  br i1 %28, label %35, label %29
+
+29:                                               ; preds = %19
   call void @llvm.lifetime.start.p0(ptr nonnull %13)
-  %24 = load ptr, ptr @drv.1, align 8
-  %25 = tail call ptr %24(i32 noundef range(i32 1, 0) %21)
-  %26 = icmp eq ptr %25, null
-  %27 = select i1 %26, ptr @.str.20, ptr %25
-  %28 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %13, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.4, ptr noundef nonnull %27)
+  %30 = load ptr, ptr @drv.1, align 8
+  %31 = tail call ptr %30(i32 noundef range(i32 1, 0) %27)
+  %32 = icmp eq ptr %31, null
+  %33 = select i1 %32, ptr @.str.20, ptr %31
+  %34 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %13, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.4, ptr noundef nonnull %33)
   call fastcc void @fail(ptr noundef nonnull %13)
   unreachable
 
-29:                                               ; preds = %12
+35:                                               ; preds = %19, %12
   ret void
 }
 

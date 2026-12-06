@@ -42,8 +42,8 @@ caches.
   between two kernels through `_mlir_memref_to_llvm_alloc` / `_mlir_memref_to_llvm_free`, which
   the caller defines. It also admits every `FollowsOperands` function (a tensor operation lowering
   outlined out of host code) the same way, but leniently: one it cannot lower keeps its host body
-  alone and is no error. A body over a half-precision tensor is kept off the GPU
-  (`exact_on_gpu`): not every chip has its conversions. A `bool` tensor is one `i1` per byte on a
+  alone and is no error. A half-precision body runs on every chip: where a chip has no `f16` or
+  `bf16` conversion, LLVM's NVPTX backend rounds in software, correctly. A `bool` tensor is one `i1` per byte on a
   device as on the host, so a mask runs on either. A float `%` is a device library call too: the
   vendor conversion turns `arith.remf` into the library's exact `fmod`. One whose body is a compound assignment or a `.map` / `.zip` / `.reduce` becomes a
   per-thread launcher instead (`kernel/body/traversal.rs`), as leniently. It lowers every
@@ -148,7 +148,11 @@ and `convert-vector-to-llvm` there, since the vendor conversion handles neither 
 nor its vectors. `lower-affine` is added for the index arithmetic
 the GPU mapping writes; `gpu-to-llvm` turns each launch into calls to MLIR's GPU runtime ABI
 (`mgpuModuleLoad[JIT]`, `mgpuLaunchKernel`, `mgpuStream*`), which the IR declares and nothing in
-this crate defines.
+this crate defines. Bufferization (`BUFFERIZE`) runs as a pipeline of its own first, then
+`tensor_mma::define` adds the tensor-core kernels' bodies (**Tensor cores** below), then the rest.
+A module with an FP8 kernel attaches its target with `features=+ptx84` below sm_100
+(`target_features`): LLVM's default PTX version for sm_89 and sm_90 has no FP8 `mma.sync`, and
+instruction selection aborts.
 
 **Dynamic results are hoisted too.** `buffer-results-to-out-params` runs with
 `hoist-dynamic-allocs`, so a result with a run-time extent is written straight into the caller's
@@ -530,11 +534,27 @@ x 4 per thread, sized to divide its axes (`tile_using_forall`, never peeled), an
 one block would cover whole is left untagged: a one-iteration `scf.forall` folds into its body and
 would run in the host launcher. Each element still adds its products one at a time in contracted
 order from the fill's zero, a separate multiply and add each rounded, so every result keeps the
-naive nest's bits on both sides. No tensor-core MMA and no vendor BLAS: both split the contracted
-extent or fuse the multiply into the add. The producer of an operand is never fused in
+naive nest's bits on both sides. No vendor BLAS, and no tensor cores for `f32` or `f64`: both
+split the contracted extent or fuse the multiply into the add. A half-precision or FP8 product on
+a chip with matrix units takes the next path instead. The producer of an operand is never fused in
 (`structured.fuse` would recompute a chained product per block), and the fill stays a loop of its
 own. `build_linkable_module` returns the unscheduled module, which is what the construction tests
 read.
+
+**Tensor cores (`tensor_mma.rs`).** `Side::Device` carries the chip's `MatrixUnits`
+(`GpuTarget::matrix_units`: `f16` and `bf16` from sm_80, FP8 from sm_89, none on AMD). When they
+admit both operand formats, `build_matmul` builds no `linalg` contraction. It calls a private
+function with the operands' buffers and a fresh result buffer (`build_product`), and `lower.rs`
+declares that function from the `Helper` the body collected, one per operand shape. The
+function's body is MLIR text: a `gpu.launch` of 128-thread blocks, each computing a 64 x 64 tile
+of one batch matrix with `nvvm.mma.sync` (`m16n8k16` for half, `m16n8k32` for FP8), staging both
+operands in workgroup memory and accumulating in `f32` registers. The text rides on the
+declaration as `neuro.mma_body`, and `define` splices it in after bufferization, since the
+`gpu.barrier` in it would stop the deallocation pass. The language lets this product add one
+k-step's products in the order the hardware picks, so it is the one contraction whose bits may
+differ from the host's; on integer-valued data it matches exactly, which the suite's
+`tensor_cores.rs` checks. The default chip, sm_60, has no matrix units and keeps the scheduled
+`f32` loop.
 
 **The bufferized function has MLIR's tensor ABI, not Neuro's.** A tensor parameter crosses as an
 exploded row-major `memref` descriptor (allocated pointer, aligned pointer, offset, then one size

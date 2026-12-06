@@ -283,7 +283,10 @@ mod tests {
         let (module, _) = build_linkable_module(
             &context,
             program,
-            (crate::Overflow::Checked, crate::guards::Side::Device),
+            (
+                crate::Overflow::Checked,
+                crate::guards::Side::Device(crate::tensor_mma::MatrixUnits::None),
+            ),
             &|function| function.target == HirTarget::FollowsOperands,
         )
         .expect("the bodies build");

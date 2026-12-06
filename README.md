@@ -206,7 +206,7 @@ Every row is implemented, tested and usable today. Depth lives in the
 | **Pattern matching** | Exhaustive `match` with nested, binding-or, `@`, array, range and guard patterns, `if val` / `while val`, `val-else`, destructuring `val` bindings |
 | **Arrays and collections** | `[T; N]`, tuples, slices `&[T]` / `&mut [T]`, and `Vec<T>` / `HashMap<K, V>` / `BTreeMap<K, V>` owning any sized element |
 | **Tensors** | `Tensor<T, [dims]>` with compile-time shapes, generic over shape and element type: broadcasting, `@`, comparisons and masks, slicing, reductions, sorting, `einsum`, named and dynamic axes ([reference](docs/language-reference/tensors.md)) |
-| **GPU** | `@gpu` functions as NVIDIA or AMD kernels on Linux with an opt-in CPU fallback, hand-written `@kernel`s, tensors kept on a GPU with `.to(...)` |
+| **GPU** | `@gpu` functions as NVIDIA or AMD kernels on Linux with an opt-in CPU fallback, hand-written `@kernel`s, tensors kept on a GPU with `.to(...)`, `@` on tensor cores for `f16`, `bf16` and FP8 |
 | **Automatic differentiation** | `@grad` compiles a reverse-mode derivative with no tape: `wrt:`, `.backward()`, `order: 2` Hessians, `.detach()` ([reference](docs/language-reference/autodiff.md)) |
 | **Strings** | Immutable `string` slices, interpolation `"{x:.2}"`, triple-quoted blocks, codepoint iteration, `.lines()` / `.split(sep)`, `.parse::<T>()`, growable `StringBuilder` ([reference](docs/language-reference/strings.md)) |
 | **Errors** | `Option<T>` / `Result<T, E>` in the prelude, `??` fallbacks, `?` propagation, `checked_*` arithmetic, `.to_checked::<T>()` conversions |
@@ -265,8 +265,8 @@ NumPy on the CPU. Each moves the same data between host and device:
 These are whole-program times, and both GPU columns start with a fixed cost: about 220 ms for a
 Neuro program, most of it the CUDA driver starting up, and about 1100 ms for PyTorch's import and
 CUDA setup. Past that, timed warm inside one process, PyTorch takes 23, 56, 37 and 13 ms against
-Neuro's roughly 44, 530, 40 and 25. Neuro's GPU results keep the host's exact bits, and there is no
-shared-memory staging or tensor-core path yet; [benchmarks/](benchmarks/README.md#reading-the-results)
+Neuro's roughly 44, 530, 40 and 25. Neuro's `f32` GPU results keep the host's exact bits, so these
+rows use no shared-memory staging and no tensor cores; [benchmarks/](benchmarks/README.md#reading-the-results)
 has the detail.
 
 ---

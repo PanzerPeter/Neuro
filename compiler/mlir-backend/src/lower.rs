@@ -2,7 +2,7 @@ use crate::{
     context::new_context,
     errors::MlirError,
     guards::{Element, Guard, Overflow, Side},
-    tensor_arithmetic,
+    tensor_arithmetic, tensor_mma,
 };
 
 use melior::{
@@ -81,7 +81,7 @@ pub(crate) fn build_module<'c>(
                     function,
                     (Overflow::Checked, Side::Host),
                 )? {
-                    Some((region, _)) => define_function(
+                    Some((region, ..)) => define_function(
                         context,
                         location,
                         &function.name,
@@ -172,14 +172,17 @@ pub(crate) fn build_linkable_module<'c>(
         if !linkable_signature(function) || !admit(function) {
             continue;
         }
-        let Some((region, sites)) =
+        let Some((region, sites, helpers)) =
             tensor_arithmetic::build_body(context, location, function, (overflow, side))?
         else {
             continue;
         };
+        for helper in &helpers {
+            tensor_mma::declare(context, &module, helper)?;
+        }
         let prefix = match side {
             Side::Host => LINKED_SYMBOL_PREFIX,
-            Side::Device => DEVICE_SYMBOL_PREFIX,
+            Side::Device(_) => DEVICE_SYMBOL_PREFIX,
         };
         let symbol = format!("{prefix}{}", function.name);
         module.body().append_operation(define_function(

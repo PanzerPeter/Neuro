@@ -7,6 +7,7 @@ use crate::{
     lower::build_linkable_module,
     schedule,
     tensor_arithmetic::read_type,
+    tensor_mma::{self, MatrixUnits},
 };
 
 use std::{
@@ -83,6 +84,33 @@ impl GpuTarget {
         }
     }
 
+    /// The `mma.sync` element types the chip computes: `f16` and `bf16` from sm_80, FP8 from
+    /// sm_89. An AMD chip's matrix instructions are not used.
+    pub(crate) fn matrix_units(&self) -> MatrixUnits {
+        let GpuTarget::Nvidia { chip } = self else {
+            return MatrixUnits::None;
+        };
+        match nvidia_generation(chip) {
+            Some(80..=88) => MatrixUnits::Half,
+            Some(89..) => MatrixUnits::HalfAndFp8,
+            _ => MatrixUnits::None,
+        }
+    }
+
+    /// The `nvvm-attach-target` options past the chip. FP8 `mma.sync` needs PTX 8.4, newer than
+    /// LLVM's default for sm_89 and sm_90 (instruction selection aborts without it); a chip from
+    /// sm_100 defaults past it.
+    fn target_features(&self, fp8: bool) -> &'static str {
+        match self {
+            GpuTarget::Nvidia { chip }
+                if fp8 && nvidia_generation(chip).is_some_and(|sm| sm < 100) =>
+            {
+                " features=+ptx84"
+            }
+            _ => "",
+        }
+    }
+
     /// What `gpu-module-to-binary` embeds. PTX for NVIDIA, because the driver JIT
     /// loads it and so a compile needs no CUDA toolkit. A code object for AMD,
     /// because HIP loads no assembly; linking one runs ROCm's `ld.lld`.
@@ -92,6 +120,14 @@ impl GpuTarget {
             GpuTarget::Amd { .. } => "bin",
         }
     }
+}
+
+/// The number of an `sm_NN` chip, its `a` or `f` suffix dropped.
+fn nvidia_generation(chip: &str) -> Option<u32> {
+    chip.strip_prefix("sm_")?
+        .trim_end_matches(['a', 'f'])
+        .parse()
+        .ok()
 }
 
 /// How a function's parallel loops become blocks of threads: the tile sizes, read by
@@ -232,8 +268,12 @@ pub(crate) fn lower_with_format(
     }
 
     let context = new_context();
-    let (_, (mut functions, mut guards)) =
-        build_linkable_module(&context, program, (overflow, Side::Device), &runs_on_gpu)?;
+    let (_, (mut functions, mut guards)) = build_linkable_module(
+        &context,
+        program,
+        (overflow, Side::Device(target.matrix_units())),
+        &runs_on_gpu,
+    )?;
     let refused = refused_bodies(program, &functions);
     if !refused.is_empty() {
         return Err(MlirError::GpuBodiesNotLowered(refused));
@@ -257,15 +297,24 @@ pub(crate) fn lower_with_format(
     }
     let mut lowered = Vec::with_capacity(tilings.len() + 1);
     for tiling in tilings {
-        let (mut module, _) =
-            build_linkable_module(&context, program, (overflow, Side::Device), &|function| {
-                runs_on_gpu(function) && self::tiling(function) == tiling
-            })?;
-        schedule::apply(&context, &module, Side::Device)?;
+        let (mut module, _) = build_linkable_module(
+            &context,
+            program,
+            (overflow, Side::Device(target.matrix_units())),
+            &|function| runs_on_gpu(function) && self::tiling(function) == tiling,
+        )?;
+        schedule::apply(&context, &module, Side::Device(target.matrix_units()))?;
+        run_pipeline(
+            &context,
+            &mut module,
+            &format!("builtin.module({BUFFERIZE})"),
+        )
+        .map_err(|_| MlirError::PassPipelineFailed)?;
+        let fp8 = tensor_mma::define(&context, &module)?;
         lower_module(
             &context,
             &mut module,
-            &gpu_lowering_pipeline(target, tiling),
+            &gpu_lowering_pipeline(target, tiling, fp8),
             &binary,
         )?;
         lowered.push(module);
@@ -415,22 +464,6 @@ fn is_gpu_body(function: &HirFunction) -> bool {
 fn runs_on_gpu(function: &HirFunction) -> bool {
     (is_gpu_body(function) || function.target == HirTarget::FollowsOperands)
         && launches_every_op(function)
-        && exact_on_gpu(function)
-}
-
-/// Whether a GPU computes `function` with the host's bits: no half-precision tensor, whose
-/// conversions not every chip has. A `bool` tensor is an `i1` per byte on a device as on the
-/// host, so a mask is computed on either.
-fn exact_on_gpu(function: &HirFunction) -> bool {
-    let half = |ty: &HirType| {
-        matches!(
-            read_type(ty),
-            HirType::Tensor { element, .. } if matches!(**element, HirType::F16 | HirType::BF16)
-        )
-    };
-    !std::iter::once(&function.return_type)
-        .chain(function.params.iter().map(|param| &param.ty))
-        .any(half)
 }
 
 /// Every `@gpu` function missing from `lowered`, with where it is declared.
@@ -457,8 +490,8 @@ fn launches_every_op(function: &HirFunction) -> bool {
         .all(|ty| !matches!(ty, HirType::Tensor { shape, .. } if shape.is_empty()))
 }
 
-/// The CPU pipeline with its middle swapped: instead of sequential loops, each
-/// `linalg` op becomes `scf.parallel` loops, tiled by `tiling` so the outer loop maps
+/// The CPU pipeline past bufferization, with its middle swapped: instead of sequential
+/// loops, each `linalg` op becomes `scf.parallel` loops, tiled by `tiling` so the outer loop maps
 /// to blocks and the inner one to threads, then a `gpu.launch` outlined into a kernel
 /// of its own `gpu.module`. The kernels convert to the vendor dialect inside their
 /// modules; `gpu-to-llvm` turns each launch into runtime calls on the host side.
@@ -473,25 +506,29 @@ fn launches_every_op(function: &HirFunction) -> bool {
 /// unrolled first. Inside each kernel module its tiles' subviews become index arithmetic
 /// and its vectors convert before the vendor conversion, which handles neither.
 ///
+/// Bufferization runs before this, on its own, so that the tensor-core kernel functions a
+/// body calls (`tensor_mma`) get their bodies in between, and `fp8` (one of them multiplies
+/// FP8) picks the PTX version their `mma.sync` needs.
+///
 /// `lower-affine` is there for the index arithmetic `convert-parallel-loops-to-gpu`
 /// writes as `affine.apply`, which the CPU path never produces. Serializing the
 /// kernels is a separate run so a missing toolkit is told apart from a lowering
 /// bug.
-fn gpu_lowering_pipeline(target: &GpuTarget, tiling: Tiling) -> String {
+fn gpu_lowering_pipeline(target: &GpuTarget, tiling: Tiling, fp8: bool) -> String {
     format!(
-        "builtin.module({BUFFERIZE},\
-         func.func(scf-forall-to-parallel,convert-linalg-to-parallel-loops,\
+        "builtin.module(func.func(scf-forall-to-parallel,convert-linalg-to-parallel-loops,\
          convert-vector-to-scf{{full-unroll=true}},\
          scf-parallel-loop-tiling{{parallel-loop-tile-sizes={tiles} no-min-max-bounds=true}},\
          gpu-map-parallel-loops{{mapping-policy={policy}}},convert-parallel-loops-to-gpu),\
          gpu-kernel-outlining,func.func(gpu-async-region),\
-         {attach}{{chip={chip}}},\
+         {attach}{{chip={chip}{features}}},\
          gpu.module(expand-strided-metadata,lower-affine,convert-vector-to-llvm,{convert}),\
          lower-affine,{descent},gpu-to-llvm,reconcile-unrealized-casts)",
         tiles = tiling.tiles,
         policy = tiling.policy,
         attach = target.attach_target_pass(),
         chip = target.chip(),
+        features = target.target_features(fp8),
         convert = target.kernel_conversion_pass(),
         descent = llvm_descent(DEVICE_MEMREF_TO_LLVM),
     )
@@ -766,6 +803,25 @@ mod tests {
             ir.contains("v_add_f32"),
             "expected the kernel's fadd:\n{ir}"
         );
+    }
+
+    #[test]
+    fn tensor_cores_follow_the_chip_generation() {
+        let nvidia = |chip: &str| GpuTarget::Nvidia {
+            chip: chip.to_string(),
+        };
+        assert_eq!(nvidia("sm_75").matrix_units(), MatrixUnits::None);
+        assert_eq!(nvidia("sm_80").matrix_units(), MatrixUnits::Half);
+        assert_eq!(nvidia("sm_86").matrix_units(), MatrixUnits::Half);
+        assert_eq!(nvidia("sm_89").matrix_units(), MatrixUnits::HalfAndFp8);
+        assert_eq!(nvidia("sm_120a").matrix_units(), MatrixUnits::HalfAndFp8);
+        let amd = GpuTarget::Amd {
+            chip: "gfx942".to_string(),
+        };
+        assert_eq!(amd.matrix_units(), MatrixUnits::None);
+        assert_eq!(nvidia("sm_90a").target_features(true), " features=+ptx84");
+        assert_eq!(nvidia("sm_90a").target_features(false), "");
+        assert_eq!(nvidia("sm_100").target_features(true), "");
     }
 
     #[test]

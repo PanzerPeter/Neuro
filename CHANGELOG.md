@@ -11,6 +11,25 @@ means.
 
 ## [Unreleased]
 
+## [5.67.0] - 2026-12-06
+
+### Added
+
+- Every tensor operation over `f16` or `bf16` now has a GPU form, in a `@gpu` body and on
+  tensors moved there with `.to`, on any NVIDIA chip. Before, a half-precision body stayed off
+  the GPU and a device tensor of one aborted at its first operation. Results keep the host's bits.
+- `@` on tensor cores: with `--gpu-arch sm_80` or newer, a product of `f16` or `bf16` tensors on
+  a GPU runs on `mma.sync`, and from `sm_89` so does one of FP8 tensors in either format. Each
+  still accumulates in `f32`, in the hardware's order within a step, so a result may differ
+  from the host's in its last bits. The default `sm_60`, an AMD chip and every `f32` or `f64`
+  product keep the exact `f32` loop. New examples: `tensors/tensor_half_gpu.nr` and
+  `integration/gpu/mixed_precision.nr`.
+
+### Fixed
+
+- An operation on a device tensor with an empty run-time axis no longer aborts with
+  `CUDA_ERROR_INVALID_VALUE`: the GPU runtime skips a launch whose grid has a zero extent.
+
 ## [5.66.1] - 2026-12-05
 
 ### Changed

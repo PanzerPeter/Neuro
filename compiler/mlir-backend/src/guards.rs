@@ -38,7 +38,11 @@ use melior::{
 };
 use neuro_hir::{HirTarget, HirType};
 
-use crate::{errors::MlirError, tensor_reduce::append};
+use crate::{
+    errors::MlirError,
+    tensor_mma::{Helper, MatrixUnits},
+    tensor_reduce::append,
+};
 
 pub(crate) const STATUS_BITS: u32 = 64;
 const STATUS_EXTENT: i64 = 1;
@@ -73,7 +77,8 @@ pub enum Overflow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     Host,
-    Device,
+    /// A GPU, with the matrix units its chip has.
+    Device(MatrixUnits),
 }
 
 /// What a failed check in a linked body means, which picks the caller's panic message.
@@ -159,6 +164,8 @@ pub(crate) struct Lowering<'c, 'a> {
     sites: RefCell<Vec<Guard>>,
     /// The number of the operation being lowered: its first check's.
     unit: Cell<usize>,
+    /// The tensor-core kernel functions the body calls, for the module to declare.
+    helpers: RefCell<Vec<Helper>>,
 }
 
 impl<'c, 'a> Lowering<'c, 'a> {
@@ -179,6 +186,7 @@ impl<'c, 'a> Lowering<'c, 'a> {
             status: Cell::new(None),
             sites: RefCell::new(Vec::new()),
             unit: Cell::new(0),
+            helpers: RefCell::new(Vec::new()),
         }
     }
 
@@ -188,6 +196,14 @@ impl<'c, 'a> Lowering<'c, 'a> {
 
     pub(crate) fn into_sites(self) -> Vec<Guard> {
         self.sites.into_inner()
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<Guard>, Vec<Helper>) {
+        (self.sites.into_inner(), self.helpers.into_inner())
+    }
+
+    pub(crate) fn helpers(&self) -> std::cell::RefMut<'_, Vec<Helper>> {
+        self.helpers.borrow_mut()
     }
 
     /// `lhs op rhs` for one element, appended to `block`, with the host's checks for an

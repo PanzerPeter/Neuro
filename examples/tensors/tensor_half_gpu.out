@@ -1,0 +1,4 @@
+layer row 0: 1.5 -12.5 11.0 -8.0
+host agrees: true
+f16 row sums of squares: 69.0 69.0
+fp8 product: 1.0 -8.0

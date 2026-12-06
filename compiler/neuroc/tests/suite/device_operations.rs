@@ -1413,3 +1413,35 @@ func main() -> i32 {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "0 11.5 -6.5\n");
 }
+
+/// A run-time extent of zero gives a device operation a grid of no blocks, which the driver
+/// refuses as an invalid launch: the launch is skipped, and the result is empty.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_empty_run_time_axis_launches_nothing() {
+    const SOURCE: &str = r#"
+func project(x: &Tensor<f32, [?B, 37]>, w: &Tensor<f32, [37, 13]>) -> Tensor<f32, [?B, 13]> {
+    x @ w
+}
+
+func main() -> i32 {
+    val w: Tensor<f32, [37, 13]> = Tensor::ones()
+    val x: Tensor<f32, [?B, 37]> = Tensor::<f32, [?, 37]>::zeros(dims: [0])
+    val g = x.to(Device::GPU(0))
+    val p = project(&g, &w.to(Device::GPU(0))).to(Device::CPU)
+    val s = (&g + &g).to(Device::CPU)
+    println("{rows(&p)} {rows(&s)}")
+    return 0
+}
+
+func rows<C>(t: &Tensor<f32, [?B, C]>) -> u64 {
+    B
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "empty_axis.nr", SOURCE, false);
+    if without_gpu(&output) {
+        return;
+    }
+    assert_ran(&output, 0, "0 0\n");
+}

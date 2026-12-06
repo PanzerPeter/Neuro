@@ -12,6 +12,7 @@ use crate::{
     tensor_layout::{build_permute, build_slice, build_unit_reshape, linalg_index},
     tensor_mask::build_mask,
     tensor_math::build_math,
+    tensor_mma::{Helper, Product, build_product},
     tensor_reduce::{append, build_reduce, index_constant},
     tensor_sort::build_sort,
 };
@@ -55,6 +56,9 @@ const STRETCHED_INDEX: &str = "0";
 /// `None` where a size-1 extent is stretched and the operand is read at index 0.
 pub(crate) type OperandAxes = Option<Vec<Option<usize>>>;
 
+/// A built body: its region, its checks, and the tensor-core kernel functions it calls.
+pub(crate) type Body<'c> = (Region<'c>, Vec<Guard>, Vec<Helper>);
+
 /// Build the body region of a function whose statements are all tensor arithmetic.
 ///
 /// `Ok(None)` is an ordinary answer rather than a failure: scalar code and any tensor
@@ -70,16 +74,16 @@ pub(crate) fn build_body<'c>(
     location: Location<'c>,
     function: &HirFunction,
     (overflow, side): (Overflow, Side),
-) -> Result<Option<(Region<'c>, Vec<Guard>)>, MlirError> {
+) -> Result<Option<Body<'c>>, MlirError> {
     // A compound assignment writes a buffer in place and a traversal calls back into the
     // LLVM backend's code, neither of which a GPU body can do: a device runs both as
     // per-thread launchers of its own.
     if side == Side::Host {
-        if let Some(built) = build_compound(context, location, function, overflow)? {
-            return Ok(Some(built));
+        if let Some((region, sites)) = build_compound(context, location, function, overflow)? {
+            return Ok(Some((region, sites, Vec::new())));
         }
-        if let Some(built) = build_traversal(context, location, function)? {
-            return Ok(Some(built));
+        if let Some((region, sites)) = build_traversal(context, location, function)? {
+            return Ok(Some((region, sites, Vec::new())));
         }
     }
     // Cheap filter first: a function that does not hand a tensor back (or `.topk`'s
@@ -98,7 +102,7 @@ pub(crate) fn build_body<'c>(
 
     let block = Block::new(&slots);
 
-    let (built, sites) = {
+    let (built, sites, helpers) = {
         // Every tensor operation beyond the arithmetic this path was built for is lowered for
         // a GPU body only. On the host it stays the LLVM backend's.
         let lowering = Lowering::new(context, location, &block, (function.target, side), overflow);
@@ -114,7 +118,8 @@ pub(crate) fn build_body<'c>(
             &mut scope,
             &lowering,
         )?;
-        (built, lowering.into_sites())
+        let (sites, helpers) = lowering.into_parts();
+        (built, sites, helpers)
     };
 
     // A check's site number has a fixed width (`MAX_SITES`), so a body with more checks
@@ -126,7 +131,7 @@ pub(crate) fn build_body<'c>(
     let region = Region::new();
     region.append_block(block);
 
-    Ok(Some((region, sites)))
+    Ok(Some((region, sites, helpers)))
 }
 
 /// A tensor's element type and its shape, `None` for every other type. A shared
@@ -540,6 +545,40 @@ fn build_matmul<'c, 'a>(
     let Some(rhs) = build_expression(context, location, block, right, scope, lowering)? else {
         return Ok(None);
     };
+    if let Side::Device(units) = lowering.side
+        && let (Some((left_element, left_shape)), Some((right_element, right_shape))) =
+            (tensor_parts(&left.ty), tensor_parts(&right.ty))
+        && let Some(formats) = units.admit(left_element, right_element)
+    {
+        let Some(extents) = result_extents(
+            context,
+            location,
+            block,
+            result_shape,
+            &[(lhs, &left_axes), (rhs, &right_axes)],
+        )?
+        else {
+            return Ok(None);
+        };
+        let product = Product {
+            formats,
+            shapes: [left_shape, right_shape, result_shape],
+            axes: (&left_axes, &right_axes),
+        };
+        return build_product(
+            context,
+            location,
+            block,
+            (lhs, rhs),
+            (
+                &product,
+                &dynamic_sizes(&extents),
+                map_type(context, &expression.ty)?,
+            ),
+            &mut lowering.helpers(),
+        )
+        .map(Some);
+    }
     let lhs = widen_operand(context, location, block, (lhs, &left.ty), element)?;
     let rhs = widen_operand(context, location, block, (rhs, &right.ty), element)?;
     let computed = with_element(&expression.ty, element);

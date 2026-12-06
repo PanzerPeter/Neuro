@@ -482,6 +482,11 @@ void mgpuLaunchKernel(gpu_function function, intptr_t grid_x, intptr_t grid_y,
                       intptr_t block_z, int32_t shared_bytes, gpu_stream stream,
                       void **params, void **extra, size_t param_count) {
     (void)param_count;
+    // An operation over a run-time extent of zero maps to a grid of no blocks, which the
+    // driver refuses as an invalid launch. There is nothing for it to compute.
+    if (grid_x == 0 || grid_y == 0 || grid_z == 0) {
+        return;
+    }
     check(drv.launch_kernel(function, grid_x, grid_y, grid_z, block_x, block_y, block_z,
                             shared_bytes, stream, params, extra),
           NAME("cuLaunchKernel", "hipModuleLaunchKernel"));

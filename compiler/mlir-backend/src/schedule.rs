@@ -87,7 +87,7 @@ fn plan(side: Side, (extents, parallel): (&[u64], usize), element: &HirType) -> 
     }
     let block = match side {
         Side::Host => [HOST_ROWS, HOST_ROW_BYTES / element_bytes(element)],
-        Side::Device => [DEVICE_EDGE, DEVICE_EDGE],
+        Side::Device(_) => [DEVICE_EDGE, DEVICE_EDGE],
     };
     // The block covers the innermost result axes; a rank-1 result takes its columns, the
     // edge that vectorizes.
@@ -103,7 +103,7 @@ fn plan(side: Side, (extents, parallel): (&[u64], usize), element: &HirType) -> 
             };
             match side {
                 Side::Host => block[edge].min(extent),
-                Side::Device => (1..=block[edge].min(extent))
+                Side::Device(_) => (1..=block[edge].min(extent))
                     .rev()
                     .find(|edge| extent % edge == 0)
                     .unwrap_or(1),
@@ -115,7 +115,7 @@ fn plan(side: Side, (extents, parallel): (&[u64], usize), element: &HirType) -> 
     }
     // One block covering the whole result is a one-iteration `scf.forall`, which folds
     // into its body and would leave the block in the host launcher, reading device memory.
-    if side == Side::Device
+    if matches!(side, Side::Device(_))
         && tiles
             .iter()
             .zip(result)
@@ -256,7 +256,7 @@ fn script(schedules: &[Schedule], side: Side) -> String {
                     loops = results(tiled_loops),
                 );
             }
-            Side::Device => {
+            Side::Device(_) => {
                 let _ = writeln!(
                     text,
                     "%block{index}, %loop{index} = transform.structured.tile_using_forall %op{index} tile_sizes [{tiles}] : ({ANY}) -> ({ANY}, {ANY})",
@@ -312,7 +312,7 @@ fn script(schedules: &[Schedule], side: Side) -> String {
 mod tests {
     use super::*;
 
-    use crate::context::new_context;
+    use crate::{context::new_context, tensor_mma::MatrixUnits};
 
     fn schedule(tiles: &[i64], peel: &[i64]) -> Option<Schedule> {
         Some(Schedule {
@@ -339,10 +339,28 @@ mod tests {
 
     #[test]
     fn a_device_block_divides_its_axes_and_never_covers_the_whole_result() {
-        let product = plan(Side::Device, (&[36, 6, 20], 2), &HirType::F32);
+        let product = plan(
+            Side::Device(MatrixUnits::None),
+            (&[36, 6, 20], 2),
+            &HirType::F32,
+        );
         assert_eq!(product, schedule(&[4, 3, 0], &[]));
-        assert_eq!(plan(Side::Device, (&[2, 4, 3], 2), &HirType::F32), None);
-        assert_eq!(plan(Side::Device, (&[37, 41, 3], 2), &HirType::F32), None);
+        assert_eq!(
+            plan(
+                Side::Device(MatrixUnits::None),
+                (&[2, 4, 3], 2),
+                &HirType::F32
+            ),
+            None
+        );
+        assert_eq!(
+            plan(
+                Side::Device(MatrixUnits::None),
+                (&[37, 41, 3], 2),
+                &HirType::F32
+            ),
+            None
+        );
     }
 
     #[test]
@@ -359,12 +377,20 @@ mod tests {
             plan(Side::Host, (&[100, 7], 1), &HirType::F64),
         ];
         let device = [
-            plan(Side::Device, (&[36, 6, 20], 2), &HirType::F32),
-            plan(Side::Device, (&[2, 8, 12, 4], 3), &HirType::I64),
+            plan(
+                Side::Device(MatrixUnits::None),
+                (&[36, 6, 20], 2),
+                &HirType::F32,
+            ),
+            plan(
+                Side::Device(MatrixUnits::None),
+                (&[2, 8, 12, 4], 3),
+                &HirType::I64,
+            ),
         ];
         for (side, plans) in [
             (Side::Host, Vec::from(host)),
-            (Side::Device, Vec::from(device)),
+            (Side::Device(MatrixUnits::None), Vec::from(device)),
         ] {
             let count = plans.len();
             let schedules: Vec<Schedule> = plans.into_iter().flatten().collect();

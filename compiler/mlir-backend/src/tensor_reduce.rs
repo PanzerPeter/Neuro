@@ -1228,7 +1228,9 @@ mod tests {
                 && host.contains(r#"["reduction", "parallel"]"#),
             "{host}"
         );
-        let device = fold(crate::guards::Side::Device);
+        let device = fold(crate::guards::Side::Device(
+            crate::tensor_mma::MatrixUnits::None,
+        ));
         assert!(device.contains(r#"["parallel", "reduction"]"#), "{device}");
     }
 
@@ -1276,7 +1278,7 @@ mod tests {
         let device = module(
             "[3, 20000]",
             "    val r = g.sum(1)",
-            crate::guards::Side::Device,
+            crate::guards::Side::Device(crate::tensor_mma::MatrixUnits::None),
         );
         assert!(
             device.contains(") -> (f32) {") && !device.contains("tensor.collapse_shape"),

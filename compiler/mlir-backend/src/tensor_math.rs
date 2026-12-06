@@ -121,7 +121,7 @@ pub(crate) fn build_math<'c, 'a>(
             element_type,
             *op,
             inputs.len(),
-            lowering.side == Side::Device,
+            matches!(lowering.side, Side::Device(_)),
         )?,
     )?;
     Ok(Some(match half {
@@ -286,7 +286,10 @@ mod tests {
         let (module, _) = build_linkable_module(
             &context,
             program,
-            (crate::Overflow::Checked, crate::guards::Side::Device),
+            (
+                crate::Overflow::Checked,
+                crate::guards::Side::Device(crate::tensor_mma::MatrixUnits::None),
+            ),
             &|function| function.target == HirTarget::FollowsOperands,
         )
         .expect("the bodies build");

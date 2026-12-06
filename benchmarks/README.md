@@ -56,7 +56,8 @@ on the GPU rows: about 220 ms for a Neuro program, most of it the CUDA driver, a
 The GPU rows measure code that keeps the host's bits. A long reduction folds in 4096 lanes, one
 GPU thread each, in the order the host folds in too, so the two agree bit for bit. Each GPU thread
 computes a block of up to 4 × 4 elements of a matrix product, every element summed in order. There
-is no shared-memory staging and no tensor-core path.
+is no shared-memory staging, and tensor cores serve only half-precision and FP8 products, which
+these rows do not have.
 
 Run on an idle machine. The compiled rows barely notice other work, but the NumPy rows that call
 BLAS do: OpenBLAS starts a thread per logical CPU, and a busy browser on the same machine put
