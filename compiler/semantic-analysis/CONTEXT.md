@@ -837,7 +837,7 @@ Three rules use what holders hold. A store may not leave its holder pointing at 
 dies first: `refuse_outliving_borrows` compares each newly held borrow's scope index with the
 holder's (`borrows_outliving`), and a deeper one is `BorrowOutlivesPlace`. Before this, `b = &v`
 inside a block with `b` declared outside compiled (BUG-109), and so did `out = r` from a `match`
-arm. A call is a store too (`hold_argument_stores` in `expressions/calls.rs`, run by every call
+arm. A call is a store too (`hold_argument_stores` in `expressions/calls/argument_borrows.rs`, run by every call
 path beside the reborrow check): unless the signature says what a callee keeps, the binding
 behind each `&mut` argument whose referent can hold a borrow, or a `&mut self` receiver of such
 a type, holds every borrow the call's other arguments and receiver carry. A referent holding
@@ -870,7 +870,7 @@ refuses a returned value carrying a parameter the result does not keep
 (`flow_governs_returns`); its stores through captured parameters are.
 
 A `&mut` binding passed bare to a call is a reborrow, not a borrow expression, so the counts
-never see it. `check_reborrow_exclusivity` (in `expressions/calls.rs`, run by every call path)
+never see it. `check_reborrow_exclusivity` (in `expressions/calls/argument_borrows.rs`, run by every call path)
 holds it to the same rule per call: the same binding named twice by one call's receiver and
 arguments is `CannotMutablyBorrowWhileBorrowed` unless both parameters are `&`. It is per call
 rather than per statement because two calls in one expression do not overlap. At a `&`
@@ -1289,7 +1289,7 @@ site `check_trait_bounds` substitutes the constraint with what the call inferred
 parameter's own bound), reporting `AssociatedTypeBoundMismatch`; `resolve_impl_return` runs the
 same check for return-position `impl Trait<Assoc = U>`. A parameter the arguments leave
 unsolved is read off a bound whose constraint names it: `infer_from_bound_bindings` (in
-`expressions/calls.rs`) repeats until nothing changes, taking `bound_assoc_type` of each bound
+`expressions/calls/generic_calls.rs`) repeats until nothing changes, taking `bound_assoc_type` of each bound
 whose own parameter is already solved (`impl_assoc` for a concrete type, the enclosing bound for
 a type parameter), so a chain of bounds resolves in any order.
 

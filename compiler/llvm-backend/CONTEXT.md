@@ -1684,6 +1684,7 @@ it belongs to the map, which may outlive the block that grows it (BUG-045). The 
 the old table through the wrapper.
 
 ### `PoolAware` registration and the LIFO sweep
+This half lives in `codegen/arena/pools.rs`.
 `pool_aware_types: HashSet<String>` (filled by `compile` from `impl PoolAware for T` blocks) gates
 this half exactly as `drop_types` gates the Drop ABI: while it is empty no registry global, no
 helper, and no sweep call is emitted, and a pool's exit stays the single store above.

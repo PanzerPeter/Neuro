@@ -534,13 +534,6 @@ impl<'ctx> CodegenContext<'ctx> {
             })
     }
 
-    /// How a `move` closure's environment releases a capture of type `ty`, or `None`
-    /// when the value owns nothing: as a binding of `ty` would, its owning positions each
-    /// under a flag of the environment's (`closures.rs`).
-    pub(crate) fn captured_drop_target(&self, ty: &Type) -> Option<DropTarget> {
-        self.drop_target_of(ty)
-    }
-
     /// The flag guarding the position `path` of the binding `name`, or the binding's own
     /// flag when it plans no such position.
     pub(crate) fn owns_position_now(

@@ -11,6 +11,13 @@ means.
 
 ## [Unreleased]
 
+## [5.68.3] - 2026-12-07
+
+### Changed
+
+- Split the production files over 1000 lines into child modules along their sub-concerns, with no change in behaviour: `semantic-analysis` call checking (`calls/generic_calls.rs`, `calls/argument_borrows.rs`) and statements (`borrow_targets.rs`, `scope_borrows.rs`); `hir-lowering` call lowering (`calls/generic_calls.rs`, `calls/method_calls.rs`, `calls/operator_calls.rs`) and tensor outlining (`tensor_ops/classify.rs`, `operands.rs`, `result_shape.rs`, `rewrite.rs`); the `mlir-backend` kernel body (`body/control.rs`, `grid.rs`, `matches.rs`, `operators.rs`) and matrix products (`tensor_arithmetic/matmul.rs`); `llvm-backend` DLPack handles (`dlpack/handle_fields.rs`, `shape_block.rs`, `derivatives.rs`) and pool registration (`arena/pools.rs`); the `neuroc` driver (`diagnostics.rs`, `gpu_bodies.rs`, `link.rs`). `semantic-analysis/src/errors.rs` stays whole: it is one error enum and its span table.
+- Removed four wrapper methods that only forwarded to another function under a new name (`captured_drop_target`, `slot_needs_release`, `infer_suffixed_float_type`, `arena_offset_global`); their callers call the target directly.
+
 ## [5.68.2] - 2026-12-07
 
 ### Documentation

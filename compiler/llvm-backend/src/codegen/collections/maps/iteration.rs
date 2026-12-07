@@ -58,7 +58,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let owner_header = self.collection_place_ptr(iterable, &obj_ty)?;
         let consumes = view.is_none()
             && lent.is_none()
-            && (self.slot_needs_release(&key_ty) || self.slot_needs_release(&value_ty));
+            && (self.holds_owner(&key_ty) || self.holds_owner(&value_ty));
         let header = match consumes {
             true => self.take_map_for_loop(owner_header, obj_ty.referent())?,
             false => owner_header,

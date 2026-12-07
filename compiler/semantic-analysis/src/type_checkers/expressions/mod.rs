@@ -176,7 +176,7 @@ impl TypeChecker {
                 }
                 Literal::Float(value, suffix_opt) => {
                     let ty = match suffix_opt {
-                        Some(suffix) => self.infer_suffixed_float_type(suffix),
+                        Some(suffix) => super::literals::float_suffix_to_type(suffix),
                         None => self.infer_float_type(expected),
                     };
                     self.check_float_range(*value, &ty, *span);

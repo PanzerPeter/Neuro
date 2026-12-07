@@ -164,7 +164,7 @@ impl<'ctx> CodegenContext<'ctx> {
             fields.push((value_ty, SlotField::Value));
         }
         for (field_ty, field) in fields {
-            if !self.slot_needs_release(field_ty) {
+            if !self.holds_owner(field_ty) {
                 continue;
             }
             let field_ptr = self.map_slot_field_ptr(kind, header, key_ty, value_ty, slot, field)?;

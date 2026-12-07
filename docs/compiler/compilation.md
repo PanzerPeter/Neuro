@@ -98,7 +98,7 @@ The compiler needs LLVM 23 and MLIR, with the `LLVM_SYS_231_PREFIX`, `MLIR_SYS_2
 
 ## Source
 
-- [`compiler/neuroc/src/main.rs`](../../compiler/neuroc/src/main.rs): the driver, the command line and the link step
+- [`compiler/neuroc/src/main.rs`](../../compiler/neuroc/src/main.rs): the driver and the command line, with [`diagnostics.rs`](../../compiler/neuroc/src/diagnostics.rs) (error rendering), [`gpu_bodies.rs`](../../compiler/neuroc/src/gpu_bodies.rs) (kernel and tensor bodies) and [`link.rs`](../../compiler/neuroc/src/link.rs) (the link step)
 - [`compiler/neuroc/std/prelude.nr`](../../compiler/neuroc/std/prelude.nr) and [`std_library.rs`](../../compiler/neuroc/src/std_library.rs): the standard library the driver embeds and hands to module resolution
 - [`compiler/neuroc/CONTEXT.md`](../../compiler/neuroc/CONTEXT.md): why the stages run in this order
 

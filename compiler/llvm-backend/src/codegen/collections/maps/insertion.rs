@@ -160,7 +160,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Drop a key the caller moved in that an existing entry already has: the entry
     /// keeps the key it holds, so the incoming one has no owner left.
     fn drop_incoming_key(&mut self, key: BasicValueEnum<'ctx>, key_ty: &Type) -> CodegenResult<()> {
-        if !self.slot_needs_release(key_ty) {
+        if !self.holds_owner(key_ty) {
             return Ok(());
         }
         let staged = self.entry_alloca(key.get_type(), "key.dropped")?;

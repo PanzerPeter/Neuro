@@ -931,7 +931,7 @@ compiler bug, not a diagnostic.
   error. `keep: true` wraps the reduction in an order-preserving `TensorShapeCast` back to
   extent 1 at the axis, its name kept, with `dims` reading each dynamic axis off the reduced
   tensor. The receiver is left alone rather than moved: a reduction reads it, so a borrowed
-  receiver lowers here too. `.cast::<U>()` lowers in `expressions/calls.rs` to a
+  receiver lowers here too. `.cast::<U>()` lowers in `expressions/calls/method_calls.rs` to a
   `HirExprKind::Cast` of the receiver as written, typed `Tensor<U, S>`.
   Order-based selections live in `tensor_sort.rs`: `.sort()`, `.argsort()` and `.topk()` are
   intercepted in the same place and for the same reason, and `lower_tensor_sort` emits
@@ -999,7 +999,7 @@ compiler bug, not a diagnostic.
   lowers a position as an ordinary expression, and computes the result type by dropping every
   axis given a position along with its name, keeping the name of every axis that survives. Both index spellings reach it: `Expr::TensorIndex`, and the
   one-argument `Expr::Index` whose object lowered to a tensor. `.item()` on a rank-0 receiver
-  (`expressions/calls.rs`) lowers to a `TensorIndex` with no axes, so the backends and the
+  (`expressions/calls/method_calls.rs`) lowers to a `TensorIndex` with no axes, so the backends and the
   derivative tape read it as any element read and no node exists for it.
 - **Enumerated loops**: `ForRange` / `ForEach` carry the position binding through as
   `index: Option<String>` and define it in the loop scope as `LOOP_INDEX_TYPE` (`u64`), ahead of

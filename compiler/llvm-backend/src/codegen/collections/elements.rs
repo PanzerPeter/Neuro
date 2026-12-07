@@ -74,7 +74,7 @@ impl<'ctx> CodegenContext<'ctx> {
         value: &HirExpr,
     ) -> CodegenResult<()> {
         let val = self.value_for_collection_slot(value, val)?;
-        if self.slot_needs_release(position_ty) {
+        if self.holds_owner(position_ty) {
             self.drop_slot_value(position_ptr, position_ty)?;
         }
         self.builder.build_store(position_ptr, val)?;
@@ -99,11 +99,6 @@ impl<'ctx> CodegenContext<'ctx> {
             return Ok(self.string_view(fat)?.into());
         }
         Ok(slot_ptr.into())
-    }
-
-    /// Whether a slot of `ty` owns anything its release must give back.
-    pub(crate) fn slot_needs_release(&self, ty: &Type) -> bool {
-        self.holds_owner(ty)
     }
 
     /// Destroy the value a slot holds at `slot_ptr`, and every owner inside it.
@@ -142,7 +137,7 @@ impl<'ctx> CodegenContext<'ctx> {
         };
         let result_ty = Type::from_hir(&expr.ty);
         if self.pool_depth > 0
-            || !self.slot_needs_release(&element_ty)
+            || !self.holds_owner(&element_ty)
             || self.temporary_drops_its_owners(&result_ty)
         {
             return Ok(());
@@ -215,9 +210,7 @@ impl<'ctx> CodegenContext<'ctx> {
         };
         let (kind, args) = (*kind, args.clone());
         // A `StringBuilder`'s buffer is a byte run, so it has no slot that owns anything.
-        if kind == CollectionKind::StringBuilder
-            || !args.iter().any(|arg| self.slot_needs_release(arg))
-        {
+        if kind == CollectionKind::StringBuilder || !args.iter().any(|arg| self.holds_owner(arg)) {
             return Ok(());
         }
         match kind {

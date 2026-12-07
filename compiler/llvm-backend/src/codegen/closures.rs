@@ -238,7 +238,7 @@ impl<'ctx> CodegenContext<'ctx> {
             if cap.borrowed {
                 continue;
             }
-            if let Some(target) = self.captured_drop_target(&ty) {
+            if let Some(target) = self.drop_target_of(&ty) {
                 owned.push((i, target, self.held_owner_count(&ty)));
             }
         }

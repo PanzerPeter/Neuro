@@ -140,13 +140,6 @@ impl TypeChecker {
             _ => Type::F64,
         }
     }
-
-    /// Resolve the type for a suffix-annotated float literal. The suffix
-    /// overrides contextual inference; mismatches with an explicit annotation
-    /// surface through the normal assignment type-check path.
-    pub(crate) fn infer_suffixed_float_type(&self, suffix: &FloatSuffix) -> Type {
-        float_suffix_to_type(suffix)
-    }
 }
 
 pub(crate) fn float_suffix_to_type(suffix: &FloatSuffix) -> Type {

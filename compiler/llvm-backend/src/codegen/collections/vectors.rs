@@ -330,7 +330,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let header = self.collection_place_ptr(object, target_ty)?;
         let slot = self.checked_vec_slot(header, &element_ty, index, index.span.start)?;
         // The slot gives up what it held once the new value exists.
-        if self.slot_needs_release(&element_ty) {
+        if self.holds_owner(&element_ty) {
             self.drop_slot_value(slot, &element_ty)?;
         }
         let store = self.builder.build_store(slot, val)?;
@@ -363,8 +363,7 @@ impl<'ctx> CodegenContext<'ctx> {
             .ok_or_else(|| CodegenError::InternalError("no current function".to_string()))?;
         let element_ty = collection_arg(collection_args(obj_ty)?, 0)?;
         let owner_header = self.collection_place_ptr(iterable, obj_ty)?;
-        let consumes =
-            !matches!(obj_ty, Type::Reference { .. }) && self.slot_needs_release(&element_ty);
+        let consumes = !matches!(obj_ty, Type::Reference { .. }) && self.holds_owner(&element_ty);
         let header = if consumes {
             self.take_vec_for_loop(owner_header, &element_ty)?
         } else {
