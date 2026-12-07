@@ -175,7 +175,9 @@ pub(crate) fn build_reduce<'c, 'a>(
                 Extent::Dynamic(_) => false,
             };
             let host_length = match (lowering.side, length) {
-                (Side::Host, Extent::Static(length)) if static_source && !few_rows => Some(length),
+                (Side::Host(_), Extent::Static(length)) if static_source && !few_rows => {
+                    Some(length)
+                }
                 _ => None,
             };
             let (partials, (shape, axis)) = match host_length {
@@ -254,7 +256,7 @@ pub(crate) fn build_reduce<'c, 'a>(
     // axes first, its threads.
     let (walk, written, reduced): (OperandAxes, OperandAxes, Vec<bool>) =
         match (lowering.side, layout.axis) {
-            (Side::Host, Some(axis)) => (
+            (Side::Host(_), Some(axis)) => (
                 Some((0..layout.space).map(Some).collect()),
                 Some((0..layout.space).filter(|&d| d != axis).map(Some).collect()),
                 (0..layout.space).map(|d| d == axis).collect(),
@@ -1173,7 +1175,12 @@ mod tests {
         let bodies = lower_for_gpu(&program, &nvidia(), crate::Overflow::Checked)
             .expect("nothing to refuse");
         assert!(bodies.functions.is_empty());
-        let host = lower_for_link(&program, crate::Overflow::Checked).expect("the host lowers");
+        let host = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the host lowers");
         assert_eq!(host.functions.len(), 1);
     }
 
@@ -1222,7 +1229,9 @@ mod tests {
             .expect("the body builds");
             module.as_operation().to_string()
         };
-        let host = fold(crate::guards::Side::Host);
+        let host = fold(crate::guards::Side::Host(
+            crate::guards::BASELINE_VECTOR_BYTES,
+        ));
         assert!(
             host.contains("affine_map<(d0, d1) -> (d1)>")
                 && host.contains(r#"["reduction", "parallel"]"#),
@@ -1255,7 +1264,7 @@ mod tests {
             .expect("the body builds");
             module.as_operation().to_string()
         };
-        let host = crate::guards::Side::Host;
+        let host = crate::guards::Side::Host(crate::guards::BASELINE_VECTOR_BYTES);
         for (shape, body, partials) in [
             ("[3, 70000]", "    val r = g.sum(1)", "tensor<3x4096xf32>"),
             ("[20000, 3]", "    val r = g.max(0)", "tensor<4096x3xf32>"),
@@ -1289,8 +1298,12 @@ mod tests {
     #[test]
     fn the_cpu_path_computes_every_reduction() {
         let program = program("    val r = g.sum(1)\n    val t = g.mean()\n    val m = g.max(0)");
-        let bodies =
-            lower_for_link(&program, crate::Overflow::Checked).expect("the CPU path lowers");
+        let bodies = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the CPU path lowers");
         assert_eq!(bodies.functions.len(), outlined(&program));
     }
 

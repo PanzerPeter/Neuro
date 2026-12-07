@@ -23,7 +23,8 @@ fn host_bodies(
         OptimizationLevelSetting::O0 => mlir_backend::Overflow::Checked,
         _ => mlir_backend::Overflow::Wrapping,
     };
-    let bodies = mlir_backend::lower_for_link(hir, overflow).expect("MLIR lowering failed");
+    let bodies = mlir_backend::lower_for_link(hir, overflow, TargetCpu::default().vector_bytes())
+        .expect("MLIR lowering failed");
     let guards = bodies
         .guards
         .into_iter()
@@ -74,7 +75,7 @@ fn module_ir(source: &str, optimization: OptimizationLevelSetting) -> String {
         optimization,
         &source_map("outlining.nr", source),
         &external,
-        GpuVendor::Nvidia,
+        (GpuVendor::Nvidia, &TargetCpu::default()),
         None,
     )
     .expect("module generation failed");
@@ -103,12 +104,12 @@ fn optimized_ir_exporting(
         optimization,
         &source_map("optimized.nr", source),
         &external,
-        GpuVendor::Nvidia,
+        (GpuVendor::Nvidia, &TargetCpu::default()),
         None,
     )
     .expect("module generation failed");
-    let (machine, triple) =
-        host_target_machine(optimization).expect("host target machine unavailable");
+    let (machine, triple) = host_target_machine(optimization, &TargetCpu::default())
+        .expect("host target machine unavailable");
     optimize_module(&codegen_ctx, &machine, &triple, optimization, exports)
         .expect("optimization pipeline failed");
     codegen_ctx.module.print_to_string().to_string()
@@ -1390,7 +1391,7 @@ fn a_constant_shift_is_bounded_by_its_operand_width() {
             OptimizationLevelSetting::O0,
             &source_map("const_shift.nr", source),
             &[],
-            GpuVendor::Nvidia,
+            (GpuVendor::Nvidia, &TargetCpu::default()),
             None,
         )
         .map(|ctx| ctx.module.print_to_string().to_string())
@@ -1471,6 +1472,7 @@ fn test_compile_simple_function() {
         &source_map("test.nr", source),
         &[],
         GpuVendor::Nvidia,
+        &TargetCpu::default(),
     );
 
     assert!(result.is_ok(), "compilation failed: {:?}", result.err());
@@ -1498,6 +1500,7 @@ fn test_compile_milestone_program() {
         &source_map("test.nr", source),
         &[],
         GpuVendor::Nvidia,
+        &TargetCpu::default(),
     );
 
     assert!(result.is_ok(), "compilation failed: {:?}", result.err());
@@ -1525,6 +1528,7 @@ fn test_overflow_checks_emit_valid_ir_at_o0() {
         &source_map("test.nr", source),
         &[],
         GpuVendor::Nvidia,
+        &TargetCpu::default(),
     );
 
     assert!(result.is_ok(), "compilation failed: {:?}", result.err());
@@ -1553,6 +1557,7 @@ fn test_overflow_wraps_emit_valid_ir_at_o2() {
         &source_map("test.nr", source),
         &[],
         GpuVendor::Nvidia,
+        &TargetCpu::default(),
     );
 
     assert!(result.is_ok(), "compilation failed: {:?}", result.err());
@@ -2542,7 +2547,7 @@ fn test_entry_replaces_main_and_keeps_the_program_main_callable() {
         OptimizationLevelSetting::O0,
         &source_map("tests.nr", source),
         &[],
-        GpuVendor::Nvidia,
+        (GpuVendor::Nvidia, &TargetCpu::default()),
         Some(&tests),
     )
     .expect("a test build should verify")

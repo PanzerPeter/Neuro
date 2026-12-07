@@ -125,6 +125,8 @@ Every local, parameter, result slot and induction variable is an `alloca` in the
 
 `-O0` runs no pipeline, which keeps its checks and guards exactly where codegen emitted them. Before a module is printed or compiled, its triple and data layout are set, so the optimizer reasons about the real size and alignment of each type.
 
+The `TargetMachine` is built for the CPU `--target-cpu` names (`TargetCpu`, `x86-64-v3` by default on x86-64). A build for more than the x86-64 baseline links a global constructor that reads CPUID before `main` and stops with a `panic:` on a CPU that lacks one of the build's features. The constructor itself is compiled for the baseline.
+
 Two things give the pipeline more to work with, and neither changes what a program computes. An executable's object exports `main` alone: every other function and global is made internal before the pipeline runs, so a function called once is inlined into its caller and the standard-library functions a program never reaches are dropped. And loads and stores whose memory is certain carry alias classes (`!tbaa`): a tensor element, a DLPack field, the variable holding a tensor's handle, a collection's header field, and a number in a `Vec` buffer. A loop that writes `t[i, j]` or `v[i]` through a reference then reads the length, buffer and data pointer once, outside the loop, and can be vectorized.
 
 ### Panics and error-path outlining
@@ -242,7 +244,7 @@ Element reads and writes and `.clone()` need no kernel. They branch on the tenso
 
 ### Soft-float builtins
 
-On generic x86-64, LLVM lowers `half` and `bfloat` conversions to runtime calls such as `__extendhfsf2` and `__truncsfhf2`. Linux and macOS get them from libgcc or compiler-rt. The Windows linkers provide none, so `src/softfloat/` defines them. They are `weak_odr` (a platform runtime may override them) and integer-only, so they never call back into these conversions. `compile` links them only when the module uses `half` or `bfloat`. [`builtins.ll`](../../../compiler/llvm-backend/src/softfloat/builtins.ll) is generated from `reference.c` and was checked exhaustively against clang's native `_Float16` and `__bf16`.
+On x86-64 without F16C (`--target-cpu generic`, say), LLVM lowers `half` and `bfloat` conversions to runtime calls such as `__extendhfsf2` and `__truncsfhf2`. Linux and macOS get them from libgcc or compiler-rt. The Windows linkers provide none, so `src/softfloat/` defines them. They are `weak_odr` (a platform runtime may override them) and integer-only, so they never call back into these conversions. `compile` links them only when the module uses `half` or `bfloat`. [`builtins.ll`](../../../compiler/llvm-backend/src/softfloat/builtins.ll) is generated from `reference.c` and was checked exhaustively against clang's native `_Float16` and `__bf16`.
 
 `.parse::<T>()` calls a small runtime linked only into a module that uses it. [`text_parse.ll`](../../../compiler/llvm-backend/src/codegen/text_parse.ll) is generated from `text_parse.c`. It converts decimal text to a float exactly, with big integers, instead of calling `strtod`: no libc parses to `f16` or `bf16`, and going through `f64` would round twice. One path serves all four formats and gives the same bits on every platform. It was checked against glibc's `strtod` and `strtof`, and against exact rational arithmetic for the half formats.
 

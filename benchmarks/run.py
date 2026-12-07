@@ -63,7 +63,7 @@ def build_neuro(name: str, level: int) -> tuple[str, Path] | None:
     if compiler is None:
         return None
     out = BUILD / f"{name}.neuro.O{level}"
-    result = run([str(compiler), "compile", str(PROGRAMS / f"{name}.nr"), "-O", str(level), "-o", str(out)])
+    result = run([str(compiler), "compile", str(PROGRAMS / f"{name}.nr"), "-O", str(level), "--target-cpu", "generic", "-o", str(out)])
     if result.returncode != 0:
         print(f"  ! neuroc -O{level} failed: {result.stderr.strip().splitlines()[-1:]}")
         return None
@@ -72,7 +72,7 @@ def build_neuro(name: str, level: int) -> tuple[str, Path] | None:
 
 def build_native(name: str, ext: str, level: int) -> tuple[str, Path] | None:
     """C++ or Rust at `-O{level}`, the same LLVM pipeline level Neuro is built at. Both
-    target the generic CPU, as neuroc does: no `-march=native` on either side."""
+    target the generic CPU, as neuroc is told to: no `-march=native` on either side."""
     source = PROGRAMS / f"{name}.{ext}"
     if not source.exists():
         return None

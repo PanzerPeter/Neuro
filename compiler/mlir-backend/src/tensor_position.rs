@@ -232,7 +232,12 @@ mod tests {
                 "`{body}`:\n{}",
                 device.llvm_ir
             );
-            let host = lower_for_link(&program, crate::Overflow::Checked).expect("the host lowers");
+            let host = lower_for_link(
+                &program,
+                crate::Overflow::Checked,
+                crate::guards::BASELINE_VECTOR_BYTES,
+            )
+            .expect("the host lowers");
             assert_eq!(host.functions.len(), 1, "`{body}`");
         }
     }

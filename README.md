@@ -224,7 +224,7 @@ Every row is implemented, tested and usable today. Depth lives in the
 
 `neuroc compile -O 3` runs LLVM's `-O3` pipeline, the same level the C++ and Rust rows are
 built at (`clang++ -O3`, `rustc -C opt-level=3`), and all three target the generic x86-64 CPU
-with no `-march=native`. The default is `-O 0`, checked arithmetic with no optimization, so pass
+(`--target-cpu generic`, where `neuroc` defaults to `x86-64-v3`) with no `-march=native`. The default is `-O 0`, checked arithmetic with no optimization, so pass
 `-O 3` before drawing any conclusion about speed.
 
 Best of five runs on one machine (Core i5-14600K, RTX 5070), lower is better. Reproduce with

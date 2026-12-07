@@ -6,9 +6,10 @@ Orchestrate the full Neuro compiler pipeline and expose it as a CLI tool.
 ## Entry Point
 - Type: CLI
 - Input: `neuroc check <file.nr>` |
-  `neuroc compile <file.nr> [-O<0-3>] [-o <output>] [--emit exe|obj|llvm-ir] [--gpu-arch <chip>]` |
-  `neuroc run <file.nr> [-O<0-3>] [--gpu-arch <chip>] [-- <program args>...]` |
-  `neuroc test <file.nr> [-O<0-3>] [--gpu-arch <chip>]`
+  `neuroc compile <file.nr> [-O<0-3>] [-o <output>] [--emit exe|obj|llvm-ir] [--gpu-arch <chip>]
+  [--target-cpu <cpu>]` |
+  `neuroc run <file.nr> [-O<0-3>] [--gpu-arch <chip>] [--target-cpu <cpu>] [-- <program args>...]` |
+  `neuroc test <file.nr> [-O<0-3>] [--gpu-arch <chip>] [--target-cpu <cpu>]`
 - Output: an executable binary on success, an unlinked object file under `--emit obj`, or a
   textual LLVM module under `--emit llvm-ir`; under `test`, a verdict per `@test` function on
   stdout and exit status 0 only when every test passed;
@@ -111,6 +112,14 @@ checked by `mlir-backend`, which splices it into a pass pipeline. Unset, it is `
 (`DEFAULT_GPU_CHIP`): NVIDIA kernels ship as PTX the driver JITs for any newer GPU, so the floor
 is what matters. AMD gets no default, because a code object runs on exactly its chip. The
 vendor also reaches the LLVM backend, since a `.to(Device::GPU(0))` links the GPU runtime.
+
+### `--target-cpu`
+`--target-cpu` is parsed by `llvm_backend::TargetCpu::parse` (a clap value parser), so an unknown
+name is a CLI error with status 2. `BuildArgs::target()` bundles it with the GPU into `Target`,
+which `compile_file`, `run_file` and `test_file` take. The CPU reaches `mlir_backend::lower_for_link`
+as `vector_bytes()` and every `llvm_backend` entry point as itself. Unset, it is
+`TargetCpu::default()`: `x86-64-v3` on x86-64, `generic` elsewhere. `check` builds nothing, so it
+takes no target.
 
 ### `--emit`
 `--emit obj` stops the pipeline one step earlier and writes the object file to the output path

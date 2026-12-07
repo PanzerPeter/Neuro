@@ -78,8 +78,10 @@ pub(crate) fn build_body<'c>(
     // A compound assignment writes a buffer in place and a traversal calls back into the
     // LLVM backend's code, neither of which a GPU body can do: a device runs both as
     // per-thread launchers of its own.
-    if side == Side::Host {
-        if let Some((region, sites)) = build_compound(context, location, function, overflow)? {
+    if let Side::Host(_) = side {
+        if let Some((region, sites)) =
+            build_compound(context, location, function, (overflow, side))?
+        {
             return Ok(Some((region, sites, Vec::new())));
         }
         if let Some((region, sites)) = build_traversal(context, location, function)? {

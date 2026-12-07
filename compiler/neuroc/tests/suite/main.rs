@@ -162,6 +162,7 @@ mod structs;
 mod supertraits;
 mod system_io;
 mod tail_if_return;
+mod target_cpu;
 mod tensor_apply;
 mod tensor_casts_positions;
 mod tensor_compound_assign;

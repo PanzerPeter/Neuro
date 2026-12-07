@@ -6,7 +6,7 @@ Emit native object code, or the textual LLVM module behind it, from the typed Ne
 ## Entry Point
 - Type: Library function
 - Input: `program: &neuro_hir::HirProgram, optimization: OptimizationLevelSetting,
-  sources: &shared_types::SourceMap, external: &[ExternalBodies], gpu: GpuVendor`
+  sources: &shared_types::SourceMap, external: &[ExternalBodies], gpu: GpuVendor, cpu: &TargetCpu`
 - Output: `Result<Vec<u8>, CodegenError>` from `compile`, or `Result<String, CodegenError>`
   from `compile_to_ir`, which prints the module instead of selecting instructions. `CodegenResult<T>`
   is the exported alias for `Result<T, CodegenError>`
@@ -38,6 +38,20 @@ an empty one and links nothing.
 `gpu` (`Nvidia` or `Amd`) is the GPU `external`'s device bodies were built for. It picks the
 GPU runtime linked (see below) and the DLPack device type a device tensor reports, and changes
 nothing in a program that never reaches a GPU.
+
+`cpu` is the CPU host code is compiled for (`target_cpu.rs`). `TargetCpu::parse` takes `generic`,
+`native` (LLVM's host CPU name and feature string), or an x86-64 CPU from `X86_CPUS`, a table
+generated from `llc -mcpu=help` and `clang -march=<cpu> -dM -E` that belongs to the LLVM pin. A
+non-x86-64 host takes `generic` and `native` only. `TargetCpu::default()` is `x86-64-v3` on x86-64
+and `generic` elsewhere. The name and feature string build every `TargetMachine`
+(`host_target_machine`), the program's and the one that optimizes linked host bodies.
+`vector_bytes()` (64 with AVX-512, 32 with AVX, else 16) is what `neuroc` passes to
+`mlir_backend::lower_for_link` to size its register block. A CPU past the baseline gets a start-up
+check, `link_cpu_check`: textual IR defining `__neuro_cpu_check`, a `llvm.global_ctors` entry at
+priority 0, which reads CPUID leaves 1, 7 and `0x80000001` (and `XCR0` through `xgetbv` when AVX
+state is needed) and compares them with the masks of the `CHECKED` features the CPU has. It is
+built with `"target-cpu"="x86-64"` so it runs on any x86-64 CPU, and on a mismatch it writes a
+`panic:` line with `write` and calls `abort`.
 
 `sources` holds every file of the program in the one offset space its spans share, kept solely
 to render `file:line:col` in panic-family runtime diagnostics: a span resolves to the file it
@@ -1835,7 +1849,7 @@ the reference the unit tests check against a search over every code; the MLIR ba
 `tensor_fp8.rs` computes the same functions for tensors.
 
 ## Soft-Float ABI
-On generic x86-64, LLVM lowers `fpext` / `fptrunc` on `half` / `bfloat` (and f16/bf16
+On x86-64 without F16C (`--target-cpu generic`, say), LLVM lowers `fpext` / `fptrunc` on `half` / `bfloat` (and f16/bf16
 comparisons, which widen to f32 first) to runtime calls: `__extendhfsf2`, `__truncsfhf2`,
 `__truncdfhf2`, `__truncsfbf2`, `__truncdfbf2`. Linux and macOS get these from libgcc/compiler-rt
 (linked by the `cc` driver), but the Windows linkers (clang → lld-link → MSVC) link no such

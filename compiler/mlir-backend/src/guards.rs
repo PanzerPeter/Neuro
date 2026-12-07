@@ -74,9 +74,13 @@ pub enum Overflow {
 /// backend's code and write a `&mut` buffer in place; a device body is launched on a GPU,
 /// where neither is possible, and its compound assignments and traversals are per-thread
 /// launchers of their own.
+/// The vector register of the baseline every 64-bit host has: SSE2 or NEON.
+pub(crate) const BASELINE_VECTOR_BYTES: u64 = 16;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
-    Host,
+    /// The CPU, whose vector registers are this many bytes wide.
+    Host(u64),
     /// A GPU, with the matrix units its chip has.
     Device(MatrixUnits),
 }

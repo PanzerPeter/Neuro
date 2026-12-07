@@ -765,8 +765,12 @@ mod tests {
         if let HirItem::Function(function) = &mut fallback.items[0] {
             function.target = HirTarget::GpuOrHost;
         }
-        let cpu =
-            lower_for_link(&fallback, crate::Overflow::Checked).expect("the CPU path should lower");
+        let cpu = lower_for_link(
+            &fallback,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the CPU path should lower");
 
         assert_eq!(gpu.functions, [("f".into(), "__neuro_gpu_f".into())]);
         assert_eq!(cpu.functions, [("f".into(), "__neuro_mlir_f".into())]);
@@ -1025,8 +1029,12 @@ mod tests {
 
         let gpu = lower_for_gpu(&program, &nvidia(), crate::Overflow::Checked)
             .expect("the GPU path should lower");
-        let cpu =
-            lower_for_link(&program, crate::Overflow::Checked).expect("the CPU path should lower");
+        let cpu = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the CPU path should lower");
         assert_eq!(
             gpu.functions,
             [

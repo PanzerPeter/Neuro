@@ -589,8 +589,11 @@ mod tests {
     fn the_natural_layout_matches_the_targets_data_layout() {
         let context = LLVMContext::create();
         let mapper = TypeMapper::new(&context);
-        let (machine, _) = crate::host_target_machine(crate::OptimizationLevelSetting::O0)
-            .expect("the host has a target machine");
+        let (machine, _) = crate::host_target_machine(
+            crate::OptimizationLevelSetting::O0,
+            &crate::TargetCpu::default(),
+        )
+        .expect("the host has a target machine");
         let data = machine.get_target_data();
         let i32_ty = context.i32_type();
         let ptr = context.ptr_type(inkwell::AddressSpace::default());

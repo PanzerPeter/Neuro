@@ -37,7 +37,7 @@ pub(crate) fn build_compound<'c>(
     context: &'c Context,
     location: Location<'c>,
     function: &HirFunction,
-    overflow: Overflow,
+    (overflow, side): (Overflow, Side),
 ) -> Result<Option<(Region<'c>, Vec<Guard>)>, MlirError> {
     let [
         HirStmt::TensorCompoundAssign {
@@ -94,13 +94,7 @@ pub(crate) fn build_compound<'c>(
     }
     let block = Block::new(&slots);
     let sites = {
-        let lowering = Lowering::new(
-            context,
-            location,
-            &block,
-            (function.target, Side::Host),
-            overflow,
-        );
+        let lowering = Lowering::new(context, location, &block, (function.target, side), overflow);
         let element_type = map_type(context, element)?;
         let body = Block::new(&[(element_type, location), (element_type, location)]);
         let rank = shape.len();
@@ -242,7 +236,10 @@ mod tests {
         let (module, (linked, guards)) = build_linkable_module(
             &context,
             program,
-            (crate::Overflow::Checked, Side::Host),
+            (
+                crate::Overflow::Checked,
+                Side::Host(crate::guards::BASELINE_VECTOR_BYTES),
+            ),
             &|_| true,
         )
         .expect("the body builds");

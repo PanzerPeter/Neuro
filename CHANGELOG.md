@@ -11,6 +11,19 @@ means.
 
 ## [Unreleased]
 
+## [5.68.0] - 2026-12-07
+
+### Added
+
+- `--target-cpu <CPU>` on `compile`, `run` and `test` picks the CPU host code is built for:
+  `generic`, `native`, or a CPU LLVM names, such as `x86-64-v4` or `znver4`. An unknown name is
+  refused with exit status 2. On x86-64 the default is now `x86-64-v3` (AVX2, FMA) instead of the
+  SSE2 baseline, and a host contraction's register block is sized from the target's vector
+  registers, so `@` and `einsum` use twice the lanes by default and four times under AVX-512.
+  Results do not change. A binary built past the baseline checks its CPU before `main` and stops
+  with a `panic:` naming the CPU it was built for instead of crashing on an illegal instruction.
+  Use `--target-cpu generic` for a binary that runs on every x86-64 CPU.
+
 ## [5.67.0] - 2026-12-06
 
 ### Added

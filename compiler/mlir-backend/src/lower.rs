@@ -1,7 +1,7 @@
 use crate::{
     context::new_context,
     errors::MlirError,
-    guards::{Element, Guard, Overflow, Side},
+    guards::{BASELINE_VECTOR_BYTES, Element, Guard, Overflow, Side},
     tensor_arithmetic, tensor_mma,
 };
 
@@ -79,7 +79,7 @@ pub(crate) fn build_module<'c>(
                     context,
                     location,
                     function,
-                    (Overflow::Checked, Side::Host),
+                    (Overflow::Checked, Side::Host(BASELINE_VECTOR_BYTES)),
                 )? {
                     Some((region, ..)) => define_function(
                         context,
@@ -181,7 +181,7 @@ pub(crate) fn build_linkable_module<'c>(
             tensor_mma::declare(context, &module, helper)?;
         }
         let prefix = match side {
-            Side::Host => LINKED_SYMBOL_PREFIX,
+            Side::Host(_) => LINKED_SYMBOL_PREFIX,
             Side::Device(_) => DEVICE_SYMBOL_PREFIX,
         };
         let symbol = format!("{prefix}{}", function.name);

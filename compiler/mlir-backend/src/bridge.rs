@@ -148,12 +148,16 @@ pub struct LinkableBodies {
 /// the parameters, naming a buffer the caller allocated; the function returns
 /// nothing. Wrapping each in a Neuro-ABI function is the caller's side.
 ///
+/// `vector_bytes` is the width of the target CPU's vector registers, which sizes the
+/// register block a contraction is tiled into.
+///
 /// # Errors
 ///
 /// As [`translate_to_llvm_ir`].
 pub fn lower_for_link(
     program: &HirProgram,
     overflow: Overflow,
+    vector_bytes: u64,
 ) -> Result<LinkableBodies, MlirError> {
     let admit = |function: &HirFunction| {
         matches!(
@@ -171,8 +175,12 @@ pub fn lower_for_link(
         });
     }
     let context = new_context();
-    let (mut module, (functions, guards)) =
-        build_linkable_module(&context, program, (overflow, Side::Host), &admit)?;
+    let (mut module, (functions, guards)) = build_linkable_module(
+        &context,
+        program,
+        (overflow, Side::Host(vector_bytes)),
+        &admit,
+    )?;
     if functions.is_empty() {
         return Ok(LinkableBodies {
             llvm_ir: String::new(),
@@ -194,7 +202,7 @@ pub fn lower_for_link(
         })
         .map(|(_, symbol)| symbol.as_str())
         .collect();
-    schedule::apply(&context, &module, Side::Host)?;
+    schedule::apply(&context, &module, Side::Host(vector_bytes))?;
     convert_to_llvm_dialect(&context, &mut module)?;
     let llvm_ir = translate_finishing(std::slice::from_ref(&module), &|llvm_module| {
         for symbol in &exclusive {
@@ -634,6 +642,7 @@ pub(crate) mod tests {
                 tensor(shape),
             ),
             crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
         )
         .expect("a float body should lower for linking");
 
@@ -668,6 +677,7 @@ pub(crate) mod tests {
                 ty,
             ),
             crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
         )
         .expect("borrowed operands should lower for linking");
 
@@ -690,8 +700,12 @@ pub(crate) mod tests {
 
     #[test]
     fn an_integer_body_links_with_its_overflow_check_on_the_debug_tier() {
-        let bodies = lower_for_link(&integer_program(BinaryOp::Add), crate::Overflow::Checked)
-            .expect("an integer body lowers");
+        let bodies = lower_for_link(
+            &integer_program(BinaryOp::Add),
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("an integer body lowers");
         assert_eq!(bodies.functions.len(), 1, "{}", bodies.llvm_ir);
         let overflow = crate::Guard {
             kind: crate::GuardKind::Overflow,
@@ -708,8 +722,12 @@ pub(crate) mod tests {
             bodies.llvm_ir
         );
 
-        let release = lower_for_link(&integer_program(BinaryOp::Add), crate::Overflow::Wrapping)
-            .expect("an integer body lowers");
+        let release = lower_for_link(
+            &integer_program(BinaryOp::Add),
+            crate::Overflow::Wrapping,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("an integer body lowers");
         assert!(release.guards.is_empty(), "{:?}", release.guards);
         assert!(
             !release.llvm_ir.contains("with.overflow") && release.llvm_ir.contains("add i32"),
@@ -723,14 +741,19 @@ pub(crate) mod tests {
         let release = lower_for_link(
             &integer_program(BinaryOp::Divide),
             crate::Overflow::Wrapping,
+            crate::guards::BASELINE_VECTOR_BYTES,
         )
         .expect("an integer division lowers");
         let kinds: Vec<_> = release.guards[0].1.iter().map(|guard| guard.kind).collect();
         assert_eq!(kinds, vec![crate::GuardKind::DivisionByZero]);
         assert!(release.llvm_ir.contains("sdiv i32"), "{}", release.llvm_ir);
 
-        let debug = lower_for_link(&integer_program(BinaryOp::Divide), crate::Overflow::Checked)
-            .expect("an integer division lowers");
+        let debug = lower_for_link(
+            &integer_program(BinaryOp::Divide),
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("an integer division lowers");
         let kinds: Vec<_> = debug.guards[0].1.iter().map(|guard| guard.kind).collect();
         assert_eq!(
             kinds,
@@ -753,8 +776,12 @@ pub(crate) mod tests {
             Span::new(0, 0),
         ))];
 
-        let bodies = lower_for_link(&program, crate::Overflow::Checked)
-            .expect("the program should still lower");
+        let bodies = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the program should still lower");
         assert!(bodies.functions.is_empty(), "{}", bodies.llvm_ir);
     }
 
@@ -774,8 +801,12 @@ pub(crate) mod tests {
         };
         function.body.push(HirStmt::Expr(value));
 
-        let bodies = lower_for_link(&program, crate::Overflow::Checked)
-            .expect("a tail expression should lower");
+        let bodies = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("a tail expression should lower");
         assert_eq!(bodies.functions.len(), 1, "{}", bodies.llvm_ir);
         assert!(bodies.llvm_ir.contains("fsub float"), "{}", bodies.llvm_ir);
     }

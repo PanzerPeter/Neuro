@@ -21,7 +21,7 @@ caches.
 - `translate_to_llvm_ir(&HirProgram) -> Result<String, MlirError>`: the same module carried on
   through a bufferization and conversion pipeline into the `llvm` dialect, translated into an
   inkwell LLVM module, LLVM-verified, and returned as textual LLVM IR.
-- `lower_for_link(&HirProgram, Overflow) -> Result<LinkableBodies, MlirError>`: the driver's
+- `lower_for_link(&HirProgram, Overflow, vector_bytes: u64) -> Result<LinkableBodies, MlirError>`: the driver's
   entry. The host body of every outlined function (`HirTarget::FollowsOperands` or
   `HostOperation`) and of every `@gpu(fallback: true)` function's host copy, each defined as
   `__neuro_mlir_<function>`, carried through the same pipeline and returned as LLVM IR with its
@@ -526,7 +526,10 @@ and narrows each result element once at the end, so it is tagged as the `f32` co
 `lower_for_link` and `lower_for_gpu` call `schedule::apply` on the module they lower, before
 bufferization: it reads the distinct tags back with a walk, writes one transform-dialect script
 and runs it through `mlirTransformApplyNamedSequence` (melior wraps no interpreter). On the host
-the result axes tile into a register block of 4 rows by 64 bytes of columns (`tile_using_for`),
+the result axes tile into a register block of 4 rows by 4 vector registers of columns
+(`tile_using_for`), a register being `lower_for_link`'s `vector_bytes`, carried as
+`Side::Host(vector_bytes)` (paths with no target CPU, such as `lower_program`, use the 16-byte
+`BASELINE_VECTOR_BYTES`),
 each contracted letter gets a loop of step 1 outside the block, an axis the block does not divide
 is peeled, every block vectorizes, and `hoist_loop_invariant_subsets` lifts the accumulator into
 the contracted loops' iteration arguments, so it stays in registers. On a GPU the block is up to 4

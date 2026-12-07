@@ -1,5 +1,5 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use llvm_backend::{GpuVendor, OptimizationLevelSetting, compile};
+use llvm_backend::{GpuVendor, OptimizationLevelSetting, TargetCpu, compile};
 
 fn build_source(name: &str) -> &'static str {
     match name {
@@ -64,6 +64,7 @@ fn bench_codegen(c: &mut Criterion) {
                     &sources,
                     &[],
                     GpuVendor::Nvidia,
+                    &TargetCpu::default(),
                 );
                 assert!(
                     result.is_ok(),

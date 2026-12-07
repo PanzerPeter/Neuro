@@ -146,10 +146,10 @@ pub(crate) fn build_sort<'c, 'a>(
         axis: *axis,
     };
     let order = match (lowering.side, compared) {
-        (Side::Host, Element::Signed(bits) | Element::Unsigned(bits)) => {
+        (Side::Host(_), Element::Signed(bits) | Element::Unsigned(bits)) => {
             host::host_order(context, location, block, &runs, Some(bits))?
         }
-        (Side::Host, _) => host::host_order(context, location, block, &runs, None)?,
+        (Side::Host(_), _) => host::host_order(context, location, block, &runs, None)?,
         _ => merge_order(context, location, block, &runs)?,
     };
     let mut results = Vec::with_capacity(outputs.len());
@@ -897,7 +897,10 @@ mod tests {
         let (module, _) = build_linkable_module(
             &context,
             program,
-            (crate::Overflow::Checked, Side::Host),
+            (
+                crate::Overflow::Checked,
+                Side::Host(crate::guards::BASELINE_VECTOR_BYTES),
+            ),
             &|_| true,
         )
         .expect("the host module builds");
@@ -1001,8 +1004,12 @@ mod tests {
     #[test]
     fn the_cpu_path_computes_every_selection() {
         let program = floats("    val s = g.sort()\n    val (v, i) = g.topk(3)");
-        let bodies =
-            lower_for_link(&program, crate::Overflow::Checked).expect("the CPU path lowers");
+        let bodies = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the CPU path lowers");
         assert_eq!(bodies.functions.len(), 2, "{:?}", bodies.functions);
     }
 
@@ -1012,8 +1019,12 @@ mod tests {
             "val m: Tensor<u64, [2, 3, 400]> = Tensor::ones()",
             "    val s = g.argsort(2)\n    val (v, i) = g.topk(5)\n    val d = g.sort(1)",
         );
-        let bodies =
-            lower_for_link(&program, crate::Overflow::Checked).expect("the CPU path lowers");
+        let bodies = lower_for_link(
+            &program,
+            crate::Overflow::Checked,
+            crate::guards::BASELINE_VECTOR_BYTES,
+        )
+        .expect("the CPU path lowers");
         assert_eq!(bodies.functions.len(), 3, "{:?}", bodies.functions);
     }
 

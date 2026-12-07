@@ -566,6 +566,7 @@ pub(crate) fn link_external_bodies<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     bodies: &ExternalBodies,
+    cpu: &crate::TargetCpu,
 ) -> CodegenResult<()> {
     let parsed = parse_ir(context, &bodies.llvm_ir, "external bodies")?;
     // A host body is the program's tensor arithmetic, so it is optimized whatever `-O` the
@@ -573,7 +574,8 @@ pub(crate) fn link_external_bodies<'ctx>(
     // nothing here licenses reassociating float arithmetic, and its checks are code of its
     // own.
     if bodies.memory == BodyMemory::Host {
-        let (machine, triple) = crate::host_target_machine(crate::OptimizationLevelSetting::O2)?;
+        let (machine, triple) =
+            crate::host_target_machine(crate::OptimizationLevelSetting::O2, cpu)?;
         parsed.set_data_layout(&machine.get_target_data().get_data_layout());
         parsed.set_triple(&triple);
         parsed
@@ -741,7 +743,7 @@ mod tests {
             OptimizationLevelSetting::O0,
             &crate::tests::source_map("external.nr", source),
             external,
-            gpu,
+            (gpu, &crate::TargetCpu::default()),
             None,
         )
         .expect("a module with linked bodies should build and verify");
@@ -960,7 +962,7 @@ mod tests {
             OptimizationLevelSetting::O0,
             &crate::tests::source_map("kernel.nr", KERNEL),
             &external,
-            GpuVendor::Nvidia,
+            (GpuVendor::Nvidia, &crate::TargetCpu::default()),
             None,
         )
         .expect("a module with a kernel launcher should build and verify")
@@ -1058,7 +1060,7 @@ mod tests {
             OptimizationLevelSetting::O0,
             &crate::tests::source_map("plain.nr", source),
             &[],
-            GpuVendor::Nvidia,
+            (GpuVendor::Nvidia, &crate::TargetCpu::default()),
             None,
         )
         .expect("the module should build and verify");
@@ -1289,7 +1291,7 @@ enum ParseError { Empty, Invalid, OutOfRange }
                 OptimizationLevelSetting::O0,
                 &crate::tests::source_map("checked.nr", SOURCE),
                 &[external],
-                GpuVendor::Nvidia,
+                (GpuVendor::Nvidia, &crate::TargetCpu::default()),
                 None,
             )
             .expect("a checked body links")

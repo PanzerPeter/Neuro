@@ -52,8 +52,8 @@ const VECTORIZE: &str = "neuro.vectorize";
 
 const HOST_ROWS: u64 = 4;
 
-/// The bytes of columns a host block spans: four 16-byte registers a row.
-const HOST_ROW_BYTES: u64 = 64;
+/// The vector registers of columns a host block spans in a row.
+const HOST_ROW_REGISTERS: u64 = 4;
 
 /// The largest block edge a GPU thread computes, on each of the two innermost axes.
 const DEVICE_EDGE: u64 = 4;
@@ -86,7 +86,10 @@ fn plan(side: Side, (extents, parallel): (&[u64], usize), element: &HirType) -> 
         return None;
     }
     let block = match side {
-        Side::Host => [HOST_ROWS, HOST_ROW_BYTES / element_bytes(element)],
+        Side::Host(vector_bytes) => [
+            HOST_ROWS,
+            HOST_ROW_REGISTERS * vector_bytes / element_bytes(element),
+        ],
         Side::Device(_) => [DEVICE_EDGE, DEVICE_EDGE],
     };
     // The block covers the innermost result axes; a rank-1 result takes its columns, the
@@ -102,7 +105,7 @@ fn plan(side: Side, (extents, parallel): (&[u64], usize), element: &HirType) -> 
                 return 1;
             };
             match side {
-                Side::Host => block[edge].min(extent),
+                Side::Host(_) => block[edge].min(extent),
                 Side::Device(_) => (1..=block[edge].min(extent))
                     .rev()
                     .find(|edge| extent % edge == 0)
@@ -248,7 +251,7 @@ fn script(schedules: &[Schedule], side: Side) -> String {
             },
         );
         match side {
-            Side::Host => {
+            Side::Host(_) => {
                 let _ = writeln!(
                     text,
                     "%block{index}, %loop{index}:{tiled_loops} = transform.structured.tile_using_for %op{index} tile_sizes [{tiles}] : ({ANY}) -> ({ANY}, {loops})",
@@ -322,18 +325,23 @@ mod tests {
     }
 
     #[test]
-    fn a_host_block_is_four_rows_of_sixty_four_bytes_peeled_where_it_does_not_divide() {
-        let f32_product = plan(Side::Host, (&[37, 45, 19], 2), &HirType::F32);
+    fn a_host_block_is_four_rows_of_four_registers_peeled_where_it_does_not_divide() {
+        let f32_product = plan(Side::Host(16), (&[37, 45, 19], 2), &HirType::F32);
         assert_eq!(f32_product, schedule(&[4, 16, 0], &[0, 1]));
-        let f64_product = plan(Side::Host, (&[64, 64, 9], 2), &HirType::F64);
+        let f64_product = plan(Side::Host(16), (&[64, 64, 9], 2), &HirType::F64);
         assert_eq!(f64_product, schedule(&[4, 8, 0], &[]));
+        // A 32-byte AVX register doubles the columns, a 64-byte AVX-512 one doubles them again.
+        let avx = plan(Side::Host(32), (&[37, 45, 19], 2), &HirType::F32);
+        assert_eq!(avx, schedule(&[4, 32, 0], &[0, 1]));
+        let avx512 = plan(Side::Host(64), (&[64, 64, 9], 2), &HirType::F64);
+        assert_eq!(avx512, schedule(&[4, 32, 0], &[]));
     }
 
     #[test]
     fn a_rank_one_result_blocks_its_columns_and_leading_axes_stay_single() {
-        let vector = plan(Side::Host, (&[100, 7], 1), &HirType::F32);
+        let vector = plan(Side::Host(16), (&[100, 7], 1), &HirType::F32);
         assert_eq!(vector, schedule(&[16, 0], &[0]));
-        let batched = plan(Side::Host, (&[3, 8, 32, 5, 6], 3), &HirType::I32);
+        let batched = plan(Side::Host(16), (&[3, 8, 32, 5, 6], 3), &HirType::I32);
         assert_eq!(batched, schedule(&[1, 4, 16, 0, 0], &[]));
     }
 
@@ -365,16 +373,16 @@ mod tests {
 
     #[test]
     fn contractions_without_a_reduction_are_not_blocked() {
-        assert_eq!(plan(Side::Host, (&[64, 64], 2), &HirType::F32), None);
+        assert_eq!(plan(Side::Host(16), (&[64, 64], 2), &HirType::F32), None);
     }
 
     #[test]
     fn every_script_parses() {
         let context = new_context();
         let host = [
-            plan(Side::Host, (&[37, 45, 19], 2), &HirType::F32),
-            plan(Side::Host, (&[3, 8, 32, 5, 6], 3), &HirType::I32),
-            plan(Side::Host, (&[100, 7], 1), &HirType::F64),
+            plan(Side::Host(16), (&[37, 45, 19], 2), &HirType::F32),
+            plan(Side::Host(16), (&[3, 8, 32, 5, 6], 3), &HirType::I32),
+            plan(Side::Host(16), (&[100, 7], 1), &HirType::F64),
         ];
         let device = [
             plan(
@@ -389,7 +397,7 @@ mod tests {
             ),
         ];
         for (side, plans) in [
-            (Side::Host, Vec::from(host)),
+            (Side::Host(16), Vec::from(host)),
             (Side::Device(MatrixUnits::None), Vec::from(device)),
         ] {
             let count = plans.len();

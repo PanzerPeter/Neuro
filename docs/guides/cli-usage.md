@@ -48,6 +48,7 @@ neuroc compile <file.nr> [options]
 - `-O, --optimization <0-3>`: optimization level, default `0`. See [Optimization levels](#optimization-levels).
 - `--emit <exe|obj|llvm-ir>`: artifact to write, default `exe`. See [Emitting an object file](#emitting-an-object-file) and [Emitting LLVM IR](#emitting-llvm-ir).
 - `--gpu-arch <CHIP>`: the GPU that `@gpu` kernels and `Device::GPU` tensors are built for, default `sm_60`. See [Choosing a GPU](#choosing-a-gpu). `run` takes it too.
+- `--target-cpu <CPU>`: the CPU host code is built for, default `x86-64-v3` on x86-64. See [Choosing a CPU](#choosing-a-cpu). `run` and `test` take it too.
 
 ```bash
 neuroc compile examples/basics/hello.nr                 # writes examples/basics/hello
@@ -69,6 +70,17 @@ neuroc compile --gpu-arch gfx90a model.nr    # an MI200-series GPU
 ```
 
 Compiling for AMD needs ROCm, because the code object is linked with ROCm's `ld.lld` (see [`ROCM_PATH`](#rocm_path)). Without it the compile fails and says so. Running needs the HIP runtime and a GPU of that architecture. A program that only moves tensors with `.to(Device::GPU(0))` links the same runtime, so the flag matters for it too. A chip name with neither prefix is refused by `neuroc`, and a chip LLVM 23 has no processor for is refused by the MLIR lowering (`unknown GPU chip`).
+
+#### Choosing a CPU
+
+`--target-cpu` names the CPU host code is compiled for. On x86-64 the default is `x86-64-v3`: AVX2 and FMA, which every x86-64 CPU since about 2015 has. `generic` builds for the baseline every x86-64 CPU runs (SSE2), `native` for the CPU `neuroc` runs on, and any other name is a CPU LLVM knows, such as `x86-64-v4`, `skylake` or `znver4`. Other names are refused with exit status `2`. On other hosts only `generic` and `native` are accepted, and the default is `generic`.
+
+```bash
+neuroc compile --target-cpu native model.nr     # this machine, AVX-512 where it has it
+neuroc compile --target-cpu generic model.nr    # any x86-64 CPU
+```
+
+The choice changes speed but not results: tensor loops use the target's vector registers, but each result element is computed in the same order on every target. An x86-64 binary built for more than the baseline checks the CPU at start, and on one that lacks a feature it was built for it stops before `main` with ``panic: this program was built for the `x86-64-v3` CPU, and this CPU lacks a feature it uses`` instead of crashing on an illegal instruction.
 
 #### Emitting an object file
 

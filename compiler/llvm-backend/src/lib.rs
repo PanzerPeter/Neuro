@@ -5,10 +5,12 @@
 mod codegen;
 mod errors;
 mod softfloat;
+mod target_cpu;
 mod type_mapping;
 mod types;
 
 pub use errors::{CodegenError, CodegenResult};
+pub use target_cpu::TargetCpu;
 
 use inkwell::OptimizationLevel as LlvmOptimizationLevel;
 use inkwell::context::Context as LLVMContext;
@@ -136,13 +138,15 @@ pub enum GpuVendor {
 /// * `external` - Bodies another backend computed, linked in place of this one's; each
 ///   set names where its buffers live, and a function may appear in at most one
 /// * `gpu` - The GPU `external`'s device bodies were built for, and device tensors live on
+/// * `cpu` - The CPU host code is compiled for; a binary built past the baseline checks at
+///   start that it runs on a CPU with the features it uses
 ///
 /// # Examples
 ///
 /// ```
 /// use syntax_parsing::parse;
 /// use hir_lowering::lower_program;
-/// use llvm_backend::{compile, GpuVendor, OptimizationLevelSetting};
+/// use llvm_backend::{compile, GpuVendor, OptimizationLevelSetting, TargetCpu};
 /// use shared_types::SourceMap;
 ///
 /// let source = "func add(a: i32, b: i32) -> i32 { return a + b }";
@@ -150,8 +154,9 @@ pub enum GpuVendor {
 /// let base = sources.add("example.nr".to_string(), source.to_string());
 /// let ast = syntax_parsing::parse_at(source, base).unwrap();
 /// let hir = lower_program(&ast).unwrap();
+/// let cpu = TargetCpu::default();
 /// let object_code =
-///     compile(&hir, OptimizationLevelSetting::O2, &sources, &[], GpuVendor::Nvidia)
+///     compile(&hir, OptimizationLevelSetting::O2, &sources, &[], GpuVendor::Nvidia, &cpu)
 ///         .unwrap();
 /// ```
 pub fn compile(
@@ -160,6 +165,7 @@ pub fn compile(
     sources: &SourceMap,
     external: &[ExternalBodies],
     gpu: GpuVendor,
+    cpu: &TargetCpu,
 ) -> CodegenResult<Vec<u8>> {
     let context = LLVMContext::create();
     let codegen_ctx = build_module(
@@ -168,11 +174,11 @@ pub fn compile(
         optimization,
         sources,
         external,
-        gpu,
+        (gpu, cpu),
         None,
     )?;
     export_root_functions(&codegen_ctx, program)?;
-    emit_object_code(&codegen_ctx, optimization, Exports::All)
+    emit_object_code(&codegen_ctx, optimization, cpu, Exports::All)
 }
 
 /// Compile a typed HIR program to object code that is linked straight into an executable.
@@ -189,6 +195,7 @@ pub fn compile_executable(
     sources: &SourceMap,
     external: &[ExternalBodies],
     gpu: GpuVendor,
+    cpu: &TargetCpu,
 ) -> CodegenResult<Vec<u8>> {
     let context = LLVMContext::create();
     let codegen_ctx = build_module(
@@ -197,10 +204,10 @@ pub fn compile_executable(
         optimization,
         sources,
         external,
-        gpu,
+        (gpu, cpu),
         None,
     )?;
-    emit_object_code(&codegen_ctx, optimization, Exports::Main)
+    emit_object_code(&codegen_ctx, optimization, cpu, Exports::Main)
 }
 
 /// Compile a typed HIR program to object code whose entry point runs one test.
@@ -217,6 +224,7 @@ pub fn compile_tests(
     sources: &SourceMap,
     external: &[ExternalBodies],
     gpu: GpuVendor,
+    cpu: &TargetCpu,
     tests: &[String],
 ) -> CodegenResult<Vec<u8>> {
     let context = LLVMContext::create();
@@ -226,10 +234,10 @@ pub fn compile_tests(
         optimization,
         sources,
         external,
-        gpu,
+        (gpu, cpu),
         Some(tests),
     )?;
-    emit_object_code(&codegen_ctx, optimization, Exports::Main)
+    emit_object_code(&codegen_ctx, optimization, cpu, Exports::Main)
 }
 
 /// Compile a typed HIR program to textual LLVM IR.
@@ -244,6 +252,7 @@ pub fn compile_to_ir(
     sources: &SourceMap,
     external: &[ExternalBodies],
     gpu: GpuVendor,
+    cpu: &TargetCpu,
 ) -> CodegenResult<String> {
     let context = LLVMContext::create();
     let codegen_ctx = build_module(
@@ -252,13 +261,13 @@ pub fn compile_to_ir(
         optimization,
         sources,
         external,
-        gpu,
+        (gpu, cpu),
         None,
     )?;
     export_root_functions(&codegen_ctx, program)?;
     // The target machine is built for its data layout and triple as much as for the
     // passes: IR without them is re-interpreted against the consumer's defaults.
-    let (target_machine, target_triple) = host_target_machine(optimization)?;
+    let (target_machine, target_triple) = host_target_machine(optimization, cpu)?;
     optimize_module(
         &codegen_ctx,
         &target_machine,
@@ -279,7 +288,7 @@ fn build_module<'ctx>(
     optimization: OptimizationLevelSetting,
     sources: &SourceMap,
     external: &[ExternalBodies],
-    gpu: GpuVendor,
+    (gpu, cpu): (GpuVendor, &TargetCpu),
     tests: Option<&[String]>,
 ) -> CodegenResult<CodegenContext<'ctx>> {
     let items: &[HirItem] = &program.items;
@@ -635,8 +644,10 @@ fn build_module<'ctx>(
             codegen_ctx.context,
             &codegen_ctx.module,
             bodies,
+            cpu,
         )?;
     }
+    target_cpu::link_cpu_check(codegen_ctx.context, &codegen_ctx.module, cpu)?;
     // A device body brings the runtime, and so does a tensor transfer in a program with none.
     if codegen_ctx.requires_gpu_runtime() {
         codegen::external_bodies::link_gpu_runtime(
@@ -702,12 +713,14 @@ impl OptimizationLevelSetting {
     }
 }
 
-/// Build the target machine for the host, at `optimization`'s backend level.
+/// Build the target machine for the host's architecture and `cpu`, at `optimization`'s
+/// backend level.
 ///
 /// Split out of `emit_object_code` so `optimize_module` can be driven directly by the
 /// tests that assert on the IR the pipeline produces.
 pub(crate) fn host_target_machine(
     optimization: OptimizationLevelSetting,
+    cpu: &TargetCpu,
 ) -> CodegenResult<(
     inkwell::targets::TargetMachine,
     inkwell::targets::TargetTriple,
@@ -722,8 +735,8 @@ pub(crate) fn host_target_machine(
     let target_machine = target
         .create_target_machine(
             &target_triple,
-            "generic",
-            "",
+            cpu.name(),
+            cpu.features(),
             optimization.to_llvm(),
             // PIC relocation model is required so the emitted object can be linked into
             // a PIE executable (the default on modern Linux distributions). RelocMode::Default
@@ -944,9 +957,10 @@ fn optimize_module(
 fn emit_object_code(
     codegen_ctx: &CodegenContext<'_>,
     optimization: OptimizationLevelSetting,
+    cpu: &TargetCpu,
     exports: Exports,
 ) -> CodegenResult<Vec<u8>> {
-    let (target_machine, target_triple) = host_target_machine(optimization)?;
+    let (target_machine, target_triple) = host_target_machine(optimization, cpu)?;
     optimize_module(
         codegen_ctx,
         &target_machine,

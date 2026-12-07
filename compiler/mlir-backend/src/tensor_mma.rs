@@ -1,7 +1,7 @@
 // A half-precision or FP8 `@` on an NVIDIA GPU whose chip has the warp-level matrix units
-// (`mma.sync`): `f16` and `bf16` from sm_80, FP8 from sm_89. §4.12 lets such a product add the
-// products of one k-step in the order and at the precision the hardware chooses, so it is the
-// one contraction a tensor core may compute; `f32` and `f64` never come here.
+// (`mma.sync`): `f16` and `bf16` from sm_80, FP8 from sm_89. The language lets such a product
+// add the products of one k-step in the order and at the precision the hardware chooses, so it
+// is the one contraction a tensor core may compute; `f32` and `f64` never come here.
 //
 // The kernel is written out as MLIR text, one per operand shape, and called from the body like
 // a library routine: the operands' buffers and a fresh result buffer are handed to a private
@@ -127,7 +127,7 @@ impl Format {
     }
 
     /// The product's element: a half product is rounded back to its own type, an FP8 one is
-    /// an `f32` (§4.3).
+    /// an `f32`.
     fn result(self) -> &'static str {
         match self.fp8() {
             true => "f32",

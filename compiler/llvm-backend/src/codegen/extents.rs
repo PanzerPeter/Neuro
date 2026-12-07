@@ -378,7 +378,7 @@ mod tests {
             OptimizationLevelSetting::O0,
             &source_map("extents.nr", ""),
             external,
-            GpuVendor::Nvidia,
+            (GpuVendor::Nvidia, &crate::TargetCpu::default()),
             None,
         )
         .expect("a hand-built module should lower");
@@ -789,7 +789,7 @@ mod tests {
             OptimizationLevelSetting::O0,
             &source_map("extents.nr", ""),
             &[],
-            GpuVendor::Nvidia,
+            (GpuVendor::Nvidia, &crate::TargetCpu::default()),
             None,
         );
         assert!(

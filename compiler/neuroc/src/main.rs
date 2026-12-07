@@ -55,6 +55,13 @@ fn parse_gpu_arch(chip: &str) -> Result<GpuArch, String> {
     })
 }
 
+/// What a build targets: the GPU and the CPU.
+#[derive(Clone, Default)]
+struct Target {
+    gpu: GpuArch,
+    cpu: llvm_backend::TargetCpu,
+}
+
 /// What the GPU runtime needs from the platform: `dlopen`, which only glibc 2.34 and
 /// later keep in libc itself.
 const GPU_RUNTIME_LIBS: &[&str] = &["-ldl"];
@@ -100,6 +107,19 @@ struct BuildArgs {
     /// GPU chip for `@gpu` kernels and device tensors: an NVIDIA `sm_NN` (default `sm_60`) or an AMD `gfxNNN`, which builds for HIP and needs ROCm
     #[arg(long, value_name = "CHIP", value_parser = parse_gpu_arch)]
     gpu_arch: Option<GpuArch>,
+
+    /// CPU for host code: `generic`, `native` (this machine's), or a CPU LLVM names, such as `x86-64-v4` or `znver4`. x86-64 builds default to `x86-64-v3`, and the binary refuses to start on a CPU without its features
+    #[arg(long, value_name = "CPU", value_parser = llvm_backend::TargetCpu::parse)]
+    target_cpu: Option<llvm_backend::TargetCpu>,
+}
+
+impl BuildArgs {
+    fn target(&self) -> Target {
+        Target {
+            gpu: self.gpu_arch.clone().unwrap_or_default(),
+            cpu: self.target_cpu.clone().unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -201,7 +221,7 @@ fn drive(cli: Cli) {
             output.as_deref(),
             build.optimization,
             emit,
-            &build.gpu_arch.unwrap_or_default(),
+            &build.target(),
             Entry::Main,
         ) {
             Ok((output_path, _)) => {
@@ -216,25 +236,19 @@ fn drive(cli: Cli) {
 
         // `run` forwards the program's own exit code, so a Neuro program's status is
         // what the shell sees; a compiler or linker failure is the driver's own 1.
-        Commands::Run { input, build, args } => match run_file(
-            &input,
-            build.optimization,
-            &build.gpu_arch.unwrap_or_default(),
-            &args,
-        ) {
-            Ok(code) => process::exit(code),
-            Err(e) => report_failure("Run failed", &e),
-        },
+        Commands::Run { input, build, args } => {
+            match run_file(&input, build.optimization, &build.target(), &args) {
+                Ok(code) => process::exit(code),
+                Err(e) => report_failure("Run failed", &e),
+            }
+        }
 
-        Commands::Test { input, std, build } => match test_file(
-            input.as_deref(),
-            std,
-            build.optimization,
-            &build.gpu_arch.unwrap_or_default(),
-        ) {
-            Ok(passed) => process::exit(if passed { 0 } else { 1 }),
-            Err(e) => report_failure("Test failed", &e),
-        },
+        Commands::Test { input, std, build } => {
+            match test_file(input.as_deref(), std, build.optimization, &build.target()) {
+                Ok(passed) => process::exit(if passed { 0 } else { 1 }),
+                Err(e) => report_failure("Test failed", &e),
+            }
+        }
 
         Commands::Check { input } => {
             if let Err(e) = check_file(&input) {
@@ -268,7 +282,7 @@ fn report_failure(prefix: &str, error: &anyhow::Error) -> ! {
 fn run_file(
     input: &Path,
     optimization: u8,
-    gpu: &GpuArch,
+    target: &Target,
     args: &[std::ffi::OsString],
 ) -> Result<i32> {
     let dir = tempfile::tempdir().context("Failed to create temporary directory")?;
@@ -286,7 +300,7 @@ fn run_file(
         Some(&executable),
         optimization,
         EmitKind::Exe,
-        gpu,
+        target,
         Entry::Main,
     )?;
 
@@ -307,7 +321,12 @@ fn run_file(
 ///
 /// A test passes when its process exits 0. One that panics aborts only its own process, so
 /// the next test still runs and nothing needs unwinding.
-fn test_file(input: Option<&Path>, library: bool, optimization: u8, gpu: &GpuArch) -> Result<bool> {
+fn test_file(
+    input: Option<&Path>,
+    library: bool,
+    optimization: u8,
+    target: &Target,
+) -> Result<bool> {
     let dir = tempfile::tempdir().context("Failed to create temporary directory")?;
     let (input, entry) = match input {
         Some(input) if !library => (input.to_path_buf(), Entry::Tests),
@@ -328,7 +347,7 @@ fn test_file(input: Option<&Path>, library: bool, optimization: u8, gpu: &GpuArc
         Some(&executable),
         optimization,
         EmitKind::Exe,
-        gpu,
+        target,
         entry,
     )?;
 
@@ -689,7 +708,7 @@ fn check_file(path: &PathBuf) -> anyhow::Result<()> {
                 tensor_bodies(
                     &hir,
                     &sources,
-                    &GpuArch::default(),
+                    &Target::default(),
                     mlir_backend::Overflow::Checked,
                 )?;
             }
@@ -724,7 +743,8 @@ fn print_warnings(sources: &SourceMap, warnings: &[semantic_analysis::Warning]) 
 /// code → link. `emit` decides where it stops. For an executable `output` defaults to
 /// the input name without its extension (plus `.exe` on Windows); for an object it
 /// defaults to the input name with the platform object extension, and for IR to the
-/// input name with `.ll`. `gpu` is what `@gpu` bodies and device tensors are built for.
+/// input name with `.ll`. `target` is the CPU host code is built for and the GPU `@gpu`
+/// bodies and device tensors are built for.
 /// `entry` is what the executable's entry point runs.
 /// Returns the path it wrote, which `run` needs and `compile` reports, and the tests the
 /// entry point indexes, empty unless `entry` runs tests.
@@ -733,7 +753,7 @@ fn compile_file(
     output: Option<&Path>,
     optimization: u8,
     emit: EmitKind,
-    gpu: &GpuArch,
+    target: &Target,
     entry: Entry,
 ) -> Result<(PathBuf, Vec<String>)> {
     validate_source_file(input)?;
@@ -809,7 +829,7 @@ fn compile_file(
         OptimizationLevelSetting::O0 => mlir_backend::Overflow::Checked,
         _ => mlir_backend::Overflow::Wrapping,
     };
-    let external = tensor_bodies(&hir, &sources, gpu, overflow)?;
+    let external = tensor_bodies(&hir, &sources, target, overflow)?;
     // A `.to(device)` links the GPU runtime as surely as a `@gpu` body does, and only the
     // backend sees which programs make one, so every link where the runtime can exist
     // offers what it needs.
@@ -820,9 +840,16 @@ fn compile_file(
     };
 
     if emit == EmitKind::LlvmIr {
-        let ir = llvm_backend::compile_to_ir(&hir, optimization, &sources, &external, gpu.vendor)
-            .map_err(|e| anyhow::anyhow!("Code generation error: {}", e))
-            .context("Failed to generate LLVM IR")?;
+        let ir = llvm_backend::compile_to_ir(
+            &hir,
+            optimization,
+            &sources,
+            &external,
+            target.gpu.vendor,
+            &target.cpu,
+        )
+        .map_err(|e| anyhow::anyhow!("Code generation error: {}", e))
+        .context("Failed to generate LLVM IR")?;
         let output_path = output
             .map(Path::to_path_buf)
             .unwrap_or_else(|| input.with_extension("ll"));
@@ -839,15 +866,31 @@ fn compile_file(
     let object_code = match entry {
         // An object may be a library, so its functions stay callable; an executable is
         // entered at `main` alone.
-        Entry::Main if emit == EmitKind::Obj => {
-            llvm_backend::compile(&hir, optimization, &sources, &external, gpu.vendor)
-        }
-        Entry::Main => {
-            llvm_backend::compile_executable(&hir, optimization, &sources, &external, gpu.vendor)
-        }
-        Entry::Tests | Entry::LibraryTests => {
-            llvm_backend::compile_tests(&hir, optimization, &sources, &external, gpu.vendor, &tests)
-        }
+        Entry::Main if emit == EmitKind::Obj => llvm_backend::compile(
+            &hir,
+            optimization,
+            &sources,
+            &external,
+            target.gpu.vendor,
+            &target.cpu,
+        ),
+        Entry::Main => llvm_backend::compile_executable(
+            &hir,
+            optimization,
+            &sources,
+            &external,
+            target.gpu.vendor,
+            &target.cpu,
+        ),
+        Entry::Tests | Entry::LibraryTests => llvm_backend::compile_tests(
+            &hir,
+            optimization,
+            &sources,
+            &external,
+            target.gpu.vendor,
+            &target.cpu,
+            &tests,
+        ),
     }
     .map_err(|e| anyhow::anyhow!("Code generation error: {}", e))
     .context("Failed to generate object code")?;
@@ -909,10 +952,11 @@ fn gpu_functions(hir: &neuro_hir::HirProgram) -> impl Iterator<Item = &neuro_hir
 fn tensor_bodies(
     hir: &neuro_hir::HirProgram,
     sources: &SourceMap,
-    gpu: &GpuArch,
+    target: &Target,
     overflow: mlir_backend::Overflow,
 ) -> Result<Vec<llvm_backend::ExternalBodies>> {
-    let host = mlir_backend::lower_for_link(hir, overflow)
+    let gpu = &target.gpu;
+    let host = mlir_backend::lower_for_link(hir, overflow, target.cpu.vector_bytes())
         .map_err(|e| anyhow::anyhow!("MLIR lowering error: {}", e))
         .context("Failed to lower tensor bodies through MLIR")?;
     // Every tensor operation is outlined for MLIR to compute, and the LLVM backend has no
