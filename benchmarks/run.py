@@ -19,6 +19,9 @@ Usage, from `benchmarks/` (uv builds `.venv` with NumPy and PyTorch from `pyproj
     uv run python run.py --reps 9         # more repetitions (min is reported)
     uv run python run.py --levels 0,2,3   # which -O levels to build Neuro, C++ and Rust at
 
+A `gpu_*` benchmark also prints each row net of start-up: its time minus the same
+side's `gpu_startup` program (process start, imports, CUDA context, one tiny kernel).
+
 Requires `neuroc` (built with `cargo build --release`) and python3. A language whose
 toolchain is missing (a C++ compiler, rustc, NumPy, PyTorch with CUDA) is skipped with
 a note rather than failing the run, as is a `gpu_*` benchmark when neuroc cannot compile
@@ -114,7 +117,12 @@ def measure(cmd: list[str], reps: int) -> tuple[float, str] | None:
     return best, output
 
 
-def bench(name: str, reps: int, levels: list[int]) -> None:
+# Measured first whenever a GPU benchmark runs: each side's start-up alone (process,
+# imports, CUDA context, one tiny kernel). GPU rows also print their time net of it.
+STARTUP = "gpu_startup"
+
+
+def bench(name: str, reps: int, levels: list[int], startup: dict[str, float] | None = None) -> dict[str, float]:
     print(f"\n{name}")
     BUILD.mkdir(exist_ok=True)
 
@@ -146,7 +154,7 @@ def bench(name: str, reps: int, levels: list[int]) -> None:
 
     if not entries:
         print("  (no runnable implementation)")
-        return
+        return {}
 
     results: list[tuple[str, float]] = []
     outputs: dict[str, str] = {}
@@ -167,10 +175,14 @@ def bench(name: str, reps: int, levels: list[int]) -> None:
         raise SystemExit(1)
 
     if not results:
-        return
+        return {}
     fastest = min(elapsed for _, elapsed in results)
     for label, elapsed in results:
-        print(f"  {label:<15}{elapsed * 1000:9.1f} ms   {elapsed / fastest:5.2f}x")
+        line = f"  {label:<15}{elapsed * 1000:9.1f} ms   {elapsed / fastest:5.2f}x"
+        if startup and label in startup:
+            line += f"   net of start-up {(elapsed - startup[label]) * 1000:8.1f} ms"
+        print(line)
+    return dict(results)
 
 
 def main() -> None:
@@ -186,8 +198,12 @@ def main() -> None:
 
     names = args.names or sorted({p.stem for p in PROGRAMS.glob("*.nr")})
     levels = [int(level) for level in args.levels.split(",")]
+    startup: dict[str, float] = {}
+    if any(name.startswith("gpu_") for name in names):
+        startup = bench(STARTUP, args.reps, levels)
     for name in names:
-        bench(name, args.reps, levels)
+        if name != STARTUP:
+            bench(name, args.reps, levels, startup if name.startswith("gpu_") else None)
 
 
 if __name__ == "__main__":

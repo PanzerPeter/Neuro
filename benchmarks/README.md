@@ -49,9 +49,11 @@ run LLVM's `-O3` pipeline, for the generic CPU of the target. `neuro -O0` is exp
 slow: it selects trapping arithmetic and runs no optimization pipeline, much like `rustc -O0`
 with its debug assertions.
 
-Every row is a whole-program wall time, startup included. That is a fixed cost worth knowing
-on the GPU rows: about 220 ms for a Neuro program, most of it the CUDA driver, and about
-1100 ms for PyTorch's import and CUDA setup, which is most of each PyTorch row.
+Every row is a whole-program wall time, startup included. A `gpu_*` row also prints its time
+net of start-up: the same side's `gpu_startup` program (process start, imports, CUDA context,
+one tiny kernel) is timed first and subtracted. Start-up is about 200 ms for a Neuro program,
+most of it the CUDA driver, and about 1000 ms for PyTorch's import and CUDA setup, which is most
+of each whole-program PyTorch row.
 
 The GPU rows measure code that keeps the host's bits. A long reduction folds in 4096 lanes, one
 GPU thread each, in the order the host folds in too, so the two agree bit for bit. Each GPU thread

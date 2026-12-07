@@ -17,8 +17,8 @@ Require bat
 Set Shell bash
 Set FontFamily "JetBrainsMono Nerd Font Mono"
 Set FontSize 19
-Set Width 1336
-Set Height 510
+Set Width 1480
+Set Height 540
 Set Padding 28
 Set Margin 0
 Set WindowBar Colorful
@@ -32,6 +32,8 @@ Hide
 Type "export LC_ALL=C.UTF-8 BAT_STYLE=plain BAT_PAGING=never" Enter
 Type "export PATH=$PWD/target/debug:$PATH" Enter
 Type "export PS1='\[\e[38;5;117m\]neuro\[\e[0m\] \[\e[38;5;212m\]❯\[\e[0m\] '" Enter
+# Wrap long diagnostics at word boundaries instead of mid-word.
+Type `neuroc() { command neuroc "$@" 2>&1 | fold -s -w 116; }` Enter
 Type "demo=$(mktemp -d)" Enter
 Type "grep -v '^ *//' examples/showcase/train_predict.nr | sed '/./,$!d; s/x @ w - y/w @ x - y/' > $demo/fit.nr" Enter
 Type "cd $demo" Enter
@@ -56,7 +58,7 @@ Sleep 300ms
 Type "neuroc check fit.nr"
 Sleep 300ms
 Enter
-Sleep 5000ms
+Sleep 6500ms
 Ctrl+L
 
 # --- 3. fix it, build a native binary, train, predict on the GPU ----------
@@ -75,7 +77,7 @@ Sleep 900ms
 Type "./fit"
 Sleep 300ms
 Enter
-Sleep 5000ms
+Sleep 7000ms
 
 # --- cleanup (not recorded) ----------------------------------------------
 Hide

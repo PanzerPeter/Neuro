@@ -11,6 +11,14 @@ means.
 
 ## [Unreleased]
 
+## [5.68.2] - 2026-12-07
+
+### Documentation
+
+- README benchmark tables now open with rendered images (`assets/bench-cpu.png`, `assets/bench-gpu.png`) drawn from the tables by `tools/readme_charts.py`; the tables stay as text in a collapsible block.
+- GPU benchmarks report time net of start-up: `benchmarks/run.py` first times a `gpu_startup` program per side (process start, imports, CUDA context, one tiny kernel) and prints each `gpu_*` row minus it. The README GPU table shows the net times, with start-up as its own row.
+- Re-recorded `assets/demo.gif` against the current compiler: wider window, word-wrapped diagnostics, longer holds on the error and the final output.
+
 ## [5.68.1] - 2026-12-07
 
 ### Security

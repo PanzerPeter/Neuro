@@ -4,6 +4,8 @@
 
 <p align="center">
   <img src="assets/demo.gif" alt="neuroc rejects a swapped matrix product at compile time, then the fixed program trains a model with @grad and predicts on the GPU" width="880">
+  <br>
+  <sub>A shape bug caught at compile time, then the fixed program trains with <code>@grad</code> and predicts on the GPU.</sub>
 </p>
 
 [![License: Neuro Shared Source License v2.2](https://img.shields.io/badge/License-NSSL%20v2.2-blue.svg)](LICENSE)
@@ -234,15 +236,21 @@ the way a programmer of that language would write it for speed. The Python colum
 language itself; the NumPy column is what a Python programmer would write where the work
 vectorizes.
 
+<p align="center"><img src="assets/bench-cpu.png" alt="CPU benchmark times for Neuro, C++, Rust, Python and NumPy; the same numbers as the table below" width="880"></p>
+
+<details><summary>CPU table as text</summary>
+
 | Benchmark | What it stresses | Neuro `-O 3` | `clang++ -O3` | `rustc -O3` | Python 3.14 | NumPy |
 |---|---|---|---|---|---|---|
-| `mandelbrot` | scalar `f64` in a tight loop | 167 ms | 166 ms | 166 ms | 6903 ms | 1328 ms |
-| `vector_sum` | `Vec` push, sweep by reference | 25 ms | 26 ms | 25 ms | 5906 ms | 152 ms |
-| `call_overhead` | recursion, call and inline cost | 51 ms | 52 ms | 52 ms | 1416 ms | |
-| `print_lines` | integer holes to standard output | 14 ms | 20 ms | 14 ms | 113 ms | |
-| `format_floats` | `f64` holes at a fixed precision | 19 ms | 107 ms | 36 ms | 219 ms | |
-| `int_divide` | guarded `/` and `%`, opaque divisor | 96 ms | 88 ms | 89 ms | 1537 ms | |
-| `matmul` | `@` on `[256, 256]` `f32` tensors | 3.5 ms | 3.9 ms | 3.7 ms | 786 ms | 73 ms |
+| `mandelbrot` | scalar `f64` in a tight loop | 167 ms | 166 ms | 166 ms | 6871 ms | 1213 ms |
+| `vector_sum` | `Vec` push, sweep by reference | 24 ms | 26 ms | 25 ms | 5868 ms | 128 ms |
+| `call_overhead` | recursion, call and inline cost | 53 ms | 53 ms | 51 ms | 1408 ms | |
+| `print_lines` | integer holes to standard output | 13 ms | 20 ms | 12 ms | 114 ms | |
+| `format_floats` | `f64` holes at a fixed precision | 19 ms | 109 ms | 37 ms | 218 ms | |
+| `int_divide` | guarded `/` and `%`, opaque divisor | 97 ms | 89 ms | 89 ms | 1539 ms | |
+| `matmul` | `@` on `[256, 256]` `f32` tensors | 3.7 ms | 4.1 ms | 4.0 ms | 790 ms | 55 ms |
+
+</details>
 
 Absolute times belong to the machine. Four rows are worth a word. `print_lines` beats C because
 an integer hole renders through a digit loop instead of `snprintf`, as Rust's does.
@@ -253,19 +261,28 @@ hardware leaves undefined, and Rust guards the same pairs for 8% less. `matmul` 
 i-k-j loops the C++ and Rust versions vectorize, and with the same bits as a plain loop.
 
 The GPU benchmarks run their Neuro side as `@gpu` kernels, against PyTorch on the same GPU and
-NumPy on the CPU. Each moves the same data between host and device:
+NumPy on the CPU. Each moves the same data between host and device, and start-up is taken
+out so the rows compare the work:
+
+<p align="center"><img src="assets/bench-gpu.png" alt="GPU benchmark times for Neuro, PyTorch and NumPy; the same numbers as the table below" width="880"></p>
+
+<details><summary>GPU table as text</summary>
 
 | Benchmark | What it stresses | Neuro `@gpu` | PyTorch (CUDA) | NumPy (CPU) |
 |---|---|---|---|---|
-| `gpu_relax` | 200 fused element-wise steps on `[2048, 2048]` | 255 ms | 1097 ms | 652 ms |
-| `gpu_reduce` | 1000 rounds of a whole and a row `.sum()` on `[2048, 2048]` | 676 ms | 1088 ms | 1090 ms |
-| `gpu_matmul` | five `[2048, 2048]` `f32` products | 300 ms | 1206 ms | 302 ms |
-| `gpu_mlp` | twenty batches through a two-layer perceptron | 256 ms | 1218 ms | 159 ms |
+| `gpu_relax` | 200 fused element-wise steps on `[2048, 2048]` | 71 ms | 39 ms | 534 ms |
+| `gpu_reduce` | 1000 rounds of a whole and a row `.sum()` on `[2048, 2048]` | 500 ms | 44 ms | 1041 ms |
+| `gpu_matmul` | five `[2048, 2048]` `f32` products | 64 ms | 146 ms | 162 ms |
+| `gpu_mlp` | twenty batches through a two-layer perceptron | 54 ms | 156 ms | 108 ms |
+| start-up | process, imports, CUDA context, one tiny kernel; subtracted above | 197 ms | 1036 ms | 54 ms |
 
-These are whole-program times, and both GPU columns start with a fixed cost: about 220 ms for a
-Neuro program, most of it the CUDA driver starting up, and about 1100 ms for PyTorch's import and
-CUDA setup. Past that, timed warm inside one process, PyTorch takes 23, 56, 37 and 13 ms against
-Neuro's roughly 44, 530, 40 and 25. Neuro's `f32` GPU results keep the host's exact bits, so these
+</details>
+
+Each row is the whole-program time minus that side's start-up, the last row: a program that
+only starts the process, loads its imports, creates the CUDA context and runs one tiny kernel.
+PyTorch pays most of its whole-program time there, in its import and CUDA setup. Net of it,
+PyTorch wins the element-wise and reduction rows and Neuro the two matrix products. Neuro's `f32`
+GPU results keep the host's exact bits, so a long reduction folds in the host's order and these
 rows use no shared-memory staging and no tensor cores; [benchmarks/](benchmarks/README.md#reading-the-results)
 has the detail.
 
