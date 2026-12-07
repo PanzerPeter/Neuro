@@ -11,6 +11,17 @@ means.
 
 ## [Unreleased]
 
+## [5.68.1] - 2026-12-07
+
+### Security
+
+- `serde_json` 1.0.154 to 1.0.157, which fixes RUSTSEC-2026-0649 (`RawValue` from a `Map` skipped
+  validation) and RUSTSEC-2026-0650 (stack overflow on crafted nested input).
+
+### Changed
+
+- `anyhow` 1.0.105 and `logos` 0.16.2, patch updates.
+
 ## [5.68.0] - 2026-12-07
 
 ### Added
