@@ -11,6 +11,12 @@ means.
 
 ## [Unreleased]
 
+## [5.69.0] - 2026-12-07
+
+### Changed
+
+- Every step of a float contraction is now one fused multiply-add, rounded once: `@`, `einsum` and the gradients `@grad` builds from them, on the host and on the GPU. An `f32` or `f64` product therefore has the same bits on every CPU (`--target-cpu generic` included) and every GPU, and is closer to the exact answer than the separate multiply and add it replaces. A three-operand `einsum` multiplies all but its last operand first and fuses that product with the last. `a * b + c` written with operators still rounds twice. Half-precision and FP8 products keep their bits, and integer products keep their checked multiply and add. Some printed digits of `f32` and `f64` products move in their last place.
+
 ## [5.68.3] - 2026-12-07
 
 ### Changed

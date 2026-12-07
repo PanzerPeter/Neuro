@@ -506,7 +506,8 @@ element-wise path and emits the canonical three-operation shape: a `tensor.empty
 `linalg.generic` that fills it with the element's zero from an `arith.constant` scalar input, and
 a second one whose index space is `(batch.., row, column, contracted)`: on a plain product the maps
 are `(d0, d2)` / `(d2, d1)` / `(d0, d1)` with iterators `parallel, parallel, reduction`, and a
-multiply-accumulate body. Batch axes lead the index space; an operand reads a stretched one at
+contraction-step body (`Lowering::multiply_add`: one `math.fma` for a float element, a checked
+multiply then a checked add for an integer one). Batch axes lead the index space; an operand reads a stretched one at
 index 0 and does not read one it lacks (`contraction_axes`). The fill is
 not optional: a reduction READS its destination at every point, and `tensor.empty` is undefined
 memory. Named `linalg.matmul` and `linalg.fill` are still not reachable (melior's ODS module
@@ -530,15 +531,23 @@ the result axes tile into a register block of 4 rows by 4 vector registers of co
 (`tile_using_for`), a register being `lower_for_link`'s `vector_bytes`, carried as
 `Side::Host(vector_bytes)` (paths with no target CPU, such as `lower_program`, use the 16-byte
 `BASELINE_VECTOR_BYTES`),
-each contracted letter gets a loop of step 1 outside the block, an axis the block does not divide
-is peeled, every block vectorizes, and `hoist_loop_invariant_subsets` lifts the accumulator into
-the contracted loops' iteration arguments, so it stays in registers. On a GPU the block is up to 4
+an axis the block does not divide is peeled, then each block, peeled copies included, gets a loop
+of step 1 per contracted letter. `fold_unit_extent_dims_via_slices`, applied inside the innermost
+letter loop only, drops the letters, now of extent 1, so the block has no reduction left: the
+vectorizer recognizes no `math.fma` combiner, but vectorizes it as an element-wise op. Applied to
+the whole function, the fold would also reshape the unscheduled operations, which then no longer
+become GPU kernels. The fold replaces each block, and the transform handles follow the replacement
+to `vectorize` (the tags are not copied onto it). Then `hoist_loop_invariant_subsets` lifts the
+accumulator into the contracted loops' iteration arguments, so it stays in registers, and
+`fold_tensor_subset_ops_into_vector_transfers` reads and writes it through the fold's rank-reducing
+slices directly: a strided slice left standing bufferizes as a copy into a fresh buffer, which a
+GPU kernel cannot lower. On a GPU the block is up to 4
 x 4 per thread, sized to divide its axes (`tile_using_forall`, never peeled), and a contraction
 one block would cover whole is left untagged: a one-iteration `scf.forall` folds into its body and
 would run in the host launcher. Each element still adds its products one at a time in contracted
-order from the fill's zero, a separate multiply and add each rounded, so every result keeps the
-naive nest's bits on both sides. No vendor BLAS, and no tensor cores for `f32` or `f64`: both
-split the contracted extent or fuse the multiply into the add. A half-precision or FP8 product on
+order from the fill's zero, each step one fused multiply-add rounded once, so every result keeps
+the naive nest's bits on both sides. No vendor BLAS, and no tensor cores for `f32` or `f64`: both
+split the contracted extent or reorder its terms. A half-precision or FP8 product on
 a chip with matrix units takes the next path instead. The producer of an operand is never fused in
 (`structured.fuse` would recompute a chained product per block), and the fill stays a loop of its
 own. `build_linkable_module` returns the unscheduled module, which is what the construction tests

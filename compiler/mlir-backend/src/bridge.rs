@@ -598,8 +598,8 @@ pub(crate) mod tests {
 
         assert_is_a_lowered_body(&ir);
         assert!(
-            ir.contains("fmul float"),
-            "expected the multiply-accumulate body:\n{ir}"
+            ir.contains("@llvm.fma.f32"),
+            "expected the fused multiply-add body:\n{ir}"
         );
     }
 
@@ -683,7 +683,7 @@ pub(crate) mod tests {
 
         assert_eq!(bodies.functions.len(), 1, "{}", bodies.llvm_ir);
         assert!(
-            bodies.llvm_ir.contains("fmul <2 x float>"),
+            bodies.llvm_ir.contains("@llvm.fma.v2f32"),
             "{}",
             bodies.llvm_ir
         );

@@ -4,8 +4,9 @@
 // output letters (`parallel`, one GPU thread per result element) followed by the contracted
 // letters in letter order (`reduction`, a loop inside the thread, the last letter fastest).
 // That is the LLVM backend's own order: it walks the contracted letters with one counter whose
-// last letter is its lowest digit, and it multiplies the operands left to right before adding
-// the product to an accumulator that starts at zero. So the device answer is the host's, bit
+// last letter is its lowest digit, multiplies the operands but the last left to right, and adds
+// that product times the last operand to an accumulator that starts at zero in one fused
+// multiply-add (`Lowering::multiply_add`). So the device answer is the host's, bit
 // for bit. Each operand's map names the dimension of every letter on its axes, which is what
 // makes a letter repeated within one operand walk its diagonal.
 //
@@ -246,11 +247,21 @@ fn product_block<'c>(
             .arith(&block, op, kind, pair, at)?
             .ok_or(MlirError::ModuleVerificationFailed)
     };
+    // The operands but the last multiply left to right, each product rounded; that product
+    // and the last operand are the step's fused multiply-add. One operand is only added.
     let mut product: Value = block.argument(0)?.into();
-    for index in 1..operands {
+    for index in 1..operands.saturating_sub(1) {
         product = step(BinaryOp::Multiply, (product, block.argument(index)?.into()))?;
     }
-    let total = step(BinaryOp::Add, (block.argument(operands)?.into(), product))?;
+    let accumulator = block.argument(operands)?.into();
+    let total = if operands > 1 {
+        let last = block.argument(operands - 1)?.into();
+        lowering
+            .multiply_add(&block, kind, (product, last, accumulator), at)?
+            .ok_or(MlirError::ModuleVerificationFailed)?
+    } else {
+        step(BinaryOp::Add, (accumulator, product))?
+    };
     yield_value(&block, location, total)?;
     Ok(block)
 }

@@ -198,9 +198,9 @@ func main() -> i32 {
     assert_eq!(exit, 4);
 }
 
-/// A product of fractional `f32`s whose sums depend on their order, against the naive
-/// nest written out: each element starts at zero and adds its products one at a time, in
-/// contracted order. 37 rows and 45 columns leave a remainder on both axes of the host's
+/// A product of fractional `f32`s whose sums depend on their order, against each element's
+/// dot product taken on its own, a contraction with no result axes and so never blocked:
+/// each element starts at zero and takes one fused step per product, in contracted order. 37 rows and 45 columns leave a remainder on both axes of the host's
 /// register block, so the peeled loops are checked as well as the main one.
 const ORDERED_PRODUCT: &str = r#"
 func main() -> i32 {
@@ -234,20 +234,14 @@ func main() -> i32 {
     mut wrong = 0
     for i in 0..37 {
         for j in 0..45 {
-            mut s = 0.0f32
-            for k in 0..19 {
-                s = s + a[i, k] * b[k, j]
-            }
+            val s: f32 = einsum("k,k->", a[i, ..], b[.., j])
             if c[i, j] != s { wrong += 1 }
             if e[i, j] != s { wrong += 1 }
         }
     }
     for i in 0..9 {
         for j in 0..33 {
-            mut s = 0.0
-            for k in 0..5 {
-                s = s + w[i, k] * x[k, j]
-            }
+            val s: f64 = einsum("k,k->", w[i, ..], x[.., j])
             if y[i, j] != s { wrong += 1 }
         }
     }
@@ -415,8 +409,8 @@ func main() -> i32 {
 }
 
 /// A batched float product is blocked and peeled like a plain one, and each element still
-/// adds its products in contracted order, so it matches a scalar loop bit for bit, a
-/// stretched batch axis included.
+/// adds its products in contracted order, so it matches each element's unblocked dot product
+/// bit for bit, a stretched batch axis included.
 #[test]
 fn a_batched_product_adds_each_element_in_contracted_order() {
     let source = r#"
@@ -440,10 +434,7 @@ func main() -> i32 {
     for s in 0..3 {
         for i in 0..9 {
             for j in 0..33 {
-                mut sum = 0.0f32
-                for k in 0..70 {
-                    sum = sum + a[s, i, k] * w[0, k, j]
-                }
+                val sum: f32 = einsum("k,k->", a[s, i, ..], w[0, .., j])
                 if c[s, i, j] != sum { wrong += 1 }
             }
         }

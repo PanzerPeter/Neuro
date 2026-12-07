@@ -250,6 +250,16 @@ func bmm<S, M, K, N>(a: &Tensor<f32, [..S, M, K]>, b: &Tensor<f32, [..S, K, N]>)
 
 Operands of `f8e4m3` or `f8e5m2`, mixed freely, multiply and sum in `f32` and return a `Tensor<f32, ...>`, so a long product does not saturate at 448. An FP8 operand beside a non-FP8 one is a type mismatch.
 
+**The order a float contraction adds in is part of the language.** Each result element starts at zero and adds its products one at a time along the contracted axis. Each step is one fused multiply-add, `acc = fma(x, y, acc)`, rounded once to the element type. `einsum` adds in the same order, walking its contracted letters in letter order with the last letter fastest; with three or more operands, all but the last multiply first, left to right, and that product is `x`. IEEE 754 defines `fma` exactly, so an `f32` or `f64` product has the same bits on every CPU and GPU. Only contractions fuse: `a * b + c` written with operators rounds after `*` and again after `+`.
+
+```neuro
+val row: Tensor<f32, [1, 2]> = [[1.0, 1.0001220703125]]      // [1, 1 + e], e = 2^-13
+val column: Tensor<f32, [2, 1]> = [[-1.0], [0.9998779296875]] // [-1, 1 - e]
+val residual = &row @ &column    // -e * e: a separate multiply would round (1 + e)(1 - e) to 1.0 and leave 0.0
+```
+
+A half-precision or FP8 product accumulates in `f32` in the same order on the host. On a GPU with matrix units it may run on tensor cores, which add one step's products in an order the hardware picks, so its last bits may differ from the host's.
+
 On a user type, `@` dispatches through the `MatMul` trait, exactly as `+` dispatches through `Add` (see [Operators](operators.md#operator-overloading)).
 
 ## Updating a tensor in place

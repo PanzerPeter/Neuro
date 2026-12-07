@@ -41,6 +41,7 @@ mod compose_operator;
 mod compound_assignment;
 mod const_generics;
 mod constants;
+mod contraction_fma;
 mod control_flow;
 mod copy_clone;
 mod derivable_traits;

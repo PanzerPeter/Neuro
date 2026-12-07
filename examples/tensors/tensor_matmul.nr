@@ -6,7 +6,8 @@
 // element-wise operator's shapes. `@` shares the precedence of `*`, `/` and `%`, so
 // `a @ b * c` groups left to right. It binds tighter than `+` and looser than `as`. Like
 // every tensor operator it accepts owned or borrowed operands: `&w @ &x` reads a weight
-// without moving it.
+// without moving it. Each step of a float product is one fused multiply-add, so the
+// result has the same bits on every CPU and GPU.
 
 // One projection, written once for every width in the program. `M`, `K` and `N` are
 // compile-time values inferred from the operands' own shapes, and the repeated `K` is
@@ -76,6 +77,16 @@ func main() -> i32 {
     ]
     val products = &pair @ &b
     println("[2, 2, 3] @ [3, 2] -> [2, 2, 2], batch 1 row 1 = [{products[1, 1, 0]}, {products[1, 1, 1]}]")
+
+    // Each step of a float contraction is one fused multiply-add, rounded once.
+    // `(1 + e) * (1 - e)` is `1 - e * e`, which rounds to 1.0 in `f32`, so a separate multiply
+    // and add would leave 0.0 here. The fused step keeps `-e * e`, on every CPU and GPU alike.
+    val e = 0.0001220703125f32
+    val row: Tensor<f32, [1, 2]> = [[1.0, 1.0001220703125]]
+    val column: Tensor<f32, [2, 1]> = [[-1.0], [0.9998779296875]]
+    val residual = &row @ &column
+    assert(residual[0, 0] == 0.0f32 - e * e)
+    println("[1, 1 + e] @ [-1, 1 - e] keeps -e * e = {residual[0, 0]}")
 
     // Written over a shape parameter, one function serves every batch rank, none included.
     val single = batched(&a, &b)

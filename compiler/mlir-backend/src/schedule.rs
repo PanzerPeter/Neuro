@@ -9,11 +9,11 @@
 // iteration arguments, so it lives in registers from the first product to the last.
 //
 // Every result element still adds its products one at a time in the contracted letters'
-// order, starting from the zero its fill wrote, with a multiply and an add each rounded
-// on its own: the block is a vector of independent accumulators, never a split sum. That
-// is the order every backend is held to, so the bits are the naive
-// nest's on the host and on a GPU. No tensor-core MMA and no vendor BLAS: both split the
-// contracted extent or fuse the multiply into the add, and both change the last bits.
+// order, starting from the zero its fill wrote, each step one fused multiply-add rounded
+// once: the block is a vector of independent accumulators, never a split sum. That is the
+// order every backend is held to, so the bits are the naive nest's on the host and on a
+// GPU. No tensor-core MMA for `f32` or `f64` and no vendor BLAS: both split the contracted
+// extent or reorder its terms, and both change the last bits.
 //
 // The builder tags the contraction with its tile sizes (`tag`), chosen from its static
 // extents; `apply` reads the tags back out of the built module and runs one script over
@@ -229,27 +229,30 @@ fn script(schedules: &[Schedule], side: Side) -> String {
         "module attributes {transform.with_named_sequence} {\n\
          transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {\n",
     );
-    for (index, schedule) in schedules.iter().enumerate() {
-        let list = |values: &[i64]| {
-            values
-                .iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let results = |count: usize| vec![ANY; count].join(", ");
-        let contracted = schedule.tiles.iter().filter(|&&tile| tile == 0).count();
-        let tiled_loops = schedule.tiles.len() - contracted;
-        let _ = writeln!(
-            text,
-            "%op{index} = transform.structured.match ops{{[\"linalg.generic\"]}} attributes{{{TILES} = array<i64: {tiles}>, {PEEL} = array<i64{peel}>}} in %root : ({ANY}) -> {ANY}",
+    let list = |values: &[i64]| {
+        values
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let results = |count: usize| vec![ANY; count].join(", ");
+    // The match for one schedule's contractions, by their tags.
+    let tagged = |schedule: &Schedule| {
+        format!(
+            "transform.structured.match ops{{[\"linalg.generic\"]}} attributes{{{TILES} = array<i64: {tiles}>, {PEEL} = array<i64{peel}>}} in %root : ({ANY}) -> {ANY}",
             tiles = list(&schedule.tiles),
             peel = if schedule.peel.is_empty() {
                 String::new()
             } else {
                 format!(": {}", list(&schedule.peel))
             },
-        );
+        )
+    };
+    for (index, schedule) in schedules.iter().enumerate() {
+        let contracted = schedule.tiles.iter().filter(|&&tile| tile == 0).count();
+        let tiled_loops = schedule.tiles.len() - contracted;
+        let _ = writeln!(text, "%op{index} = {}", tagged(schedule));
         match side {
             Side::Host(_) => {
                 let _ = writeln!(
@@ -267,17 +270,6 @@ fn script(schedules: &[Schedule], side: Side) -> String {
                 );
             }
         }
-        let per_letter: Vec<i64> = schedule
-            .tiles
-            .iter()
-            .map(|&tile| i64::from(tile == 0))
-            .collect();
-        let _ = writeln!(
-            text,
-            "%step{index}, %letter{index}:{contracted} = transform.structured.tile_using_for %block{index} tile_sizes [{steps}] : ({ANY}) -> ({ANY}, {loops})",
-            steps = list(&per_letter),
-            loops = results(contracted),
-        );
         // Innermost first: peeling an outer loop copies the loops inside it, and a copy of
         // one already peeled is peeled too.
         for position in schedule.peel.iter().rev() {
@@ -293,10 +285,45 @@ fn script(schedules: &[Schedule], side: Side) -> String {
         "%functions = transform.structured.match ops{{[\"func.func\"]}} in %root : ({ANY}) -> {ANY}\n\
          transform.apply_patterns to %functions {{\n\
            transform.apply_patterns.canonicalization\n\
-         }} : {ANY}\n\
-         %blocks = transform.structured.match ops{{[\"linalg.generic\"]}} attributes{{{VECTORIZE}}} in %root : ({ANY}) -> {ANY}\n\
-         transform.structured.vectorize %blocks : {ANY}\n\
-         transform.apply_patterns to %functions {{\n\
+         }} : {ANY}\n"
+    );
+    // Every block, peeled copies included, gets a loop per contracted letter. Each block's
+    // letters then have extent 1, and folding them away leaves a block with no reduction:
+    // its fused multiply-add is no combiner the vectorizer recognizes, but an element-wise
+    // one it vectorizes. The fold runs inside the innermost letter loop only, so no
+    // unscheduled operation changes shape; it replaces each block, and the handles follow.
+    for (index, schedule) in schedules.iter().enumerate() {
+        let contracted = schedule.tiles.iter().filter(|&&tile| tile == 0).count();
+        let per_letter: Vec<i64> = schedule
+            .tiles
+            .iter()
+            .map(|&tile| i64::from(tile == 0))
+            .collect();
+        let _ = writeln!(
+            text,
+            "%blocks{index} = {}\n\
+             %step{index}, %letter{index}:{contracted} = transform.structured.tile_using_for %blocks{index} tile_sizes [{steps}] : ({ANY}) -> ({ANY}, {loops})",
+            tagged(schedule),
+            steps = list(&per_letter),
+            loops = results(contracted),
+        );
+        let _ = writeln!(
+            text,
+            "transform.apply_patterns to %letter{index}#{innermost} {{\n\
+               transform.apply_patterns.linalg.fold_unit_extent_dims_via_slices\n\
+             }} : {ANY}",
+            innermost = contracted - 1,
+        );
+    }
+    for index in 0..schedules.len() {
+        let _ = writeln!(text, "transform.structured.vectorize %step{index} : {ANY}");
+    }
+    // After hoisting, the accumulator is read and written through the fold's rank-reducing
+    // slices instead of keeping them: a strided one would bufferize as a copy, which a GPU
+    // kernel cannot lower.
+    let _ = write!(
+        text,
+        "transform.apply_patterns to %functions {{\n\
            transform.apply_patterns.vector.transfer_permutation_patterns\n\
            transform.apply_patterns.vector.cast_away_vector_leading_one_dim\n\
            transform.apply_patterns.vector.drop_unit_dims_with_shape_cast\n\
@@ -304,6 +331,10 @@ fn script(schedules: &[Schedule], side: Side) -> String {
          }} : {ANY}\n\
          %loops = transform.structured.match ops{{[\"scf.for\"]}} in %root : ({ANY}) -> {ANY}\n\
          transform.loop.hoist_loop_invariant_subsets %loops : {ANY}\n\
+         transform.apply_patterns to %functions {{\n\
+           transform.apply_patterns.tensor.fold_tensor_subset_ops_into_vector_transfers\n\
+           transform.apply_patterns.canonicalization\n\
+         }} : {ANY}\n\
          transform.yield\n\
          }}\n\
          }}\n"

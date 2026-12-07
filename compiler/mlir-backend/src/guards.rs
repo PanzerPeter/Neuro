@@ -245,6 +245,29 @@ impl<'c, 'a> Lowering<'c, 'a> {
         append(block, operation).map(Some)
     }
 
+    /// One contraction step, `accumulator + x * y`: a float element is one `math.fma`,
+    /// rounded once (the language's contraction order); any other is a checked multiply
+    /// then a checked add. `None` where [`Self::arith`] would give it.
+    pub(crate) fn multiply_add<'b>(
+        &self,
+        block: &'b Block<'c>,
+        element: Element,
+        (x, y, accumulator): (Value<'c, '_>, Value<'c, '_>, Value<'c, '_>),
+        at: At<'c, '_>,
+    ) -> Result<Option<Value<'c, 'b>>, MlirError> {
+        if element == Element::Float {
+            let fma = OperationBuilder::new("math.fma", self.location)
+                .add_operands(&[x, y, accumulator])
+                .add_results(&[accumulator.r#type()])
+                .build()?;
+            return append(block, fma).map(Some);
+        }
+        let Some(product) = self.arith(block, BinaryOp::Multiply, element, (x, y), at)? else {
+            return Ok(None);
+        };
+        self.arith(block, BinaryOp::Add, element, (accumulator, product), at)
+    }
+
     /// Half-precision `lhs op rhs`: both widened to `f32`, computed there, and rounded back.
     fn half<'b>(
         &self,

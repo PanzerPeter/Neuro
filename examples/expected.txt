@@ -214,7 +214,7 @@ integration/training/td_value_fit.nr                9
 
 # --- integration/gpu: GPU kernels and device tensors ------------------------
 integration/gpu/file_training.nr                    12  gpu
-integration/gpu/gpu_layer.nr                        3  gpu
+integration/gpu/gpu_layer.nr                        4  gpu
 integration/gpu/mixed_precision.nr                  3  gpu
 
 # --- integration/tensors: tensor surface beyond the feature examples --------

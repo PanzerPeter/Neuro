@@ -281,8 +281,8 @@ pub(super) fn zero_attribute<'c>(
     }
 }
 
-/// The matrix-product body: multiply the two operand elements and add the product to
-/// the accumulator the destination already carries, each with the host's checks.
+/// The matrix-product body: one contraction step (`Lowering::multiply_add`) on the two
+/// operand elements and the accumulator the destination already carries.
 pub(super) fn contraction_block<'c>(
     location: Location<'c>,
     element: Type<'c>,
@@ -295,16 +295,18 @@ pub(super) fn contraction_block<'c>(
         offset,
         position: None,
     };
-    let lowered = |op, operands| {
-        lowering
-            .arith(&block, op, kind, operands, at)?
-            .ok_or(MlirError::ModuleVerificationFailed)
-    };
-    let product = lowered(
-        BinaryOp::Multiply,
-        (block.argument(0)?.into(), block.argument(1)?.into()),
-    )?;
-    let summed = lowered(BinaryOp::Add, (block.argument(2)?.into(), product))?;
+    let summed = lowering
+        .multiply_add(
+            &block,
+            kind,
+            (
+                block.argument(0)?.into(),
+                block.argument(1)?.into(),
+                block.argument(2)?.into(),
+            ),
+            at,
+        )?
+        .ok_or(MlirError::ModuleVerificationFailed)?;
 
     block.append_operation(
         OperationBuilder::new("linalg.yield", location)

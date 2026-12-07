@@ -890,7 +890,7 @@ pub(crate) fn dim_of<'c, 'a>(
 }
 
 /// How `op` computes one element of `element`, or `None` where the language gives tensors
-/// no such arithmetic. `@` is a multiply and an add.
+/// no such arithmetic. `@` is one contraction step, `Lowering::multiply_add`.
 fn arithmetic(op: BinaryOp, element: &HirType) -> Option<Element> {
     let kind = Element::computed(element)?;
     matches!(
@@ -1430,8 +1430,8 @@ mod tests {
             "expected the contracted axis to reduce, and only it:\n{ir}"
         );
         assert!(
-            ir.contains("arith.mulf") && ir.contains("arith.addf"),
-            "expected a multiply-accumulate body:\n{ir}"
+            ir.contains("math.fma"),
+            "expected a fused multiply-add body:\n{ir}"
         );
         assert!(
             ir.contains("tensor<2x4xf32>"),
