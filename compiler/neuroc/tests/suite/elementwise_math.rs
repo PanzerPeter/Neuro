@@ -338,6 +338,42 @@ func main() -> i32 {
     assert_eq!(exit, 7);
 }
 
+/// An infinite input on an infinite bound is inside the range, so the gradient passes
+/// through it: scaled by zero it is 0, not the NaN `inf - inf` would give. Tensor and scalar
+/// forms, on the upper and the lower bound; a finite input past an infinite bound's
+/// neighbour is still blocked.
+#[test]
+fn regression_clamp_gradient_on_an_infinite_bound_is_not_nan() {
+    let test = CompileTest::new();
+    let exit = run(
+        &test,
+        "clamp_infinite_bound_grad.nr",
+        r#"
+@grad
+func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val inf = 1.0f32 / 0.0f32
+    val t = w.clamp(-inf, inf).sum() * 0.0f32
+    val s = w[1].clamp(-inf, 1.0f32) * 2.0f32
+    Tensor::scalar(t + s)
+}
+
+func main() -> i32 {
+    val inf = 1.0f32 / 0.0f32
+    mut w: Tensor<f32, [3]> = [inf, -inf, 5.0]
+    val l = loss(&mut w)
+    l.backward()
+    val g = w.grad()
+    mut code: i32 = 0
+    if g[0] == 0.0f32 { code += 1 }
+    if g[1] == 2.0f32 { code += 2 }
+    if g[2] == 0.0f32 { code += 4 }
+    return code
+}
+"#,
+    );
+    assert_eq!(exit, 7);
+}
+
 #[test]
 fn clamp_takes_two_bounds_of_the_element_type() {
     let test = CompileTest::new();

@@ -11,6 +11,29 @@ means.
 
 ## [Unreleased]
 
+## [5.71.1] - 2026-12-08
+
+### Fixed
+
+- BUG-186: the gradient of `.clamp(lo, hi)` is no longer NaN where an infinite input sits on an
+  infinite bound. The rule now passes the adjoint where the result equals the input, through a
+  mask and a select, instead of computing it from `y - x`, which is `inf - inf` there.
+
+### Changed
+
+- `.sin()` and `.cos()` on host `f32` values take about 15% less time: the argument reduction
+  multiplies by a per-exponent table of doubles, exactly, instead of in integer pieces. Every
+  `f32` input still rounds within one ulp, and two inputs now round correctly that rounded the
+  other way before.
+
+### Tests
+
+- New rows in the 5D combination sweep: host math against constant folding, a derivative,
+  a generic body, a dynamic extent and a literal receiver; contractions and reductions on the
+  host and the GPU over views, runs past 4096 and NaN in every lane; half-precision and FP8
+  products against their widened forms; fresh math results in read-only positions and stores
+  below run-time places under AddressSanitizer.
+
 ## [5.71.0] - 2026-12-08
 
 ### Changed

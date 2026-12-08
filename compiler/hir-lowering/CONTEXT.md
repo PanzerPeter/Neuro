@@ -216,9 +216,9 @@ operand, `as` between integer and float types, elementwise math (`Op::Math`: `ex
 read their own value, `log` and `sqrt` divide, `sin` and `cos` emit each other (`cos` negated),
 `erf` emits `2/sqrt(pi) * exp(-x * x)`, `abs` multiplies by an emitted `Sign`, which is 0
 at 0 and sends nothing back itself, `pow` emits `p * x^(p - 1)` without differentiating the
-exponent, and `clamp` sends `adjoint - adjoint * sign(|y - x|)`, the adjoint where the result is
-`x` itself and 0 where it is a bound, without differentiating the bounds; it is NaN where an
-infinite `x` sits on an infinite bound, BUG-186; half-precision math is refused), constant fills, scalar comparisons, integer arithmetic and logic (`&&` / `||` become branches, keeping the
+exponent, and `clamp` selects the adjoint where `y == x` and 0 where the result is a bound,
+without differentiating the bounds, through a mask and a select on a tensor and an `if` on a
+scalar, so an infinite `x` on an infinite bound passes the adjoint; half-precision math is refused), constant fills, scalar comparisons, integer arithmetic and logic (`&&` / `||` become branches, keeping the
 short circuit), calls to user functions and through function values with a known target
 (inlined), `.map` / `.zip` / `.reduce` (unrolled), plain block values; `val` / `mut` bindings, assignment to a local, `if` / `else if` / `else` as a
 statement or an expression, an early `return` ending an arm of a top-level `if`, `while`, and

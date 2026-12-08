@@ -151,7 +151,7 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 "#,
     );
     // The forward replay, then the reverse pass's: `cos` for `sin`, `sin` for `cos`, the
-    // bell `exp(-x^2)` for `erf`, and `sign(|y - x|)` for `clamp`.
+    // bell `exp(-x^2)` for `erf`; `clamp` selects on `y == x` and computes no math.
     assert_eq!(
         math_ops(&program),
         [
@@ -159,8 +159,6 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
             HirMathOp::Cos,
             HirMathOp::Erf,
             HirMathOp::Clamp,
-            HirMathOp::Abs,
-            HirMathOp::Sign,
             HirMathOp::Exp,
             HirMathOp::Sin,
             HirMathOp::Cos

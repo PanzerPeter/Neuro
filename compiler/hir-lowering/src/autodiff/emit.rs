@@ -412,6 +412,52 @@ impl Emitter {
         self.bind(kind, operand.value_ty().clone())
     }
 
+    /// `on_true` where `left == right` and `on_false` where not: per element for a tensor
+    /// `left`, through a mask and a select, and as an `if` for a scalar one. `on_false` may
+    /// be a scalar, which a select broadcasts.
+    pub(super) fn select_equal(
+        &mut self,
+        left: &Leaf,
+        right: &Leaf,
+        on_true: &Leaf,
+        on_false: &Leaf,
+    ) -> Leaf {
+        let ty = on_true.value_ty().clone();
+        let equal = |mask_ty: HirType, em: &Self| {
+            HirExpr::new(
+                HirExprKind::Binary {
+                    op: BinaryOp::Equal,
+                    left: em.read(left),
+                    right: em.read(right),
+                },
+                mask_ty,
+                em.span,
+            )
+        };
+        if let HirType::Tensor { shape, names, .. } = left.value_ty() {
+            let mask_ty = HirType::Tensor {
+                element: Box::new(HirType::Bool),
+                shape: shape.clone(),
+                names: names.clone(),
+            };
+            let mask = equal(mask_ty.clone(), self);
+            let mask = self.bind(mask.kind, mask_ty);
+            let kind = HirExprKind::TensorSelect {
+                mask: self.read(&mask),
+                on_true: self.read(on_true),
+                on_false: self.read(on_false),
+            };
+            return self.bind(kind, ty);
+        }
+        let kind = HirExprKind::If {
+            condition: Box::new(equal(HirType::Bool, self)),
+            then_block: vec![HirStmt::Expr(*self.read(on_true))],
+            else_if_blocks: Vec::new(),
+            else_block: Some(vec![HirStmt::Expr(*self.read(on_false))]),
+        };
+        self.bind(kind, ty)
+    }
+
     /// `value as ty`, between two integer or float types.
     pub(super) fn convert(&mut self, value: &Leaf, ty: &HirType) -> Leaf {
         let kind = HirExprKind::Cast {

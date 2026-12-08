@@ -342,15 +342,11 @@ fn math(
             em.binary(BinaryOp::Multiply, adjoint, &slope)
         }
         // The adjoint where `lo <= x <= hi`, which is where the result is `x` itself, and 0
-        // elsewhere: `adjoint - adjoint * sign(|y - x|)`. The bounds are not differentiated.
-        // An infinite `x` on an infinite bound makes `y - x` NaN there (BUG-186); an
-        // element-wise select in the tape would remove it.
+        // elsewhere. The bounds are not differentiated. Selected on `y == x` rather than
+        // computed from `y - x`, which is NaN for an infinite `x` on an infinite bound.
         HirMathOp::Clamp => {
-            let moved = em.binary(BinaryOp::Subtract, y, x)?;
-            let distance = em.math(HirMathOp::Abs, &moved, &[]);
-            let outside = em.math(HirMathOp::Sign, &distance, &[]);
-            let blocked = em.binary(BinaryOp::Multiply, adjoint, &outside)?;
-            em.binary(BinaryOp::Subtract, adjoint, &blocked)
+            let zero = em.float(0.0, &element);
+            Ok(em.select_equal(y, x, adjoint, &zero))
         }
         // A mask is no float, so the tape never records `.is_nan()` as an operation.
         HirMathOp::Sign | HirMathOp::IsNan => Err(LoweringError::Malformed {

@@ -1,10 +1,11 @@
 // The 5D combination sweep: each row is a small program that meets the sub-phase's features
-// (elementwise math, gathers, joins and splits, casts and positions, masks, tensor `for` heads,
-// borrowed shape casts, dynamic reads) with each other and with older ones, in the positions a
-// feature's own suite does not reach: a trait impl, a bound, an imported module, a definition
-// after its use, a `break` value, a held borrow, a `pool`. Every row's exit code was worked by
-// hand before it first ran, and its comment names the equivalent forms it computes. Each row
-// is compiled at `-O 0` and `-O 2`, both binaries must agree, and on Linux the `-O 0` one runs
+// (elementwise math and the host math library, fused contractions, the reduction lane order, FP8
+// and half-precision products, gathers, joins and splits, casts and positions, masks, tensor `for`
+// heads, borrowed shape casts, dynamic reads) with each other and with older ones, in the
+// positions a feature's own suite does not reach: a trait impl, a bound, an imported module, a
+// definition after its use, a `break` value, a held borrow, a `pool`. Every row's exit code was
+// worked by hand before it first ran, and its comment names the equivalent forms it computes. Each
+// row is compiled at `-O 0` and `-O 2`, both binaries must agree, and on Linux the `-O 0` one runs
 // again under AddressSanitizer. The device rows also accept the diagnostic of a machine with no
 // usable GPU, and run on Linux only.
 
@@ -1021,6 +1022,638 @@ func main() -> i32 {
 "##,
         )],
         exit: 15,
+        device: false,
+    });
+}
+
+#[test]
+fn host_math_constant_and_cast_forms() {
+    check(&Row {
+        name: "host_math_constant_and_cast_forms",
+        files: &[(
+            "host_math_constant_and_cast_forms.nr",
+            r##"// oracle: every form computes the library's bits, so all 6 comparisons hold -> 6
+func lit_exp() -> Tensor<f32, [2]> {
+    val t: Tensor<f32, [2]> = [0.500326693f32, 0.500326693f32]
+    t.exp()
+}
+
+func main() -> i32 {
+    val x: f32 = 0.500326693
+    val s = x.exp()
+    val t = lit_exp()
+    val d: f64 = 2.5
+    val ds = d.sin()
+    val td: Tensor<f64, [1]> = [2.5]
+    val tds = td.sin()
+    val l: f64 = 3.0
+    val tl: Tensor<f64, [1]> = [3.0]
+    val c: Tensor<f32, [1]> = [0.785398304f32]
+    val cc = c.cos()
+    val y: f32 = 0.785398304
+    mut n = 0
+    if t[0] == s { n += 1 }
+    if t[1] == s { n += 1 }
+    if tds[0] == ds { n += 1 }
+    if tl.log()[0] == l.log() { n += 1 }
+    if cc[0] == y.cos() { n += 1 }
+    if (s - 1.64925992f32).abs() < 1e-7f32 { n += 1 }
+    println("{s} {t[0]} {ds} {tds[0]} {cc[0]} {y.cos()}")
+    n
+}
+"##,
+        )],
+        exit: 6,
+        device: false,
+    });
+}
+
+#[test]
+fn host_math_folded_generic_dynamic_and_derived() {
+    check(&Row {
+        name: "host_math_folded_generic_dynamic_and_derived",
+        files: &[(
+            "host_math_folded_generic_dynamic_and_derived.nr",
+            r##"// oracle: a fill folded at compile time, a generic Float body, a ?B dynamic tensor, a .map closure
+// and a @grad derivative of exp (d/dx e^x = e^x) all equal the scalar bits -> 5
+func gen<T: Float>(v: T) -> T { v.exp() }
+
+@grad
+func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    Tensor::scalar(w.exp().sum())
+}
+
+func dyn_exp(t: &Tensor<f32, [?B]>) -> f32 { t.exp()[0] }
+
+func main() -> i32 {
+    val x: f32 = 0.500326693
+    val s = x.exp()
+    val folded = (Tensor::<f32, [2]>::zeros() + 0.500326693f32).exp()
+    mut n = 0
+    if folded[1] == s { n += 1 }
+    if gen(x) == s { n += 1 }
+    val h: Tensor<f32, [3]> = [0.500326693f32, 1.0f32, 2.0f32]
+    if dyn_exp(&h) == s { n += 1 }
+    if h.map(|v: f32| v.exp())[0] == s { n += 1 }
+    mut w: Tensor<f32, [2]> = [0.500326693f32, 0.0f32]
+    val l = loss(&mut w)
+    l.backward()
+    if w.grad()[0] == s { n += 1 }
+    println("{s} {folded[1]} {w.grad()[0]}")
+    n
+}
+"##,
+        )],
+        exit: 5,
+        device: false,
+    });
+}
+
+#[test]
+fn contraction_and_fold_bits_at_the_default_target() {
+    check(&Row {
+        name: "contraction_and_fold_bits_at_the_default_target",
+        files: &[(
+            "contraction_and_fold_bits_at_the_default_target.nr",
+            r##"// oracle: @ and einsum agree bit for bit (the same fused steps); the printed sums, row folds
+// and math bits are the same at every --target-cpu (checked by hand across generic, native, haswell) -> 1
+func main() -> i32 {
+    mut a = Tensor::<f32, [37, 53]>::zeros()
+    mut b = Tensor::<f32, [53, 29]>::zeros()
+    for i in 0..37 { for j in 0..53 { a[i, j] = ((i * 53 + j) % 17) as f32 * 0.1001f32 + 1.0e-3f32 } }
+    for i in 0..53 { for j in 0..29 { b[i, j] = ((i * 29 + j) % 13) as f32 * 0.0137f32 - 0.05f32 } }
+    val c = &a @ &b
+    val e = einsum("ij,jk->ik", &a, &b)
+    mut d = Tensor::<f64, [5000]>::zeros()
+    for i in 0..5000 { d[i] = (i as f64) * 1.0e-3 + 1.0e8 * ((i % 7) as f64) }
+    val g = (&a * 0.7071f32).erf().sum()
+    val p = a.pow(1.37f32).sum()
+    val sn = (&d * 1.0e-5).sin().sum()
+    println("{c[3, 7]} {c[36, 28]} {c.sum()} {e[3, 7]} {d.sum()} {d.mean()} {g} {p} {sn} {a.max()}")
+    if c[3, 7] == e[3, 7] { 1 } else { 0 }
+}
+"##,
+        )],
+        exit: 1,
+        device: false,
+    });
+}
+
+#[test]
+fn device_contractions_and_folds_match_the_host() {
+    check(&Row {
+        name: "device_contractions_and_folds_match_the_host",
+        files: &[(
+            "device_contractions_and_folds_match_the_host.nr",
+            r##"// GPU @, einsum, sum (5000 elements, lane order), max, mean, keep: row sums equal the host bits -> 6
+func main() -> i32 {
+    mut a = Tensor::<f32, [37, 53]>::zeros()
+    mut b = Tensor::<f32, [53, 29]>::zeros()
+    for i in 0..37 { for j in 0..53 { a[i, j] = ((i * 53 + j) % 17) as f32 * 0.1001f32 + 1.0e-3f32 } }
+    for i in 0..53 { for j in 0..29 { b[i, j] = ((i * 29 + j) % 13) as f32 * 0.0137f32 - 0.05f32 } }
+    mut d = Tensor::<f32, [5000]>::zeros()
+    for i in 0..5000 { d[i] = (i as f32) * 1.0e-3f32 + 1.0e4f32 * ((i % 7) as f32) }
+    val c = &a @ &b
+    val ga = a.to(Device::GPU(0))
+    val gb = b.to(Device::GPU(0))
+    val gc = (&ga @ &gb).to(Device::CPU)
+    val ge = einsum("ij,jk->ik", &ga, &gb).to(Device::CPU)
+    val hs = d.sum()
+    val hm = d.mean()
+    val hmax = d.max()
+    val gd = d.to(Device::GPU(0))
+    val gs = gd.sum()
+    val gm = gd.mean()
+    val rows = c.sum(axis: 1, keep: true)
+    val grows = (&ga @ &gb).sum(axis: 1, keep: true).to(Device::CPU)
+    mut n = 0
+    if gc[3, 7] == c[3, 7] && gc[36, 28] == c[36, 28] { n += 1 }
+    if ge[3, 7] == c[3, 7] { n += 1 }
+    if gs == hs { n += 1 }
+    if gm == hm { n += 1 }
+    if grows[5, 0] == rows[5, 0] { n += 1 }
+    if gd.max() == hmax { n += 1 }
+    println("{gs} {hs} {gm} {hm} {grows[5, 0]} {rows[5, 0]}")
+    n
+}
+"##,
+        )],
+        exit: 6,
+        device: true,
+    });
+}
+
+#[test]
+fn one_run_folds_alike_in_every_view() {
+    check(&Row {
+        name: "one_run_folds_alike_in_every_view",
+        files: &[(
+            "one_run_folds_alike_in_every_view.nr",
+            r##"// oracle: the same run of elements folds to the same bits whatever the shape or view -> 7
+func rowsum<N, M>(t: &Tensor<f32, [N, M]>) -> Tensor<f32, [N]> { t.sum(axis: 1) }
+
+func main() -> i32 {
+    mut a = Tensor::<f32, [50, 4099]>::zeros()
+    for i in 0..50 { for j in 0..4099 { a[i, j] = ((i * 4099 + j) % 1013) as f32 * 0.37f32 + 1.0e5f32 * ((j % 3) as f32) } }
+    val t = (&a).t()
+    val via_t = t.sum(axis: 0)
+    val direct = a.sum(axis: 1)
+    val gen = rowsum(&a)
+    val flat = (&a).flatten()
+    mut n = 0
+    if via_t[7] == direct[7] && via_t[49] == direct[49] { n += 1 }
+    if gen[7] == direct[7] { n += 1 }
+    if flat.sum() == a.sum() { n += 1 }
+    if (&a).reshape([4099, 50]).sum() == a.sum() { n += 1 }
+    val kept = a.sum(axis: 1, keep: true)
+    if kept[7, 0] == direct[7] { n += 1 }
+    if a.mean() == a.sum() / (50.0f32 * 4099.0f32) { n += 1 }
+    val tm = t.max(axis: 0)
+    if tm[3] == a.max(axis: 1)[3] { n += 1 }
+    println("{via_t[7]} {direct[7]} {flat.sum()} {a.sum()} {a.mean()}")
+    n
+}
+"##,
+        )],
+        exit: 7,
+        device: false,
+    });
+}
+
+#[test]
+fn device_long_and_transposed_folds_match_the_host() {
+    check(&Row {
+        name: "device_long_and_transposed_folds_match_the_host",
+        files: &[(
+            "device_long_and_transposed_folds_match_the_host.nr",
+            r##"// oracle: GPU folds runs past 4096 and along a transposed view to the host's bits -> 5
+func main() -> i32 {
+    mut a = Tensor::<f32, [50, 4099]>::zeros()
+    for i in 0..50 { for j in 0..4099 { a[i, j] = ((i * 4099 + j) % 1013) as f32 * 0.37f32 + 1.0e5f32 * ((j % 3) as f32) } }
+    val hs = a.sum()
+    val hr = a.sum(axis: 1)
+    val hc = a.sum(axis: 0)
+    val hmax = a.max(axis: 1)
+    val g = a.to(Device::GPU(0))
+    val gs = g.sum()
+    val gr = g.sum(axis: 1).to(Device::CPU)
+    val gt = (&g).t().sum(axis: 0).to(Device::CPU)
+    val gc = g.sum(axis: 0).to(Device::CPU)
+    val gm = g.max(axis: 1).to(Device::CPU)
+    mut n = 0
+    if gs == hs { n += 1 }
+    if gr[7] == hr[7] && gr[49] == hr[49] { n += 1 }
+    if gt[7] == hr[7] { n += 1 }
+    if gc[4000] == hc[4000] { n += 1 }
+    if gm[3] == hmax[3] { n += 1 }
+    println("{gs} {hs} {gr[7]} {hr[7]} {gt[7]} {gc[4000]} {hc[4000]}")
+    n
+}
+"##,
+        )],
+        exit: 5,
+        device: true,
+    });
+}
+
+#[test]
+fn half_precision_math_rounds_once() {
+    check(&Row {
+        name: "half_precision_math_rounds_once",
+        files: &[(
+            "half_precision_math_rounds_once.nr",
+            r##"// oracle: half-precision math computes in f32 and rounds once to the half type, so the direct
+// form equals the cast-compute-cast form, on bf16 and f16, for exp, tanh, erf, pow -> 8
+func main() -> i32 {
+    mut h = Tensor::<f16, [64]>::zeros()
+    mut b = Tensor::<bf16, [64]>::zeros()
+    for i in 0..64 { h[i] = ((i as f32) * 0.173f32 - 5.0f32) as f16 }
+    for i in 0..64 { b[i] = ((i as f32) * 0.173f32 - 5.0f32) as bf16 }
+    val hw = (&h).cast::<f32>()
+    val bw = (&b).cast::<f32>()
+    mut n = 0
+    if h.exp().cast::<f32>().sum() == hw.exp().cast::<f16>().cast::<f32>().sum() { n += 1 }
+    if h.tanh().cast::<f32>().sum() == hw.tanh().cast::<f16>().cast::<f32>().sum() { n += 1 }
+    if h.erf().cast::<f32>().sum() == hw.erf().cast::<f16>().cast::<f32>().sum() { n += 1 }
+    if h.abs().pow(1.5f16).cast::<f32>().sum() == hw.abs().pow(1.5f32).cast::<f16>().cast::<f32>().sum() { n += 1 }
+    if b.exp().cast::<f32>().sum() == bw.exp().cast::<bf16>().cast::<f32>().sum() { n += 1 }
+    if b.sin().cast::<f32>().sum() == bw.sin().cast::<bf16>().cast::<f32>().sum() { n += 1 }
+    if b.cos().cast::<f32>().sum() == bw.cos().cast::<bf16>().cast::<f32>().sum() { n += 1 }
+    if b.abs().log().cast::<f32>().sum() == bw.abs().log().cast::<bf16>().cast::<f32>().sum() { n += 1 }
+    println("{h.exp().cast::<f32>().sum()} {b.sin().cast::<f32>().sum()}")
+    n
+}
+"##,
+        )],
+        exit: 8,
+        device: false,
+    });
+}
+
+#[test]
+fn fresh_math_results_in_read_only_positions() {
+    check(&Row {
+        name: "fresh_math_results_in_read_only_positions",
+        files: &[(
+            "fresh_math_results_in_read_only_positions.nr",
+            r##"// oracle: fresh math results in read-only positions (format hole, run-time index, .N, method
+// receiver, comparison operand) are released: per round exp(0)*2=2 sum, sin(0)=0, tanh index 0,
+// tuple .0 sum 2, select count 2 -> 2+0+0+2+2 = 6 per round, 10 rounds -> 60
+func main() -> i32 {
+    mut total = 0.0f32
+    for r in 0..10 {
+        val x: Tensor<f32, [2]> = [0.0, 0.0]
+        val i = r % 2
+        println("{x.exp().sum()}")
+        total += x.exp().sum()
+        total += x.sin()[i]
+        total += (&x).tanh()[i]
+        total += (x.exp(), 3).0.sum()
+        total += (x.cos() > 0.5f32).count() as f32
+    }
+    total as i32
+}
+"##,
+        )],
+        exit: 60,
+        device: false,
+    });
+}
+
+#[test]
+fn shadows_over_clamp_split_and_concat() {
+    check(&Row {
+        name: "shadows_over_clamp_split_and_concat",
+        files: &[(
+            "shadows_over_clamp_split_and_concat.nr",
+            r##"// oracle: shadows over the new tensor ops keep each binding's own value and free each once.
+// x = [1,2,3,4]; x = x.clamp(2,3) -> [2,2,3,3] sum 10; split_at(1) -> a [2], b [2,3,3];
+// a shadowed by a.cast<i32> -> 2; for x in x (rows of [2,2] after reshape) sums 10;
+// concat of b with itself sum 16 -> 10 + 2 + 10 + 16 = 38 per round, 5 rounds -> 190
+func main() -> i32 {
+    mut total = 0
+    for r in 0..5 {
+        val x: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
+        val x = x.clamp(2.0f32, 3.0f32)
+        total += x.sum() as i32
+        val (a, b) = (&x).split_at(axis: 0, at: 1)
+        val a = a.cast::<i32>()
+        total += a.sum()
+        val m = x.reshape([2, 2])
+        mut s = 0.0f32
+        for m in m { s += m.sum() }
+        total += s as i32
+        val b = Tensor::concat([&b, &b], axis: 0)
+        total += b.sum() as i32
+    }
+    total
+}
+"##,
+        )],
+        exit: 190,
+        device: false,
+    });
+}
+
+#[test]
+fn math_results_stored_below_runtime_places() {
+    check(&Row {
+        name: "math_results_stored_below_runtime_places",
+        files: &[(
+            "math_results_stored_below_runtime_places.nr",
+            r##"// oracle: stores of fresh math results into a Vec slot's field, an array element below a
+// run-time index and a nested field displace the old tensor once and keep the new one.
+// each slot ends as exp(0) = [1,1] (sum 2) or a tanh/erf of 0 = 0; checked sums:
+// v[i].t = exp -> 2, arr[k] = erf -> 0, h.inner.t = cos(0) -> 2 ; per round 4, 8 rounds -> 32
+struct Slot { t: Tensor<f32, [2]> }
+struct Holder { inner: Slot }
+
+func main() -> i32 {
+    mut v: Vec<Slot> = Vec::new()
+    v.push(Slot { t: [5.0, 5.0] })
+    v.push(Slot { t: [6.0, 6.0] })
+    mut arr = [Slot { t: [1.0, 1.0] }, Slot { t: [2.0, 2.0] }]
+    mut h = Holder { inner: Slot { t: [3.0, 3.0] } }
+    val z: Tensor<f32, [2]> = [0.0, 0.0]
+    mut total = 0.0f32
+    for r in 0..8 {
+        val i = r % 2
+        v[i].t = z.exp()
+        arr[i].t = z.erf()
+        h.inner.t = z.cos()
+        total += v[i].t.sum() + arr[i].t.sum() + h.inner.t.sum()
+    }
+    total as i32
+}
+"##,
+        )],
+        exit: 32,
+        device: false,
+    });
+}
+
+#[test]
+fn activation_through_every_call_form() {
+    check(&Row {
+        name: "activation_through_every_call_form",
+        files: &[(
+            "activation_through_every_call_form.nr",
+            r##"// oracle: one activation through a free function, an associated function, a trait method via
+// dyn, a generic bound and a stored closure all give exp([0,0]) sum 2 -> 5 forms * 2 = 10 per
+// round, 6 rounds -> 60
+trait Act { func act(&self, t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> }
+struct E {}
+impl Act for E { func act(&self, t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> { t.exp() } }
+impl E { func apply(t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> { t.exp() } }
+
+func free(t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> { t.exp() }
+func bounded<A: Act>(a: &A, t: &Tensor<f32, [2]>) -> f32 { a.act(t).sum() }
+
+struct Box2 { f: (&Tensor<f32, [2]>) -> Tensor<f32, [2]> }
+
+func main() -> i32 {
+    val e = E {}
+    val d: &dyn Act = &e
+    val b = Box2 { f: |t: &Tensor<f32, [2]>| t.exp() }
+    mut total = 0.0f32
+    for r in 0..6 {
+        val z: Tensor<f32, [2]> = [0.0, 0.0]
+        total += free(&z).sum() + E::apply(&z).sum() + d.act(&z).sum() + bounded(&e, &z)
+        total += (b.f)(&z).sum()
+    }
+    total as i32
+}
+"##,
+        )],
+        exit: 60,
+        device: false,
+    });
+}
+
+#[test]
+fn imported_generic_math_at_three_widths() {
+    check(&Row {
+        name: "imported_generic_math_at_three_widths",
+        files: &[
+            (
+                "main.nr",
+                r##"// oracle: an imported generic Float body, defined after its first use, instantiated at f32,
+// f64 and f16 agrees with the direct call bit for bit -> 6
+import act::{soft}
+
+func main() -> i32 {
+    val a: Tensor<f32, [3]> = [0.500326693f32, -1.25f32, 3.0f32]
+    val b: Tensor<f64, [3]> = [2.5, -1.25, 3.0]
+    val c: Tensor<f16, [3]> = [0.5f16, -1.25f16, 3.0f16]
+    mut n = 0
+    if soft(&a) == a.tanh().pow(2.0f32).sum() + a.erf().sum() { n += 1 }
+    if soft(&b) == b.tanh().pow(2.0).sum() + b.erf().sum() { n += 1 }
+    if soft(&c) == c.tanh().pow(2.0f16).sum() + c.erf().sum() { n += 1 }
+    if late(&a) == a.sin().sum() { n += 1 }
+    if late(&b) == b.sin().sum() { n += 1 }
+    if late(&c) == c.sin().sum() { n += 1 }
+    println("{soft(&a)} {soft(&b)} {late(&b)}")
+    n
+}
+
+func late<T: Float>(t: &Tensor<T, [3]>) -> T { t.sin().sum() }
+"##,
+            ),
+            (
+                "act.nr",
+                r##"export func soft<T: Float>(t: &Tensor<T, [3]>) -> T { t.tanh().pow(T::from_f64(2.0)).sum() + t.erf().sum() }
+"##,
+            ),
+        ],
+        exit: 6,
+        device: false,
+    });
+}
+
+#[test]
+fn narrow_products_equal_their_widened_form() {
+    check(&Row {
+        name: "narrow_products_equal_their_widened_form",
+        files: &[(
+            "narrow_products_equal_their_widened_form.nr",
+            r##"// oracle: FP8 and f16 products are exact in f32, so an FP8/half @ equals the widened f32 @, the
+// same through einsum, a generic function and a batched @ over a leading axis -> 5
+func mm<T: Numeric>(a: &Tensor<T, [7, 33]>, b: &Tensor<T, [33, 5]>) -> Tensor<f32, [7, 5]> { (a @ b).cast::<f32>() }
+
+func main() -> i32 {
+    mut a = Tensor::<f32, [7, 33]>::zeros()
+    mut b = Tensor::<f32, [33, 5]>::zeros()
+    for i in 0..7 { for j in 0..33 { a[i, j] = ((i * 33 + j) % 11) as f32 * 0.375f32 - 1.5f32 } }
+    for i in 0..33 { for j in 0..5 { b[i, j] = ((i * 5 + j) % 9) as f32 * 0.21f32 - 0.8f32 } }
+    val a8 = (&a).cast::<f8e4m3>()
+    val b8 = (&b).cast::<f8e5m2>()
+    val ref = (&a8).cast::<f32>() @ (&b8).cast::<f32>()
+    val got = &a8 @ &b8
+    val ein = einsum("ij,jk->ik", &a8, &b8)
+    val ah = (&a).cast::<f16>()
+    val bh = (&b).cast::<f16>()
+    val href = (&ah).cast::<f32>() @ (&bh).cast::<f32>()
+    mut n = 0
+    if got[3, 4] == ref[3, 4] && got[6, 0] == ref[6, 0] { n += 1 }
+    if ein[3, 4] == ref[3, 4] { n += 1 }
+    if (&ah @ &bh).cast::<f32>()[2, 2] == (href[2, 2] as f16) as f32 { n += 1 }
+    if mm(&ah, &bh)[5, 1] == (href[5, 1] as f16) as f32 { n += 1 }
+    val stacked = Tensor::stack([&a, &a], axis: 0)
+    val batched = &stacked @ &b
+    if batched[1, 3, 4] == (&a @ &b)[3, 4] { n += 1 }
+    println("{got[3, 4]} {ref[3, 4]} {ein[3, 4]}")
+    n
+}
+"##,
+        )],
+        exit: 5,
+        device: false,
+    });
+}
+
+#[test]
+fn runtime_length_runs_fold_like_static_ones() {
+    check(&Row {
+        name: "runtime_length_runs_fold_like_static_ones",
+        files: &[(
+            "runtime_length_runs_fold_like_static_ones.nr",
+            r##"// oracle: a run of run-time length folds like the same static run: sum, mean, max, a row sum
+// past 4096 and a @ over a ?B axis -> 5
+func dsum(t: &Tensor<f32, [?B]>) -> f32 { t.sum() }
+func dmean(t: &Tensor<f32, [?B]>) -> f32 { t.mean() }
+func drows(t: &Tensor<f32, [?R, ?C]>) -> f32 { t.sum(axis: 1)[1] }
+func dmm(a: &Tensor<f32, [2, ?K]>, b: &Tensor<f32, [?K, 3]>) -> f32 { (a @ b)[1, 2] }
+
+func main() -> i32 {
+    mut d = Tensor::<f32, [5003]>::zeros()
+    for i in 0..5003 { d[i] = (i as f32) * 1.0e-3f32 + 1.0e4f32 * ((i % 7) as f32) }
+    mut m = Tensor::<f32, [2, 5003]>::zeros()
+    for i in 0..2 { for j in 0..5003 { m[i, j] = d[j] * (i + 1) as f32 } }
+    mut w = Tensor::<f32, [5003, 3]>::zeros()
+    for i in 0..5003 { for j in 0..3 { w[i, j] = ((i + j) % 5) as f32 * 0.31f32 } }
+    mut n = 0
+    if dsum(&d) == d.sum() { n += 1 }
+    if dmean(&d) == d.mean() { n += 1 }
+    if drows(&m) == m.sum(axis: 1)[1] { n += 1 }
+    if dmm(&m, &w) == (&m @ &w)[1, 2] { n += 1 }
+    val back = d.clone().as_shape::<[?B]>()
+    if val Some(b) = back { if b.max() == d.max() { n += 1 } }
+    println("{dsum(&d)} {d.sum()} {dmm(&m, &w)}")
+    n
+}
+"##,
+        )],
+        exit: 5,
+        device: false,
+    });
+}
+
+#[test]
+fn literal_receivers_compute_library_bits() {
+    check(&Row {
+        name: "literal_receivers_compute_library_bits",
+        files: &[(
+            "literal_receivers_compute_library_bits.nr",
+            r##"// oracle: a literal receiver computes the library's bits, as a bound one does -> 3
+func main() -> i32 {
+    val d: f64 = 2.5
+    val x: f32 = 0.500326693
+    mut n = 0
+    if 2.5.sin() == d.sin() { n += 1 }
+    if 0.500326693f32.exp() == x.exp() { n += 1 }
+    val m = match n { 2 => 3.0.log(), _ => 0.0 }
+    val l: f64 = 3.0
+    if m == l.log() { n += 1 }
+    println("{2.5.sin()} {d.sin()} {0.500326693f32.exp()} {x.exp()} {m}")
+    n
+}
+"##,
+        )],
+        exit: 3,
+        device: false,
+    });
+}
+
+#[test]
+fn max_and_min_skip_nan_in_every_lane() {
+    check(&Row {
+        name: "max_and_min_skip_nan_in_every_lane",
+        files: &[(
+            "max_and_min_skip_nan_in_every_lane.nr",
+            r##"// oracle: max/min skip a NaN wherever it sits (lane 0, lane 31, a later lane block, past 4096),
+// over the whole tensor and along an axis; argmax names the largest non-NaN.
+// Column 0 of the [50, 100] view holds no -50 (only i = 0, which is NaN), so its min is -49. 9 checks -> 9
+func main() -> i32 {
+    val nan = 0.0f32 / 0.0f32
+    mut v = Tensor::<f32, [5000]>::zeros()
+    for i in 0..5000 { v[i] = ((i * 37) % 101) as f32 - 50.0f32 }
+    v[0] = nan
+    v[31] = nan
+    v[32] = nan
+    v[4095] = nan
+    v[4096] = nan
+    v[4999] = nan
+    mut n = 0
+    if v.max() == 50.0f32 { n += 1 }
+    if v.min() == -50.0f32 { n += 1 }
+    val m = (&v).reshape([50, 100])
+    val rm = m.max(axis: 1)
+    if rm[0] == 50.0f32 { n += 1 }
+    if m.min(axis: 0)[0] == -49.0f32 { n += 1 }
+    mut all = Tensor::<f32, [40]>::zeros()
+    for i in 0..40 { all[i] = nan }
+    if all.max().is_nan() { n += 1 }
+    all[33] = -7.0f32
+    if all.max() == -7.0f32 { n += 1 }
+    if all.min() == -7.0f32 { n += 1 }
+    if all.argmax(axis: 0).item() == 33 { n += 1 }
+    val g = v.clone().to(Device::GPU(0))
+    if g.max() == 50.0f32 { n += 1 }
+    println("{v.max()} {v.min()} {rm[0]} {all.max()} {all.argmax(axis: 0).item()} {g.max()}")
+    n
+}
+"##,
+        )],
+        exit: 9,
+        device: true,
+    });
+}
+
+#[test]
+fn integer_mean_in_a_generic_struct() {
+    check(&Row {
+        name: "integer_mean_in_a_generic_struct",
+        files: &[(
+            "integer_mean_in_a_generic_struct.nr",
+            r##"// oracle: integer mean is sum / count truncated toward zero, inside a generic struct method,
+// a match arm and a break value: [-7, 2, -3] sum -8, mean -2 (not -3); i64 [5, 6] -> 5.
+// f32 [1,2] mean 1.5. checks 4 -> 4
+struct Stats<T: Numeric, N> { v: Tensor<T, [N]> }
+impl<T: Numeric, N> Stats<T, N> {
+    func avg(&self) -> T { self.v.mean() }
+    func total(&self) -> T { self.v.sum() }
+}
+
+func main() -> i32 {
+    val a = Stats { v: Tensor::<i32, [3]>::zeros() + 0 }
+    val sv: Tensor<i32, [3]> = [-7, 2, -3]
+    val s = Stats { v: sv }
+    val lv: Tensor<i64, [2]> = [5, 6]
+    val l = Stats { v: lv }
+    val fv: Tensor<f32, [2]> = [1.0, 2.0]
+    val f = Stats { v: fv }
+    mut n = 0
+    if s.avg() == -2 && s.avg() == s.total() / 3 { n += 1 }
+    val m = match n { 1 => l.avg(), _ => 0 }
+    if m == 5 { n += 1 }
+    val b = loop { break f.avg() }
+    if b == 1.5f32 { n += 1 }
+    if a.avg() == 0 { n += 1 }
+    n
+}
+"##,
+        )],
+        exit: 4,
         device: false,
     });
 }
