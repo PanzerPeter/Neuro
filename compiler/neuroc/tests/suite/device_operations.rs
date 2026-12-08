@@ -224,7 +224,62 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    assert_ran(&output, 0, "16915028.0 16823168.0 45939.59375\n");
+    assert_ran(&output, 0, "16915028.0 16823150.0 45939.5546875\n");
+}
+
+/// A run of at most 4096 folds in 32 lanes and a halving tree on the device, one thread per
+/// lane, as the host does: rows shorter than one row of lanes, ragged and whole rows, columns,
+/// and a whole tensor, sums, means, maxes and mins with NaNs, all match the host bit for bit.
+#[cfg(target_os = "linux")]
+#[test]
+fn short_runs_reduce_in_lanes_on_the_device_as_on_the_host() {
+    const SOURCE: &str = r#"
+func main() -> i32 {
+    mut m = Tensor::<f32, [7, 100]>::zeros()
+    mut i = 0
+    while i < 7 {
+        mut j = 0
+        while j < 100 {
+            m[i, j] = (((i * 100 + j) * 7919) % 10007) as f32 / 7.3f32 - 600.0f32
+            j += 1
+        }
+        i += 1
+    }
+    m[3, 5] = 0.0f32 / 0.0f32
+    val c = m.clone().t()
+    val g = m.clone().to(Device::GPU(0))
+    val gc = c.clone().to(Device::GPU(0))
+    val rows = g.sum(axis: 1).to(Device::CPU)
+    val means = g.mean(axis: 1).to(Device::CPU)
+    val peaks = g.max(axis: 1).to(Device::CPU)
+    val columns = gc.sum(axis: 1).to(Device::CPU)
+    val lows = gc.min(axis: 1).to(Device::CPU)
+    val down = gc.sum(axis: 0).to(Device::CPU)
+    mut wrong = 0
+    i = 0
+    while i < 7 {
+        if i != 3 && rows[i] != m.sum(axis: 1)[i] { wrong += 1 }
+        if i != 3 && means[i] != m.mean(axis: 1)[i] { wrong += 1 }
+        if peaks[i] != m.max(axis: 1)[i] { wrong += 1 }
+        if i != 3 && down[i] != c.sum(axis: 0)[i] { wrong += 1 }
+        i += 1
+    }
+    i = 0
+    while i < 100 {
+        if i != 5 && columns[i] != c.sum(axis: 1)[i] { wrong += 1 }
+        if lows[i] != c.min(axis: 1)[i] { wrong += 1 }
+        i += 1
+    }
+    if !g.sum().is_nan() || g.max() != m.max() || g.min() != m.min() { wrong += 1 }
+    return wrong
+}
+"#;
+    let test = CompileTest::new();
+    let output = run(&test, "short_lanes.nr", SOURCE, false);
+    if without_gpu(&output) {
+        return;
+    }
+    assert_ran(&output, 0, "");
 }
 
 /// A result stays on the GPU its operands live on, so host code that has no device form

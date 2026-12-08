@@ -55,8 +55,9 @@ one tiny kernel) is timed first and subtracted. Start-up is about 200 ms for a N
 most of it the CUDA driver, and about 1000 ms for PyTorch's import and CUDA setup, which is most
 of each whole-program PyTorch row.
 
-The GPU rows measure code that keeps the host's bits. A long reduction folds in 4096 lanes, one
-GPU thread each, in the order the host folds in too, so the two agree bit for bit. Each GPU thread
+The GPU rows measure code that keeps the host's bits. A reduction folds in the language's lane
+order (32 lanes and a halving tree, a run past 4096 in 4096 lanes first), one GPU thread per lane,
+in the order the host folds in too, so the two agree bit for bit. Each GPU thread
 computes a block of up to 4 × 4 elements of a matrix product, every element summed in order. There
 is no shared-memory staging, and tensor cores serve only half-precision and FP8 products, which
 these rows do not have.

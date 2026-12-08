@@ -5,7 +5,8 @@
 // end. A reduction reads its receiver and allocates a smaller tensor, so it accepts a
 // borrow. Reducing a rank-1 tensor leaves a rank-0 `Tensor<T, []>`, which `.item()` reads
 // as a plain `T`. `.mean()` is float-only: an integer mean would need a rounding rule the
-// language does not give.
+// language does not give. A float run folds in an order the language fixes, 32 lanes and then
+// a halving tree, so a sum has the same bits on every machine and on a GPU.
 
 // A borrowed receiver: `scores` stays with the caller.
 
@@ -48,6 +49,12 @@ func main() -> i32 {
     // Folding the only axis leaves rank 0; `.item()` reads the element without moving it.
     val folded: Tensor<i32, []> = scores.sum(axis: 0)
     println("folded = {folded.item()}, peak = {scores.max(axis: 0).item()}")
+
+    // Left to right, every `1.0` after `2^24` would round away. In 32 lanes, only lane 0's
+    // ones do: the other 31 lanes total 128 each before they meet `2^24`.
+    mut ones = Tensor::<f32, [4096]>::ones()
+    ones[0] = 16777216.0f32
+    println("lane sum = {ones.sum()}")
 
     return grid.sum()
 }

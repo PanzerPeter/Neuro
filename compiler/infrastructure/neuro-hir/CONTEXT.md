@@ -15,8 +15,9 @@ Provide the typed High-Level IR node definitions: the stable, backend-agnostic c
   `HirTarget::{has_gpu_body, requires_gpu, outlined}`, `HirType::referent`,
   `HirPlace::{to_expr, ty}`, `HirCollectionKind::{name, arity, mangle_tag}`,
   `AxisNames::{position_of, declared}`
-- Constant: `REDUCE_LANES`, the lane width that fixes a long float reduction's order for
-  every backend, so the host and a GPU fold a sum identically
+- Constants: `REDUCE_LANES` and `SHORT_LANES`, the lane widths that fix a float reduction's
+  order for every backend (a long run's lanes, then 32 lanes and a halving tree), so the host
+  and a GPU fold a sum identically
 - Constant: `CALLER_LOCATION_PARAM`, the name of a `@track_caller` function's hidden trailing
   `string` parameter. Lowering adds the parameter; a call in HIR carries only the visible
   arguments, and the backend supplies the location

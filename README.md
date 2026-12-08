@@ -282,7 +282,7 @@ Each row is the whole-program time minus that side's start-up, the last row: a p
 only starts the process, loads its imports, creates the CUDA context and runs one tiny kernel.
 PyTorch pays most of its whole-program time there, in its import and CUDA setup. Net of it,
 PyTorch wins the element-wise and reduction rows and Neuro the two matrix products. Neuro's `f32`
-GPU results keep the host's exact bits, so a long reduction folds in the host's order and these
+GPU results keep the host's exact bits, so a reduction folds in the host's lane order and these
 rows use no shared-memory staging and no tensor cores; [benchmarks/](benchmarks/README.md#reading-the-results)
 has the detail.
 

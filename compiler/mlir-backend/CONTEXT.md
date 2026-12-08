@@ -227,45 +227,49 @@ rule `build_linkable_module` takes (the CPU path admits every outlined and `GpuO
 
 **Reductions.** `tensor_reduce::build_reduce` lowers `.sum()` / `.mean()` / `.max()` / `.min()`,
 for the host and a GPU alike. A dynamic run's length is multiplied out at run time (`run_length`),
-and a mean divides by it (`count_of`). A float run of dynamic length always folds in lanes, whatever
-its length, with `min(length, REDUCE_LANES)` lanes (`build_lanes`): every lane starts inside the
-run, so a short run's lanes are its elements in the sequential fold's order, and the bits equal the
-fold a short static run takes. The partials are no bigger than the run needs. An integer run stays
-sequential at any length. A half-precision source is widened to `f32` first
+and a mean divides by it (`count_of`). A half-precision source is widened to `f32` first
 (`cast_elements`), folded there and the result rounded back once, so a long sum does not stall
 where a 16-bit total stops growing. A rank-0 result (a rank-1 axis reduction) has no parallel
-axis and so stays off a GPU. The index space is the result's axes
-(`parallel`, so one GPU thread per result element) followed by the reduced ones (`reduction`, a
-sequential loop inside the thread), which folds each run in the source's order, as the LLVM
-backend does, so the two give the same bits. On the host, whose loops nest in index-space
-order, an axis reduction's index space keeps the source's own axis order instead, so reducing an
-outer axis reads the source row by row over independent accumulators rather than down a column
-per result element; each run still folds in run order. A run longer than `neuro_hir::REDUCE_LANES` folds in
-the language's lane order instead: `build_lanes` writes a partials tensor of the result's axes
-and a lane axis with one all-parallel `linalg.generic`, whose body runs an `scf.for` over the
-lane's run positions (`lane + k * REDUCE_LANES`, read with `tensor.extract`, the lane's own first
-element seeding it and a position past the run's end keeping the accumulator), and the seed and
-fold below then reduce the lane axis. The lane axis is innermost, so a whole-tensor reduction's
-warp reads contiguous memory. The generic has no input, so `linalg-fuse-elementwise-ops` cannot
-fold it into the lane fold and put it back on one thread. That shape is the device's; the host
-(`build_host_lanes`) runs the same per-lane order with the loops nested the other way: a whole-tensor
-source is collapsed to rank 1, a first generic seeds every lane from row 0 and folds row 1, an
-`scf.for` over the remaining full rows carries the partials through one all-parallel generic per
-row, and a last generic folds a ragged tail. Its partials keep the source's layout (the lane axis
-in the reduced axis's place, or the lanes alone for a whole tensor), so every row pass reads the
-source contiguously and the fold below reduces that axis as any host axis reduction. A
-last-axis run of at most `HOST_LANE_ROW_LOOP_MAX_ROWS` (16) rows of lanes takes the device shape on
-the host too: each lane's partial then stays in a register through its rows, which measured 10 to
-40% faster there and four times slower at 64 rows. The order, and so every bit, is the same. The destination is seeded first: `-0.0` for a sum
-(the additive identity, signed zeros included), the run's first element for `.max()` / `.min()`,
-whose fold keeps the element when it is a number that sorts before the accumulator or the
-accumulator is NaN (the LLVM backend's sorting comparator). A mean divides by the run length in
-a third generic; an integer mean divides as integer `/` does, in 64 bits beside an `i64` count so a
-run longer than the element's range still divides by its true length, and narrows back. A whole-tensor reduction arrives boxed in a one-element `TensorLiteral` (a GPU
-body returns buffers only) and becomes a reduction into `tensor<1xT>` with one parallel axis of
-extent 1. An integer `.sum()` seeds 0, folds left to right with the overflow check
-and never in lanes, since the host folds an integer run in order and where an overflow is caught
-depends on that order.
+axis and so stays off a GPU. A whole-tensor reduction arrives boxed in a one-element
+`TensorLiteral` (a GPU body returns buffers only) and becomes a reduction into `tensor<1xT>` with
+one parallel axis of extent 1.
+
+A float run folds in the language's order, the same on every side, so the host and a GPU give the
+same bits. A run of at most `neuro_hir::REDUCE_LANES` folds in `neuro_hir::SHORT_LANES` (32) lanes,
+each starting at the fold's identity (`-0.0` for a sum, a NaN for `.max()` / `.min()`, which every
+number replaces), lane `l` folding run positions `l + k * 32`; `build_tree` then combines the 32
+lanes by halving in one all-parallel generic per result element that reads them with
+`tensor.extract`. On a GPU, and on the host for a dynamic run, a run shorter than 32 or one whose
+kept axes are dynamic, `build_lanes` writes the partials (the result's axes, then the lanes) in one
+all-parallel generic whose body runs an `scf.for` over the lane's rows, a position past the run's
+end keeping the accumulator. On the host otherwise, `build_host_short` fills the partials (the
+source's shape with 32 lanes in the reduced axis's place, a whole tensor collapsed to rank 1),
+reshapes the run's whole rows into (row, lane) with `tensor.extract_slice` and
+`tensor.expand_shape`, folds them in one generic with the row axis `reduction` and the lane loop
+innermost, which vectorizes, and folds a ragged tail row in one more pass. A run longer than
+`REDUCE_LANES` first folds in 4096 lanes, lane `l` over `l + k * REDUCE_LANES`, the lane's own
+first element seeding it; the partials' lane axis is then the run the 32 lanes fold. On a GPU
+`build_lanes` writes those partials too, one thread per lane, the lane axis innermost so a warp
+reads contiguous memory; the generic has no input, so `linalg-fuse-elementwise-ops` cannot fold it
+into the next one and put it back on one thread. The host (`build_host_lanes`) runs the same
+per-lane order with the loops nested the other way: a first generic seeds every lane from row 0
+and folds row 1, an `scf.for` over the remaining full rows carries the partials through one
+all-parallel generic per row, and a last generic folds a ragged tail, the partials in the
+source's layout. A last-axis run of at most `HOST_LANE_ROW_LOOP_MAX_ROWS` (16) rows of 4096 lanes
+takes the device shape on the host too: each lane's partial then stays in a register through its
+rows. A float run of dynamic length always takes the 4096-lane pass, with `min(length,
+REDUCE_LANES)` lanes: every lane starts inside the run, so a short run's lanes are its elements in
+order and the 32 lanes after give a short static run's bits.
+
+An integer run folds left to right at any length, in one `linalg.generic` whose index space is
+the result's axes (`parallel`) followed by the reduced ones (`reduction`), seeded with 0 for a sum
+and the run's first element for `.max()` / `.min()`, whose fold keeps the element when it sorts
+before the accumulator. A sum carries the overflow check, and where an overflow is caught
+depends on the order. On the host an axis reduction's index space keeps the source's own axis
+order, so reducing an outer axis reads the source row by row over independent accumulators. A
+mean divides by the run length in a third generic; an integer mean divides as integer `/` does,
+in 64 bits beside an `i64` count so a run longer than the element's range still divides by its
+true length, and narrows back.
 
 **Positions.** `.argmax()` / `.argmin()` arrive as a `TensorReduce` whose op is `ArgMax` /
 `ArgMin`, and `tensor_reduce::build_reduce` hands them to `tensor_position::build_position`. It

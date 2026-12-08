@@ -158,10 +158,10 @@ func main() -> i32 {
     assert_eq!(run("tensor_reduce_nan.nr", source), 103);
 }
 
-/// A float run longer than 4096 folds in lanes: lane `l` takes run positions `l`, `l + 4096`,
-/// ..., then the lanes add in order. Left to right, every `1.0` after `2^24` would round
-/// away; in lanes, each lane's small total survives, so the answer shows which order ran. A
-/// run of exactly 4096 still folds left to right.
+/// A float run folds in lanes: a run of at most 4096 in 32 lanes and a halving tree, a longer
+/// one in 4096 lanes whose totals then fold the same way. Left to right, every `1.0` after
+/// `2^24` would round away; in lanes, each lane's small total survives, so the answer shows
+/// which order ran.
 #[test]
 fn a_float_run_longer_than_the_lanes_folds_in_lane_order() {
     let source = r#"
@@ -171,17 +171,18 @@ func main() -> i32 {
     long[1, 0] = 16777216.0f32
     mut short = Tensor::<f32, [4096]>::ones()
     short[0] = 16777216.0f32
-    if short.sum() != 16777216.0f32 { return 1 }
-    if long.sum() != 33561656.0f32 { return 2 }
+    // 2^24 + 31 * 128: lane 0 loses its ones, the other 31 lanes keep theirs.
+    if short.sum() != 16781184.0f32 { return 1 }
+    if long.sum() != 33564508.0f32 { return 2 }
     val means = long.mean(axis: 1)
-    if means[1] != 3355.8046875f32 { return 3 }
+    if means[1] != 3356.4228515625f32 { return 3 }
     val rows = long.sum(axis: 1)
     if rows[0] != rows[1] { return 4 }
-    // 2^24 + 1808, where left to right would leave 2^24.
-    return ((rows[0] - 16777216.0f32) / 8.0f32) as i32
+    // 2^24 + 4898, where left to right would leave 2^24.
+    return ((rows[0] - 16777216.0f32) / 32.0f32) as i32
 }
 "#;
-    assert_eq!(run("tensor_reduce_lanes.nr", source), 226);
+    assert_eq!(run("tensor_reduce_lanes.nr", source), 153);
 }
 
 /// The lane order written out in scalar code: `reference` folds the first `n` elements of a
@@ -240,8 +241,37 @@ func serial(run: &Tensor<f32, [RUN]>, n: i64, op: i32) -> f32 {
     return acc
 }
 
+// A run of at most 4096: 32 lanes from the fold's identity (`-0.0`, or a NaN, which every
+// number replaces), each over positions `l, l + 32, ...`, then halved down to lane 0.
+func short(run: &Tensor<f32, [RUN]>, n: i64, op: i32) -> f32 {
+    val z = 0.0f32
+    mut lanes = Tensor::<f32, [32]>::zeros()
+    mut l: i64 = 0
+    while l < 32 {
+        mut p = z / z
+        if op == 0 { p = -0.0f32 }
+        mut k = l
+        while k < n {
+            p = fold(op, p, run[k])
+            k += 32
+        }
+        lanes[l] = p
+        l += 1
+    }
+    mut s: i64 = 16
+    while s > 0 {
+        l = 0
+        while l < s {
+            lanes[l] = fold(op, lanes[l], lanes[l + s])
+            l += 1
+        }
+        s = s / 2
+    }
+    return lanes[0]
+}
+
 func reference(run: &Tensor<f32, [RUN]>, n: i64, op: i32) -> f32 {
-    if n <= 4096 { return serial(run, n, op) }
+    if n <= 4096 { return short(run, n, op) }
     mut lanes = Tensor::<f32, [4096]>::zeros()
     mut l: i64 = 0
     while l < 4096 {
@@ -255,7 +285,7 @@ func reference(run: &Tensor<f32, [RUN]>, n: i64, op: i32) -> f32 {
         l += 1
     }
     val folded = lanes_run(&lanes)
-    return serial(&folded, 4096, op)
+    return short(&folded, 4096, op)
 }
 
 func lanes_run(lanes: &Tensor<f32, [4096]>) -> Tensor<f32, [RUN]> {
@@ -269,28 +299,31 @@ func lanes_run(lanes: &Tensor<f32, [4096]>) -> Tensor<f32, [RUN]> {
 }
 "#;
 
-/// `.sum()`, `.mean()`, `.max()` and `.min()` over runs below, at and above `REDUCE_LANES`
+/// `.sum()`, `.mean()`, `.max()` and `.min()` over runs shorter than one row of 32 lanes, ragged
+/// and whole rows, and runs below, at and above `REDUCE_LANES`
 /// (a multiple of it and not, and runs of several lane rows past the second), whole-tensor
-/// (rank 1 to 3), along the last axis, an outer one and a middle one, each matching the lane order bit for bit. Each sum of two lane rows
-/// or more also differs from a left-to-right fold, so a fold in another order would show.
+/// (rank 1 to 3), along the last axis, an outer one and a middle one, each matching the lane order bit for bit. Each sum of 1024 or more
+/// elements also differs from a left-to-right fold, so a fold in another order would show.
 #[test]
 fn every_reduction_keeps_the_lane_order_bits() {
-    let cases: Vec<(Vec<usize>, Option<usize>)> = [4095, 4096, 4097, 8192, 9001, 12288, 20000]
-        .into_iter()
-        .flat_map(|n| {
-            [
-                (vec![n], None),
-                (vec![2, n], Some(1)),
-                (vec![n, 3], Some(0)),
-            ]
-        })
-        .chain([
-            (vec![3, 3001], None),
-            (vec![2, 4096], None),
-            (vec![2, 5000, 3], Some(1)),
-            (vec![3, 4, 4100], None),
-        ])
-        .collect();
+    let cases: Vec<(Vec<usize>, Option<usize>)> = [
+        1, 7, 32, 33, 100, 1024, 4095, 4096, 4097, 8192, 9001, 12288, 20000,
+    ]
+    .into_iter()
+    .flat_map(|n| {
+        [
+            (vec![n], None),
+            (vec![2, n], Some(1)),
+            (vec![n, 3], Some(0)),
+        ]
+    })
+    .chain([
+        (vec![3, 3001], None),
+        (vec![2, 4096], None),
+        (vec![2, 5000, 3], Some(1)),
+        (vec![3, 4, 4100], None),
+    ])
+    .collect();
     let longest = cases
         .iter()
         .map(|(shape, axis)| axis.map_or(shape.iter().product(), |axis| shape[axis]))
@@ -380,7 +413,7 @@ fn every_reduction_keeps_the_lane_order_bits() {
             }
         };
         let code = case * 5;
-        let sensitive = match n >= 2 * 4096 {
+        let sensitive = match n >= 1024 {
             true => format!(
                 "if same(reference(&ra, {n}, 0), serial(&ra, {n}, 0)) {{ return {} }}\n",
                 code + 5
@@ -533,4 +566,67 @@ func main() -> i32 {
         errors.contains("no dimension named 'depth'"),
         "an unknown dimension should be rejected: {errors}"
     );
+}
+
+/// One 100-element sum written ten ways: a tail expression, a `val`, an `if` arm, through a
+/// generic and a closure, a dynamic run, a row and a column of an axis reduction, and a mean.
+/// Each gives the 32-lane order's bits, worked out by hand; left to right would give
+/// 683.0138549804688. A dynamic run past 4096 takes its 4096 lanes first.
+#[test]
+fn every_form_of_a_sum_folds_in_the_same_lanes() {
+    let source = r#"
+func value(i: i64) -> f32 {
+    ((i * 37) % 101) as f32 / 7.3f32
+}
+
+func tail(x: &Tensor<f32, [100]>) -> f32 {
+    x.sum()
+}
+
+func generic<N>(x: &Tensor<f32, [N]>) -> f32 {
+    x.sum()
+}
+
+func dynamic(n: u64) -> f32 {
+    mut d = Tensor::<f32, [?]>::zeros(dims: [n])
+    for i in 0..n as i64 {
+        d[i] = value(i)
+    }
+    return d.sum()
+}
+
+func check(got: f32, want: f32) -> i32 {
+    if got == want { 0 } else { 1 }
+}
+
+func main() -> i32 {
+    mut x = Tensor::<f32, [100]>::zeros()
+    mut row = Tensor::<f32, [1, 100]>::zeros()
+    mut column = Tensor::<f32, [100, 1]>::zeros()
+    for i in 0..100 {
+        x[i] = value(i as i64)
+        row[0, i] = value(i as i64)
+        column[i, 0] = value(i as i64)
+    }
+    // The 32-lane order by hand; left to right gives 683.0138549804688.
+    val want = 683.013671875f32
+    mut wrong = 0
+    wrong += check(tail(&x), want)
+    val bound = x.sum()
+    wrong += check(bound, want)
+    val arm = if wrong == 0 { x.sum() } else { 0.0f32 }
+    wrong += check(arm, want)
+    wrong += check(generic(&x), want)
+    val through = |t: &Tensor<f32, [100]>| t.sum()
+    wrong += check(through(&x), want)
+    wrong += check(dynamic(100), want)
+    wrong += check(row.sum(axis: 1)[0], want)
+    wrong += check(column.sum(axis: 0)[0], want)
+    wrong += check(x.mean() * 100.0f32, x.sum() / 100.0f32 * 100.0f32)
+    // Past 4096: 4096 lanes, then their totals in 32 lanes.
+    wrong += check(dynamic(5000), 34244.24609375f32)
+    return wrong
+}
+"#;
+    assert_eq!(run("tensor_reduce_forms.nr", source), 0);
 }

@@ -6,3 +6,4 @@ row peaks    = 6.0, 9.0
 frame mean   = 3.83
 spread=7 total=22
 folded = 22, peak = 9
+lane sum = 16781184.0

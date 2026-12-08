@@ -1,42 +1,36 @@
-// `.sum()`, `.mean()`, `.max()` and `.min()` as `linalg`, for GPU bodies.
+// `.sum()`, `.mean()`, `.max()` and `.min()` as `linalg`, for host and GPU bodies.
 //
-// A reduction is a `linalg.generic` whose index space is the result's axes followed by the
-// reduced ones: the result axes are `parallel` and become GPU threads, the reduced ones are
-// `reduction` and become a sequential loop inside each thread. So every result element is
-// folded by one thread in the source's own order, which is the order the LLVM backend folds
-// in, and the two give the same bits. A whole-tensor reduction writes a one-element tensor
-// (its one parallel axis has extent 1), since a GPU body returns buffers only.
+// A float run folds in the language's order (`neuro_hir::SHORT_LANES`): 32 lanes, lane `l`
+// folding run positions `l, l + 32, ...` from the fold's identity (`-0.0` for a sum, which every
+// float survives unchanged, and a NaN for `.max()` / `.min()`, which every number replaces),
+// then a halving tree over the lanes. On a GPU (`build_lanes`) one all-parallel generic over
+// the result's axes and the 32 lanes runs one thread per lane, each an `scf.for` over its rows,
+// so a warp's adjacent threads read adjacent elements. On the host (`build_host_short`) the
+// run axis is reshaped into (row, lane) and one generic folds every whole row with the lane
+// loop innermost, adjacent elements into adjacent partials, which vectorizes; a ragged tail
+// row folds in one more pass. The tree (`build_tree`) is one all-parallel generic per result
+// element that reads the 32 lanes with `tensor.extract`, so the partials are no operand the
+// elementwise fusion could fold the lane pass into. A whole-tensor reduction writes a
+// one-element tensor (its one parallel axis has extent 1), since a GPU body returns buffers
+// only.
 //
-// A run longer than `REDUCE_LANES` folds in the language's lane order first: one more
-// all-parallel `linalg.generic` over the result's axes and a lane axis, one GPU thread per
-// lane, each running an `scf.for` over its run positions `lane, lane + REDUCE_LANES, ...`
-// into a partials tensor. Adjacent lanes read adjacent elements, so a warp's loads coalesce.
-// The fold above then reduces the lane axis, exactly as the LLVM backend's lane order does,
-// so even a whole-tensor sum keeps the host's bits while running on thousands of threads.
-// The lane generic reads the source with `tensor.extract` at a position it computes, so it
-// has no input for the elementwise fusion to fold into the next generic.
+// A run longer than `REDUCE_LANES` first folds in 4096 lanes: one more all-parallel generic
+// over the result's axes and a lane axis, one GPU thread per lane, each running an `scf.for`
+// over its run positions `lane, lane + REDUCE_LANES, ...` into a partials tensor, whose lane
+// axis is then a run of 4096 for the 32 lanes above. The host takes the same order nested the
+// other way (`build_host_lanes`): an `scf.for` over the run's rows of lanes outside one
+// all-parallel generic per row over every lane, the partials in the source's own layout.
 //
-// The host takes the same lane order nested the other way (`build_host_lanes`): an `scf.for`
-// over the run's rows of lanes outside one all-parallel generic per row over every lane, the
-// partials in the source's own layout, so its inner loop folds adjacent elements into
-// independent accumulators and vectorizes.
+// An integer reduction folds left to right in one `linalg.generic` whose index space is the
+// result's axes followed by the reduced ones, seeded with 0 (a sum) or the run's first element
+// (`.max()` / `.min()`), a sum carrying the host's overflow check: where an overflow is caught
+// depends on the order of the additions.
 //
-// The destination is seeded before the fold, because a reduction reads it at every point:
-// with `-0.0` for a sum (`SUM_SEED`, which every float survives unchanged), and
-// with the run's first element for `.max()` / `.min()`, which the fold then meets again
-// harmlessly. That is the LLVM backend's own start, so a NaN or an all-equal run picks the
-// same element on both.
-//
-// An integer sum starts at 0 and folds left to right with the host's overflow check, never in
-// lanes: the host folds an integer run in order, and where an overflow is caught depends on
-// the order of the additions.
-//
-// A dynamic run may be longer than `REDUCE_LANES`, and the shape it folds in is decided at run
-// time, so a float run of dynamic length always takes the lanes (the device's shape, on the host
-// too), with `min(length, REDUCE_LANES)` of them. Every lane starts inside the run, so the lanes
-// of a short run are its elements in order, which is the sequential fold a short static run
-// takes, and the bits match. A mean divides by the run-time count; an integer mean divides as
-// integer `/` does.
+// A dynamic float run may be longer than `REDUCE_LANES`, and the shape it folds in is decided
+// at run time, so it always takes the 4096-lane pass, with `min(length, REDUCE_LANES)` lanes.
+// Every lane starts inside the run, so the lanes of a short run are its elements in order, and
+// the 32 lanes after give a short static run's bits. A mean divides by the run-time count; an
+// integer mean divides as integer `/` does.
 
 use crate::{
     errors::MlirError,
@@ -64,7 +58,7 @@ use melior::{
         r#type::{IntegerType, RankedTensorType},
     },
 };
-use neuro_hir::{HirExpr, HirExprKind, HirReduceOp, HirType, REDUCE_LANES};
+use neuro_hir::{HirExpr, HirExprKind, HirReduceOp, HirType, REDUCE_LANES, SHORT_LANES};
 
 /// How many region arguments a fold body takes: the source element, then the accumulator.
 const FOLD_BODY_ARGUMENTS: usize = 2;
@@ -164,6 +158,7 @@ pub(crate) fn build_reduce<'c, 'a>(
                 length,
                 fold: &fold,
                 element_type,
+                width: REDUCE_LANES,
             };
             // A last-axis run of a few rows folds lane by lane on the host too: the same
             // order, so the same bits, with each partial kept in a register.
@@ -183,7 +178,7 @@ pub(crate) fn build_reduce<'c, 'a>(
             let (partials, (shape, axis)) = match host_length {
                 Some(length) => (
                     build_host_lanes(block, lanes, length)?,
-                    (run.host_partials(), run.axis),
+                    (run.host_partials(REDUCE_LANES), run.axis),
                 ),
                 None => {
                     let count = match length {
@@ -191,7 +186,7 @@ pub(crate) fn build_reduce<'c, 'a>(
                         Extent::Dynamic(_) => None,
                     };
                     (
-                        build_lanes(block, &lanes)?,
+                        build_lanes(block, &lanes, None)?,
                         (run.partials(count), Some(run.result_rank)),
                     )
                 }
@@ -216,70 +211,113 @@ pub(crate) fn build_reduce<'c, 'a>(
         .result(0)?
         .into();
 
-    let (seed_input, seed_axes) = match op {
-        HirReduceOp::Sum | HirReduceOp::Mean => {
-            let seed = match kind {
-                Element::Float => FloatAttribute::new(context, element_type, SUM_SEED).into(),
-                _ => IntegerAttribute::new(element_type, 0).into(),
+    let folded = match kind {
+        // A float run folds in `SHORT_LANES` lanes and a halving tree, the language's order:
+        // the run itself, or the lane totals a long run left above.
+        Element::Float => {
+            let Some(run) = layout.lanes.as_ref() else {
+                return Ok(None);
             };
-            let seed = block
-                .append_operation(arith::constant(context, seed, location))
-                .result(0)?
-                .into();
-            (seed, None)
+            let dims = source_extents(context, location, block, source, &run.extents)?;
+            let length = run_length(context, location, block, &dims, run.axis)?;
+            let lanes = Lanes {
+                context,
+                location,
+                source,
+                run,
+                dims: &dims,
+                length,
+                fold: &fold,
+                element_type,
+                width: SHORT_LANES,
+            };
+            let seed = match op {
+                HirReduceOp::Sum | HirReduceOp::Mean => SUM_SEED,
+                _ => f64::NAN,
+            };
+            let static_run = run.extents.iter().all(Option::is_some);
+            let (partials, lane_at) = match (lowering.side, length) {
+                (Side::Host(_), Extent::Static(length)) if static_run && length >= SHORT_LANES => {
+                    build_host_short(block, lanes, length, seed)?
+                }
+                _ => (
+                    build_lanes(block, &lanes, Some(seed))?,
+                    (run.result_rank, run.result_rank),
+                ),
+            };
+            build_tree(
+                block,
+                &lanes,
+                partials,
+                lane_at,
+                (empty, tensor_type),
+                parallel,
+            )?
         }
-        HirReduceOp::Max | HirReduceOp::Min => (source, Some(layout.first.clone())),
-        HirReduceOp::Any
-        | HirReduceOp::All
-        | HirReduceOp::Count
-        | HirReduceOp::ArgMax
-        | HirReduceOp::ArgMin => return Ok(None),
-    };
-    let seeded = apply(
-        context,
-        location,
-        block,
-        Generic {
-            inputs: &[seed_input],
-            destination: empty,
-            indexing_maps: indexing_maps(context, parallel, &[&seed_axes, &result_axes])?,
-            iterators: iterator_types(context, parallel, 0)?,
-        },
-        tensor_type,
-        fill_block(location, element_type)?,
-    )?;
+        // An integer run folds left to right, its overflow check at each step.
+        _ => {
+            let (seed_input, seed_axes) = match op {
+                HirReduceOp::Sum | HirReduceOp::Mean => {
+                    let zero = IntegerAttribute::new(element_type, 0).into();
+                    (
+                        append(block, arith::constant(context, zero, location))?,
+                        None,
+                    )
+                }
+                HirReduceOp::Max | HirReduceOp::Min => (source, Some(layout.first.clone())),
+                HirReduceOp::Any
+                | HirReduceOp::All
+                | HirReduceOp::Count
+                | HirReduceOp::ArgMax
+                | HirReduceOp::ArgMin => return Ok(None),
+            };
+            let seeded = apply(
+                context,
+                location,
+                block,
+                Generic {
+                    inputs: &[seed_input],
+                    destination: empty,
+                    indexing_maps: indexing_maps(context, parallel, &[&seed_axes, &result_axes])?,
+                    iterators: iterator_types(context, parallel, 0)?,
+                },
+                tensor_type,
+                fill_block(location, element_type)?,
+            )?;
 
-    // The host's loops nest in index-space order, so there the fold keeps the source's own
-    // axis order: reducing an outer axis then reads the source row by row, its inner loop over
-    // independent accumulators, rather than down a column per result element. Each element
-    // still folds its run in run order, so the bits do not change. A GPU keeps the result's
-    // axes first, its threads.
-    let (walk, written, reduced): (OperandAxes, OperandAxes, Vec<bool>) =
-        match (lowering.side, layout.axis) {
-            (Side::Host(_), Some(axis)) => (
-                Some((0..layout.space).map(Some).collect()),
-                Some((0..layout.space).filter(|&d| d != axis).map(Some).collect()),
-                (0..layout.space).map(|d| d == axis).collect(),
-            ),
-            _ => (
-                Some(layout.walk.clone()),
-                result_axes.clone(),
-                (0..layout.space).map(|d| d >= parallel).collect(),
-            ),
-        };
-    let folded = apply(
-        context,
-        location,
-        block,
-        Generic {
-            inputs: &[source],
-            destination: seeded,
-            indexing_maps: indexing_maps(context, layout.space, &[&walk, &written])?,
-            iterators: iterators(context, &reduced)?,
-        },
-        tensor_type,
-        fold_block(context, location, element_type, &fold)?,
-    )?;
+            // The host's loops nest in index-space order, so there the fold keeps the source's own
+            // axis order: reducing an outer axis then reads the source row by row, its inner loop over
+            // independent accumulators, rather than down a column per result element. Each element
+            // still folds its run in run order, so the bits do not change. A GPU keeps the result's
+            // axes first, its threads.
+            let (walk, written, reduced): (OperandAxes, OperandAxes, Vec<bool>) =
+                match (lowering.side, layout.axis) {
+                    (Side::Host(_), Some(axis)) => (
+                        Some((0..layout.space).map(Some).collect()),
+                        Some((0..layout.space).filter(|&d| d != axis).map(Some).collect()),
+                        (0..layout.space).map(|d| d == axis).collect(),
+                    ),
+                    _ => (
+                        Some(layout.walk.clone()),
+                        result_axes.clone(),
+                        (0..layout.space).map(|d| d >= parallel).collect(),
+                    ),
+                };
+            apply(
+                context,
+                location,
+                block,
+                Generic {
+                    inputs: &[source],
+                    destination: seeded,
+                    indexing_maps: indexing_maps(context, layout.space, &[&walk, &written])?,
+                    iterators: iterators(context, &reduced)?,
+                },
+                tensor_type,
+                fold_block(context, location, element_type, &fold)?,
+            )?
+        }
+    };
     let value = match *op {
         HirReduceOp::Mean => {
             let count = count_of(context, location, block, element_type, kind, length)?;
@@ -447,15 +485,15 @@ impl Run {
         extents
     }
 
-    /// The host's partials tensor: the source's shape with a lane axis in the reduced axis's
-    /// place, or the lanes alone for a whole-tensor reduction. Reducing it along that axis is
-    /// then the source's own reduction, its loops walking the lanes in order.
-    fn host_partials(&self) -> Vec<Option<usize>> {
+    /// The host's partials tensor of `width` lanes: the source's shape with a lane axis in the
+    /// reduced axis's place, or the lanes alone for a whole-tensor reduction. Reducing it along
+    /// that axis is then the source's own reduction, its loops walking the lanes in order.
+    fn host_partials(&self, width: usize) -> Vec<Option<usize>> {
         let Some(axis) = self.axis else {
-            return vec![Some(REDUCE_LANES)];
+            return vec![Some(width)];
         };
         let mut extents = self.extents.clone();
-        extents[axis] = Some(REDUCE_LANES);
+        extents[axis] = Some(width);
         extents
     }
 }
@@ -511,7 +549,8 @@ impl ReduceLayout {
     }
 }
 
-/// One long run's lanes: the source they read, the run they cover, and the fold they run.
+/// One run's lanes: the source they read, the run they cover, and the fold they run.
+#[derive(Clone, Copy)]
 struct Lanes<'r, 'c, 'v> {
     context: &'c Context,
     location: Location<'c>,
@@ -523,6 +562,8 @@ struct Lanes<'r, 'c, 'v> {
     length: Extent<'c, 'v>,
     fold: &'r Fold<'r, 'c, 'v>,
     element_type: Type<'c>,
+    /// How many lanes: `REDUCE_LANES` for a long run, `SHORT_LANES` for the fold after.
+    width: usize,
 }
 
 impl<'c> Lanes<'_, 'c, '_> {
@@ -531,7 +572,7 @@ impl<'c> Lanes<'_, 'c, '_> {
         shape_type(self.element_type, shape)
     }
 
-    /// Run position `row * REDUCE_LANES + lane` folded into `carried`. A `ragged` row may
+    /// Run position `row * width + lane` folded into `carried`. A `ragged` row may
     /// end before the lanes do: past the run's end the lane keeps `carried`.
     fn fold_row<'b>(
         &self,
@@ -543,7 +584,7 @@ impl<'c> Lanes<'_, 'c, '_> {
         ragged: bool,
     ) -> Result<Value<'c, 'b>, MlirError> {
         let (context, location) = (self.context, self.location);
-        let width = index_constant(context, location, block, REDUCE_LANES)?;
+        let width = index_constant(context, location, block, self.width)?;
         let scaled = append(block, arith::muli(row, width, location))?;
         let position = append(block, arith::addi(scaled, lane, location))?;
         let read = |at| {
@@ -583,22 +624,27 @@ impl<'c> Lanes<'_, 'c, '_> {
     }
 }
 
-/// Fold a long run's lanes into a partials tensor of the result's axes and a lane axis,
-/// one GPU thread per lane. Lane `l` starts at run position `l` and folds `l + k * REDUCE_LANES`
-/// for `k` from 1 while that is inside the run, the order the LLVM backend's lanes take. A
-/// dynamic run has `min(length, REDUCE_LANES)` lanes, so every lane starts inside the run and no
-/// partial is a placeholder: the partials are no bigger than the run needs.
+/// Fold a run's lanes into a partials tensor of the result's axes and a lane axis, one GPU
+/// thread per lane. Lane `l` folds run positions `l + k * width` in order while they are
+/// inside the run.
+///
+/// Without a `seed`, lane `l` starts at run position `l`, and a dynamic run has
+/// `min(length, width)` lanes, so every lane starts inside the run and no partial is a
+/// placeholder: the partials are no bigger than the run needs. With one, there are always
+/// `width` lanes, each starting at the seed, the fold's identity, which a lane past the run's
+/// end keeps.
 fn build_lanes<'c, 'a>(
     block: &'a Block<'c>,
     lanes: &Lanes<'_, 'c, '_>,
+    seed: Option<f64>,
 ) -> Result<Value<'c, 'a>, MlirError> {
     let (context, location, element_type) = (lanes.context, lanes.location, lanes.element_type);
     let run = lanes.run;
     let index = Type::index(context);
-    let lane_count = match lanes.length {
-        Extent::Static(_) => Extent::Static(REDUCE_LANES),
-        Extent::Dynamic(length) => {
-            let width = index_constant(context, location, block, REDUCE_LANES)?;
+    let lane_count = match (lanes.length, seed) {
+        (Extent::Static(_), _) | (_, Some(_)) => Extent::Static(lanes.width),
+        (Extent::Dynamic(length), None) => {
+            let width = index_constant(context, location, block, lanes.width)?;
             Extent::Dynamic(append(block, arith::minui(length, width, location))?)
         }
     };
@@ -621,35 +667,55 @@ fn build_lanes<'c, 'a>(
         .map(|dimension| append(&body, linalg_index(context, location, dimension)?))
         .collect::<Result<_, _>>()?;
     let lane = append(&body, linalg_index(context, location, run.result_rank)?)?;
-    let seed = read_run(
-        context,
-        location,
-        &body,
-        lanes.source,
-        run,
-        lanes.dims,
-        &kept,
-        lane,
-        element_type,
-    )?;
-    let first = index_constant(context, location, &body, 1)?;
+    let (start, start_row) = match seed {
+        Some(seed) => (
+            append(
+                &body,
+                arith::constant(
+                    context,
+                    FloatAttribute::new(context, element_type, seed).into(),
+                    location,
+                ),
+            )?,
+            0,
+        ),
+        None => (
+            read_run(
+                context,
+                location,
+                &body,
+                lanes.source,
+                run,
+                lanes.dims,
+                &kept,
+                lane,
+                element_type,
+            )?,
+            1,
+        ),
+    };
+    let first = index_constant(context, location, &body, start_row)?;
+    let one = index_constant(context, location, &body, 1)?;
     let rows = match lanes.length {
         Extent::Static(length) => {
-            index_constant(context, location, &body, length.div_ceil(REDUCE_LANES))?
+            index_constant(context, location, &body, length.div_ceil(lanes.width))?
         }
         Extent::Dynamic(_) => {
             let length = lanes.length.index(context, location, &body)?;
-            let slack = index_constant(context, location, &body, REDUCE_LANES - 1)?;
+            let slack = index_constant(context, location, &body, lanes.width - 1)?;
             let biased = append(&body, arith::addi(length, slack, location))?;
-            let width = index_constant(context, location, &body, REDUCE_LANES)?;
+            let width = index_constant(context, location, &body, lanes.width)?;
             append(&body, arith::divui(biased, width, location))?
         }
     };
+    // Every row is whole when a static run divides into them; otherwise any may end early.
+    let ragged =
+        !matches!(lanes.length, Extent::Static(length) if length.is_multiple_of(lanes.width));
 
     let step = Block::new(&[(index, location), (element_type, location)]);
     let row: Value = step.argument(0)?.into();
     let carried: Value = step.argument(1)?.into();
-    let kept_value = lanes.fold_row(&step, &kept, lane, row, carried, true)?;
+    let kept_value = lanes.fold_row(&step, &kept, lane, row, carried, ragged)?;
     step.append_operation(
         OperationBuilder::new("scf.yield", location)
             .add_operands(&[kept_value])
@@ -660,7 +726,7 @@ fn build_lanes<'c, 'a>(
     let lane_value = append(
         &body,
         OperationBuilder::new("scf.for", location)
-            .add_operands(&[first, rows, first, seed])
+            .add_operands(&[first, rows, one, start])
             .add_results(&[element_type])
             .add_regions([region])
             .build()?,
@@ -699,41 +765,9 @@ fn build_host_lanes<'c, 'a>(
     lanes: Lanes<'_, 'c, 'a>,
     length: usize,
 ) -> Result<Value<'c, 'a>, MlirError> {
-    let (context, location, element_type) = (lanes.context, lanes.location, lanes.element_type);
-    let flat;
-    let flat_dims;
-    let lanes = match lanes.run.axis {
-        None if lanes.run.extents.len() > 1 => {
-            let rank = lanes.run.extents.len();
-            let reassociation = (0..rank).map(|d| d.to_string()).collect::<Vec<_>>();
-            let flat_type = RankedTensorType::new(&[length as u64], element_type, None).into();
-            let source = append(
-                block,
-                OperationBuilder::new("tensor.collapse_shape", location)
-                    .add_operands(&[lanes.source])
-                    .add_attributes(&[(
-                        Identifier::new(context, "reassociation"),
-                        parse_attribute(context, &format!("[[{}]]", reassociation.join(", ")))?,
-                    )])
-                    .add_results(&[flat_type])
-                    .build()?,
-            )?;
-            flat = Run {
-                extents: vec![Some(length)],
-                axis: None,
-                result_rank: 1,
-            };
-            flat_dims = [Extent::Static(length)];
-            Lanes {
-                source,
-                run: &flat,
-                dims: &flat_dims,
-                length: Extent::Static(length),
-                ..lanes
-            }
-        }
-        _ => lanes,
-    };
+    let (context, location) = (lanes.context, lanes.location);
+    let mut flat = None;
+    let lanes = flattened(block, lanes, length, &mut flat)?;
     // The run is longer than the lanes, so it has a second row, ragged or not, which the
     // seed folds in at once rather than writing the partials only to read them back.
     let full = length / REDUCE_LANES;
@@ -741,7 +775,7 @@ fn build_host_lanes<'c, 'a>(
     let constant = |value| index_constant(context, location, block, value);
     let mut partials = host_lane_pass(block, &lanes, None, (constant(1)?, full == 1))?;
     if full > 2 {
-        let partials_type = lanes.partials_type(&lanes.run.host_partials());
+        let partials_type = lanes.partials_type(&lanes.run.host_partials(lanes.width));
         let step = Block::new(&[(Type::index(context), location), (partials_type, location)]);
         let row: Value = step.argument(0)?.into();
         let carried: Value = step.argument(1)?.into();
@@ -768,6 +802,267 @@ fn build_host_lanes<'c, 'a>(
     Ok(partials)
 }
 
+/// `lanes` with a whole-tensor source of rank above 1 collapsed to rank 1, so a run position
+/// is an index rather than a division and a remainder per axis. `flat` holds the run and
+/// extents the collapsed lanes borrow.
+fn flattened<'r, 'c, 'a>(
+    block: &'a Block<'c>,
+    lanes: Lanes<'r, 'c, 'a>,
+    length: usize,
+    flat: &'r mut Option<(Run, [Extent<'c, 'a>; 1])>,
+) -> Result<Lanes<'r, 'c, 'a>, MlirError> {
+    let rank = lanes.run.extents.len();
+    if lanes.run.axis.is_some() || rank == 1 {
+        return Ok(lanes);
+    }
+    let (context, location) = (lanes.context, lanes.location);
+    let reassociation = (0..rank).map(|d| d.to_string()).collect::<Vec<_>>();
+    let flat_type = RankedTensorType::new(&[length as u64], lanes.element_type, None).into();
+    let source = append(
+        block,
+        OperationBuilder::new("tensor.collapse_shape", location)
+            .add_operands(&[lanes.source])
+            .add_attributes(&[(
+                Identifier::new(context, "reassociation"),
+                parse_attribute(context, &format!("[[{}]]", reassociation.join(", ")))?,
+            )])
+            .add_results(&[flat_type])
+            .build()?,
+    )?;
+    let (run, dims) = flat.insert((
+        Run {
+            extents: vec![Some(length)],
+            axis: None,
+            result_rank: 1,
+        },
+        [Extent::Static(length)],
+    ));
+    Ok(Lanes {
+        source,
+        run,
+        dims,
+        length: Extent::Static(length),
+        ..lanes
+    })
+}
+
+/// The host's `SHORT_LANES` lanes over a static run of `length`, at least one row of lanes
+/// long, in the same order as [`build_lanes`] with a seed: the partials (the source's shape,
+/// the lanes in the reduced axis's place) start at `seed`, one generic folds every whole row
+/// of lanes, and a last pass folds a ragged tail. The whole rows are the source reshaped so
+/// the run axis splits into (row, lane): the generic's loops then nest row outside lane, and
+/// its inner loop adds adjacent elements into adjacent partials, which vectorizes.
+///
+/// Returns the partials and where the tree finds a lane: (the lane axis, how many result axes
+/// index the partials).
+fn build_host_short<'c, 'a>(
+    block: &'a Block<'c>,
+    lanes: Lanes<'_, 'c, 'a>,
+    length: usize,
+    seed: f64,
+) -> Result<(Value<'c, 'a>, (usize, usize)), MlirError> {
+    let whole = lanes.run.axis.is_none();
+    let mut flat = None;
+    let lanes = flattened(block, lanes, length, &mut flat)?;
+    let (context, location, element_type) = (lanes.context, lanes.location, lanes.element_type);
+    let width = lanes.width;
+    let extents: Vec<usize> = lanes.run.extents.iter().flatten().copied().collect();
+    let rank = extents.len();
+    let axis = lanes.run.axis.unwrap_or(0);
+    let shape = lanes.run.host_partials(width);
+    let partials_type = lanes.partials_type(&shape);
+    let own: OperandAxes = Some((0..rank).map(Some).collect());
+
+    let seed = append(
+        block,
+        arith::constant(
+            context,
+            FloatAttribute::new(context, element_type, seed).into(),
+            location,
+        ),
+    )?;
+    let empty = append(block, empty_tensor(location, partials_type, &[])?)?;
+    let mut partials = apply(
+        context,
+        location,
+        block,
+        Generic {
+            inputs: &[seed],
+            destination: empty,
+            indexing_maps: indexing_maps(context, rank, &[&None, &own])?,
+            iterators: iterator_types(context, rank, 0)?,
+        },
+        partials_type,
+        fill_block(location, element_type)?,
+    )?;
+
+    let full = length / width;
+    let list = |values: &[usize]| {
+        values
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut whole_rows = lanes.source;
+    if !length.is_multiple_of(width) {
+        let mut sizes = extents.clone();
+        sizes[axis] = full * width;
+        let slice_type = RankedTensorType::new(
+            &sizes.iter().map(|&n| n as u64).collect::<Vec<_>>(),
+            element_type,
+            None,
+        )
+        .into();
+        whole_rows = append(
+            block,
+            OperationBuilder::new("tensor.extract_slice", location)
+                .add_operands(&[whole_rows])
+                .add_attributes(&[
+                    (
+                        Identifier::new(context, "operandSegmentSizes"),
+                        parse_attribute(context, "array<i32: 1, 0, 0, 0>")?,
+                    ),
+                    (
+                        Identifier::new(context, "static_offsets"),
+                        parse_attribute(context, &format!("array<i64: {}>", list(&vec![0; rank])))?,
+                    ),
+                    (
+                        Identifier::new(context, "static_sizes"),
+                        parse_attribute(context, &format!("array<i64: {}>", list(&sizes)))?,
+                    ),
+                    (
+                        Identifier::new(context, "static_strides"),
+                        parse_attribute(context, &format!("array<i64: {}>", list(&vec![1; rank])))?,
+                    ),
+                ])
+                .add_results(&[slice_type])
+                .build()?,
+        )?;
+    }
+    // The run axis splits into (row, lane); every other axis keeps its place, one further
+    // along past the run axis.
+    let mut split = extents.clone();
+    split.splice(axis..=axis, [full, width]);
+    let reassociation = (0..rank)
+        .map(|d| match d.cmp(&axis) {
+            std::cmp::Ordering::Less => format!("[{d}]"),
+            std::cmp::Ordering::Equal => format!("[{d}, {}]", d + 1),
+            std::cmp::Ordering::Greater => format!("[{}]", d + 1),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let split_type = RankedTensorType::new(
+        &split.iter().map(|&n| n as u64).collect::<Vec<_>>(),
+        element_type,
+        None,
+    )
+    .into();
+    let rows = append(
+        block,
+        OperationBuilder::new("tensor.expand_shape", location)
+            .add_operands(&[whole_rows])
+            .add_attributes(&[
+                (
+                    Identifier::new(context, "reassociation"),
+                    parse_attribute(context, &format!("[{reassociation}]"))?,
+                ),
+                (
+                    Identifier::new(context, "static_output_shape"),
+                    parse_attribute(context, &format!("array<i64: {}>", list(&split)))?,
+                ),
+            ])
+            .add_results(&[split_type])
+            .build()?,
+    )?;
+    let space = rank + 1;
+    let walk: OperandAxes = Some((0..space).map(Some).collect());
+    let written: OperandAxes = Some((0..space).filter(|&d| d != axis).map(Some).collect());
+    let reduced: Vec<bool> = (0..space).map(|d| d == axis).collect();
+    partials = apply(
+        context,
+        location,
+        block,
+        Generic {
+            inputs: &[rows],
+            destination: partials,
+            indexing_maps: indexing_maps(context, space, &[&walk, &written])?,
+            iterators: iterators(context, &reduced)?,
+        },
+        partials_type,
+        fold_block(context, location, element_type, lanes.fold)?,
+    )?;
+    if !length.is_multiple_of(width) {
+        let row = index_constant(context, location, block, full)?;
+        partials = host_lane_pass(block, &lanes, Some(partials), (row, true))?;
+    }
+    Ok((partials, (axis, if whole { 0 } else { rank - 1 })))
+}
+
+/// The lanes of `partials` combined by halving into `destination`, one result element per
+/// point: for `s = SHORT_LANES / 2, ..., 2, 1` in turn, lane `l` takes in lane `l + s` for
+/// every `l < s`. `lane_at` is the partials' lane axis and how many leading result axes index
+/// the partials. The lanes are read with `tensor.extract`, so the partials are no operand for
+/// the elementwise fusion to fold the lane pass into, which on a GPU keeps the lanes on their
+/// own threads.
+fn build_tree<'c, 'a>(
+    block: &'a Block<'c>,
+    lanes: &Lanes<'_, 'c, 'a>,
+    partials: Value<'c, 'a>,
+    (lane_axis, kept): (usize, usize),
+    (destination, tensor_type): (Value<'c, 'a>, Type<'c>),
+    rank: usize,
+) -> Result<Value<'c, 'a>, MlirError> {
+    let (context, location, element_type) = (lanes.context, lanes.location, lanes.element_type);
+    let body = Block::new(&[(element_type, location)]);
+    let mut at: Vec<Value> = (0..kept)
+        .map(|dimension| append(&body, linalg_index(context, location, dimension)?))
+        .collect::<Result<_, MlirError>>()?;
+    at.insert(lane_axis, index_constant(context, location, &body, 0)?);
+    let mut values = Vec::with_capacity(SHORT_LANES);
+    for lane in 0..SHORT_LANES {
+        at[lane_axis] = index_constant(context, location, &body, lane)?;
+        let mut operands = vec![partials];
+        operands.extend(at.iter().copied());
+        values.push(append(
+            &body,
+            OperationBuilder::new("tensor.extract", location)
+                .add_operands(&operands)
+                .add_results(&[element_type])
+                .build()?,
+        )?);
+    }
+    let mut stride = SHORT_LANES / 2;
+    while stride > 0 {
+        for lane in 0..stride {
+            values[lane] = fold_step(
+                context,
+                location,
+                &body,
+                lanes.fold,
+                values[lane + stride],
+                values[lane],
+            )?;
+        }
+        stride /= 2;
+    }
+    yield_value(&body, location, values[0])?;
+    let own = Some((0..rank).map(Some).collect());
+    apply(
+        context,
+        location,
+        block,
+        Generic {
+            inputs: &[],
+            destination,
+            indexing_maps: indexing_maps(context, rank, &[&own])?,
+            iterators: iterator_types(context, rank, 0)?,
+        },
+        tensor_type,
+        body,
+    )
+}
+
 /// One host generic over the partials folding run row `row` (`ragged` when it may end
 /// before the lanes do) into each lane of `from`, or into each lane's first element when
 /// there is no `from` yet.
@@ -779,7 +1074,7 @@ fn host_lane_pass<'c, 'b>(
 ) -> Result<Value<'c, 'b>, MlirError> {
     let (context, location, element_type) = (lanes.context, lanes.location, lanes.element_type);
     let run = lanes.run;
-    let shape = run.host_partials();
+    let shape = run.host_partials(lanes.width);
     let rank = shape.len();
     let partials_type = lanes.partials_type(&shape);
     // The partials keep the source's axes, so the lane is the reduced axis's dimension and
@@ -1214,10 +1509,10 @@ mod tests {
 
     #[test]
     fn a_host_fold_walks_its_source_in_row_major_order() {
-        // Reducing an outer axis on the host keeps the source's axis order, so the loops read
-        // it row by row and the inner one runs over independent accumulators. A GPU fold keeps
-        // the result's axes first, one thread per result element.
-        let program = program("    val r = g.sum(0)");
+        // A float run on the host splits into (row, lane) and keeps the source's axis order, so
+        // the loops read it row by row and the inner one adds into adjacent lanes. A GPU folds
+        // one thread per lane and a tree per result element, all of it parallel.
+        let program = program("    val r = g.sum(0)\n    val q = g.sum(1)");
         let fold = |side| {
             let context = crate::context::new_context();
             let (module, _) = crate::lower::build_linkable_module(
@@ -1232,15 +1527,21 @@ mod tests {
         let host = fold(crate::guards::Side::Host(
             crate::guards::BASELINE_VECTOR_BYTES,
         ));
+        // [37, 19] along axis 0: one whole row of lanes and a ragged tail of five.
         assert!(
-            host.contains("affine_map<(d0, d1) -> (d1)>")
-                && host.contains(r#"["reduction", "parallel"]"#),
+            host.contains("tensor<1x32x19xf32>")
+                && host.contains(r#"["reduction", "parallel", "parallel"]"#),
             "{host}"
         );
+        // Along axis 1 the run of 19 is shorter than one row of lanes.
+        assert!(host.contains("tensor<37x32xf32>"), "{host}");
         let device = fold(crate::guards::Side::Device(
             crate::tensor_mma::MatrixUnits::None,
         ));
-        assert!(device.contains(r#"["parallel", "reduction"]"#), "{device}");
+        assert!(
+            !device.contains("reduction") && device.contains("tensor<19x32xf32>"),
+            "{device}"
+        );
     }
 
     #[test]

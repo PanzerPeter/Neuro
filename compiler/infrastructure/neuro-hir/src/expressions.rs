@@ -609,14 +609,20 @@ pub enum HirGridIndex {
 
 /// How many lanes a float reduction folds a long run in: the language's summation order.
 ///
-/// A run of at most this many elements folds left to right. A longer one folds lane `l`
-/// over the run positions `l, l + REDUCE_LANES, l + 2 * REDUCE_LANES, ...` in order, and
-/// then the lanes in order. Every backend folds in exactly this order, so a float
-/// reduction gives the same bits on the host and on a GPU, and a backend may run the lanes
-/// in parallel (SIMD, threads, GPU threads) without changing the answer. Integer runs fold
-/// left to right at any length: their sum is exact, and the order only decides where a
-/// checked build traps.
+/// A run of at most this many elements folds in [`SHORT_LANES`] lanes. A longer one folds
+/// lane `l` over the run positions `l, l + REDUCE_LANES, l + 2 * REDUCE_LANES, ...` in order,
+/// and the lane totals are then a run of `REDUCE_LANES`, folded in [`SHORT_LANES`] lanes.
+/// Every backend folds in exactly this order, so a float reduction gives the same bits on the
+/// host and on a GPU, and a backend may run the lanes in parallel (SIMD, threads, GPU threads)
+/// without changing the answer. Integer runs fold left to right at any length: their sum is
+/// exact, and the order only decides where a checked build traps.
 pub const REDUCE_LANES: usize = 4096;
+
+/// How many lanes a run of at most [`REDUCE_LANES`] elements folds in. Lane `l` starts at the
+/// fold's identity and folds run positions `l, l + SHORT_LANES, ...` in order; then the lanes
+/// combine by halving, `s = SHORT_LANES / 2, ..., 2, 1` in turn, lane `l` taking in lane
+/// `l + s` for every `l < s`, and lane 0 is the result.
+pub const SHORT_LANES: usize = 32;
 
 /// Which reduction a [`HirExprKind::TensorReduce`] performs.
 ///

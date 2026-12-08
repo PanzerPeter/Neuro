@@ -11,6 +11,12 @@ means.
 
 ## [Unreleased]
 
+## [5.70.0] - 2026-12-08
+
+### Changed
+
+- A float `.sum()`, `.mean()`, `.max()` or `.min()` over a run of up to 4096 elements now folds in 32 lanes and a halving tree, the order the language fixes, rather than left to right. Lane `l` adds the elements at positions `l`, `l + 32`, ..., and the lanes then combine by halving down to lane 0. A longer run still folds in 4096 lanes first, and those 4096 totals now fold the same 32-lane way. On the host the lanes fill SIMD registers; on a GPU each run gets 32 threads. A `[4096, 1024]` row sum and row max run about twelve times faster on the host (`benchmarks/programs/row_reduce`), and host and GPU results stay bit-identical. Some printed digits of `f32` and `f64` sums and means move in their last place. Integer reductions and `.reduce` still fold left to right.
+
 ## [5.69.0] - 2026-12-07
 
 ### Changed

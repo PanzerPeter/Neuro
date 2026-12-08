@@ -229,6 +229,7 @@ integration/tensors/model_shapes.nr                 232
 integration/tensors/optimizer_step.nr               32
 integration/tensors/precision_sweep.nr              2
 integration/tensors/ranked_batch.nr                 130
+integration/tensors/reduction_order.nr              60
 integration/tensors/replay_buffer.nr                79
 integration/tensors/streaming_stats.nr              71
 integration/tensors/token_classifier.nr             3
