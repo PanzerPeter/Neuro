@@ -1,4 +1,5 @@
 dynamic sum = 683.013671875, static sum = 683.013671875, row sum = 683.013671875
 mean through a generic = 6.830136775970459
 winners 30 and 30, probabilities summing to 1.0000 and 1.0000
+gelu total = 681.1943359375, 100 of 100 elements match the scalar form
 long sum = 68486.296875

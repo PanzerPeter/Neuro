@@ -5,7 +5,7 @@
 // Every program answers through its exit code, one digit or bit per check, so a wrong
 // value is identifiable from the code alone. Values are compared within a tolerance
 // wide enough for `f32` rounding and far too narrow for a wrong function.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, compile_tagged, stdout_of};
 
 /// `|a - b| < 1e-4`, written in Neuro so every program can share it.
 const CLOSE: &str = r#"
@@ -22,7 +22,7 @@ fn run(test: &CompileTest, name: &str, body: &str) -> i32 {
 }
 
 #[test]
-fn scalar_math_matches_the_c_library() {
+fn scalar_math_computes_each_function() {
     let test = CompileTest::new();
     let exit = run(
         &test,
@@ -220,7 +220,7 @@ func main() -> i32 {
 }
 
 #[test]
-fn sin_cos_erf_and_clamp_match_the_c_library_and_ieee_754() {
+fn sin_cos_erf_and_clamp_match_reference_values_and_ieee_754() {
     let test = CompileTest::new();
     // `clamp` is `min(max(x, lo), hi)` with NaN propagating: a NaN `x` stays NaN, `lo > hi`
     // gives `hi`, and `-0.0` raised to a `0.0` bound is `+0.0`.
@@ -352,5 +352,145 @@ fn clamp_takes_two_bounds_of_the_element_type() {
         );
         let diagnostics = test.check(name, &source).expect_err(call);
         assert!(diagnostics.contains(needle), "{call}: {diagnostics}");
+    }
+}
+
+/// Neuro's own host math, one input per function and width, printed in full. Every value is
+/// the correctly rounded result (the `f32` ones as their `f64` widening prints) except two
+/// `f64` ones a unit in the last place below it: `tanh(0.5)` (exact 0.46211715726000974)
+/// and `2^0.5` (exact 1.4142135623730951). Pinning the bits pins the library: they are the
+/// same on every host OS and CPU.
+#[test]
+fn host_math_computes_the_same_bits_everywhere() {
+    let out = stdout_of(
+        "math_bits.nr",
+        r#"
+func main() -> i32 {
+    val one: f64 = 1.0
+    val big: f64 = 1e22
+    val half: f64 = 0.5
+    val ten: f64 = 10.0
+    val two: f64 = 2.0
+    println("{one.exp()} {ten.log()} {half.tanh()} {big.sin()} {one.cos()} {half.erf()} {two.pow(0.5)}")
+    val o: f32 = 1.0
+    val h: f32 = 0.5
+    val t: f32 = 10.0
+    val w: f32 = 2.0
+    println("{o.exp()} {t.log()} {h.tanh()} {t.sin()} {o.cos()} {h.erf()} {w.pow(0.5f32)}")
+    return 0
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "2.718281828459045 2.302585092994046 0.4621171572600097 -0.8522008497671888 \
+         0.5403023058681398 0.5204998778130465 1.414213562373095\n\
+         2.718281745910645 2.302585124969482 0.4621171653270721 -0.5440211296081543 \
+         0.5403022766113281 0.5204998850822449 1.414213538169861\n"
+    );
+}
+
+/// Each function written five ways must agree bit for bit: the tensor method, the scalar
+/// method on a bound element, `.map` with a closure, a generic function over `Float`, and the
+/// scalar method as an `if` arm. A tensor body is lowered through MLIR and vectorized, a scalar
+/// call is the LLVM backend's, so a disagreement is the two paths computing different bits.
+#[test]
+fn host_math_agrees_across_equivalent_forms() {
+    let functions = [
+        ("exp", "exp()"),
+        ("log", "log()"),
+        ("tanh", "tanh()"),
+        ("sin", "sin()"),
+        ("cos", "cos()"),
+        ("erf", "erf()"),
+        ("pow", "pow(1.7T)"),
+    ];
+    for (ty, suffix) in [("f64", ""), ("f32", "f32")] {
+        let mut generics = String::new();
+        let mut checks = String::new();
+        for (name, call) in functions {
+            let call = call.replace('T', suffix);
+            // `log` and `pow` read the positive inputs, the rest the signed ones.
+            let input = if matches!(name, "log" | "pow") {
+                "p"
+            } else {
+                "t"
+            };
+            // A generic cannot name a `T` literal, so `pow` takes its exponent as an argument.
+            let (generic, via) = match name {
+                "pow" => (
+                    "func via_pow<T: Float>(x: T, e: T) -> T { x.pow(e) }\n".to_string(),
+                    format!("via_pow(v, 1.7{suffix})"),
+                ),
+                _ => (
+                    format!("func via_{name}<T: Float>(x: T) -> T {{ x.{call} }}\n"),
+                    format!("via_{name}(v)"),
+                ),
+            };
+            generics.push_str(&generic);
+            checks.push_str(&format!(
+                "    val {name}_t = {input}.{call}\n    \
+                 val {name}_m = {input}.map(|x| x.{call})\n    \
+                 for i in 0..8 {{\n        \
+                 val v = {input}[i]\n        \
+                 val arm = if i >= 0 {{ v.{call} }} else {{ 0.0{suffix} }}\n        \
+                 if v.{call} != {name}_t[i] || {name}_m[i] != {name}_t[i] || {via} != {name}_t[i] || arm != {name}_t[i] {{ bad += 1 }}\n    \
+                 }}\n"
+            ));
+        }
+        let source = format!(
+            "{generics}\nfunc main() -> i32 {{\n    \
+             val t: Tensor<{ty}, [8]> = [-3.7{suffix}, -0.4{suffix}, 0.0001{suffix}, 0.6{suffix}, 1.3{suffix}, 2.9{suffix}, 7.5{suffix}, 31.0{suffix}]\n    \
+             val p = t.abs() + 0.25{suffix}\n    \
+             mut bad = 0\n{checks}    return bad\n}}\n"
+        );
+        for level in ["0", "2"] {
+            let exe = compile_tagged(&source, &format!("math_forms_{ty}_O{level}"), level);
+            let status = std::process::Command::new(&exe)
+                .status()
+                .expect("run the program");
+            assert_eq!(status.code(), Some(0), "{ty} at -O{level}:\n{source}");
+        }
+    }
+}
+
+/// No compiled program reaches the platform's C math library for these functions, scalar or
+/// tensor, `f32` or `f64`: a call there would bring the platform's bits back.
+#[test]
+fn host_math_calls_no_c_library_function() {
+    let source = r#"
+func main() -> i32 {
+    val t: Tensor<f32, [64]> = Tensor::ones()
+    val d: Tensor<f64, [64]> = Tensor::ones()
+    val x: f32 = 0.5
+    val y: f64 = 0.5
+    val a = t.exp() + t.log() + t.tanh() + t.sin() + t.cos() + t.erf() + t.pow(2.5f32)
+    val b = d.exp() + d.log() + d.tanh() + d.sin() + d.cos() + d.erf() + d.pow(2.5)
+    val s = x.exp() + x.log() + x.tanh() + x.sin() + x.cos() + x.erf() + x.pow(2.5f32)
+    val r = y.exp() + y.log() + y.tanh() + y.sin() + y.cos() + y.erf() + y.pow(2.5)
+    return (a.sum() + s) as i32 + (b.sum() + r) as i32
+}
+"#;
+    let test = CompileTest::new();
+    let path = test.write_source("math_calls.nr", source);
+    for level in ["0", "2"] {
+        let ir = path.with_extension(format!("O{level}.ll"));
+        let output = std::process::Command::new(crate::compile_harness::neuroc_path())
+            .args(["compile", "--emit", "llvm-ir", "-O", level, "-o"])
+            .arg(&ir)
+            .arg(&path)
+            .output()
+            .expect("run neuroc");
+        assert!(output.status.success(), "{output:?}");
+        let text = std::fs::read_to_string(&ir).expect("read the IR");
+        for function in ["exp", "log", "tanh", "sin", "cos", "erf", "pow"] {
+            for name in [
+                format!("@{function}("),
+                format!("@{function}f("),
+                format!("@llvm.{function}."),
+            ] {
+                assert!(!text.contains(&name), "-O{level} reaches `{name}`:\n{text}");
+            }
+        }
     }
 }

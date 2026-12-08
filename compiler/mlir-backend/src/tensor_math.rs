@@ -3,12 +3,12 @@
 //
 // One `linalg.generic` per call: the operand walked with the identity map, `.pow`'s exponent and
 // `.clamp`'s bounds scalars every point reads, and the `math` dialect op of the function's name as
-// the body. On the host `erf` becomes the C library's `erff` / `erf`, the function a scalar
-// calls; the rest become LLVM intrinsics. The GPU conversion turns each into the vendor's device
-// math library (libdevice on NVIDIA, ocml on AMD), which `neuroc` embeds. `sqrt` is correctly
-// rounded there as on the host, and `abs` on a device is its cleared sign bit. The
-// transcendental functions are the device library's, which may differ from the host's C library
-// in the last bits. `clamp` is `arith.maximumf` then `arith.minimumf`, NaN-propagating and exact
+// the body. On the host each becomes an LLVM intrinsic, or for `erf` a C library call, and the
+// LLVM backend points every one but `sqrt` and `abs` at its own host math library, the one a
+// scalar call uses. The GPU conversion turns each into the vendor's device math library
+// (libdevice on NVIDIA, ocml on AMD), which `neuroc` embeds. `sqrt` is correctly rounded there as
+// on the host, and `abs` on a device is its cleared sign bit. The transcendental functions are
+// the device library's, which may differ from the host's in the last bits. `clamp` is `arith.maximumf` then `arith.minimumf`, NaN-propagating and exact
 // on either side. `sign`, which only a derivative writes, is two compares.
 
 use crate::{

@@ -78,6 +78,7 @@ cross/
 !compiler/llvm-backend/src/codegen/text_parse.ll
 !compiler/llvm-backend/src/codegen/text_format.ll
 !compiler/llvm-backend/src/codegen/os_runtime.ll
+!compiler/llvm-backend/src/codegen/host_math.ll
 # ...and the vendor device math libraries embedded with include_bytes!.
 !compiler/mlir-backend/device-libs/*.bc
 

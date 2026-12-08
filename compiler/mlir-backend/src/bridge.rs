@@ -81,8 +81,9 @@ const HOST_MEMREF_TO_LLVM: &str = "finalize-memref-to-llvm";
 /// a buffer the body allocates for itself calls.
 ///
 /// `convert-math-to-libm` takes what `convert-math-to-llvm` has no intrinsic for, which is
-/// `math.erf`: a call to the C library's `erff` / `erf`, the function a scalar `.erf()` calls.
-/// It runs before `convert-func-to-llvm`, which lowers the declarations it adds.
+/// `math.erf`: a call to `erff` / `erf`, which the LLVM backend, like each math intrinsic,
+/// points at its own host math library. It runs before `convert-func-to-llvm`, which lowers the
+/// declarations it adds.
 pub(crate) fn llvm_descent(memref_to_llvm: &str) -> String {
     format!(
         "convert-vector-to-scf{{full-unroll=true}},expand-strided-metadata,lower-affine,\

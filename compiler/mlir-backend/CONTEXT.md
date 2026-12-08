@@ -102,9 +102,9 @@ unrolled (`convert-vector-to-scf`) and its tile subviews turned into index arith
 (`expand-strided-metadata`, `lower-affine`), then `convert-scf-to-cf`, `convert-vector-to-llvm`,
 `finalize-memref-to-llvm`, then `math` / `func` / `arith` / `cf` / `index` / `ub` to LLVM (`convert-math-to-llvm` emits the
 `llvm.exp` / `llvm.log` / `llvm.tanh` / `llvm.sin` / `llvm.cos` / `llvm.pow` / `llvm.sqrt` / `llvm.fabs`
-intrinsics, the ones the LLVM backend calls, and `convert-math-to-libm`, before `convert-func-to-llvm`
-so its declarations lower too, turns `math.erf` into libm's `erff` / `erf`, the call the LLVM backend
-makes, so host math keeps its bits) and `reconcile-unrealized-casts` last by necessity,
+intrinsics, and `convert-math-to-libm`, before `convert-func-to-llvm` so its declarations lower too,
+turns `math.erf` into an `erff` / `erf` call; the LLVM backend points each of these calls but `sqrt`
+and `fabs` at its own host math library, the one a scalar call uses, so host math keeps its bits) and `reconcile-unrealized-casts` last by necessity,
 since each conversion leaves `unrealized_conversion_cast` ops at its boundary with the dialects the
 others own and the translation rejects any that survive. Pass names in a textual pipeline must be in
 the process-global registry, so `new_context` calls `register_all_passes` behind a `Once`.

@@ -4,7 +4,9 @@
 // shape, and a scalar returns a scalar. `.pow(p)` takes its exponent and `.clamp(lo, hi)` its
 // bounds as scalars of the element type. The receiver is read, not moved. Out-of-domain inputs follow IEEE 754 and are not diagnosed: `.log()` of 0 is
 // `-inf`, and `.sqrt()` of a negative is NaN. `f16` and `bf16` compute in `f32` and round
-// once. In a `@grad` body each is differentiated by its own rule (see
+// once. On the host `.exp()`, `.log()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()` and `.pow(p)` are
+// Neuro's own, within one unit in the last place, so a tensor element and the scalar call give
+// the same bits on every OS. In a `@grad` body each is differentiated by its own rule (see
 // `integration/training/logistic_fit.nr`).
 
 // A borrowed receiver: `x` stays with the caller.
@@ -39,6 +41,17 @@ func main() -> i32 {
     println("clamp [{clipped[0]}, {clipped[1]}, {clipped[2]}]")
     val turn: f64 = 3.141592653589793 / 3.0
     println("sin {turn.sin():.4}, cos {turn.cos():.4}")
+
+    // The tensor form and the scalar form are one library: element for element, the same bits.
+    val grid: Tensor<f32, [4]> = [-2.0f32, -0.5f32, 0.75f32, 3.0f32]
+    val waves = grid.sin()
+    mut same = 0
+    for i in 0..4 {
+        if waves[i] == grid[i].sin() {
+            same += 1
+        }
+    }
+    println("tensor sin matches the scalar sin at {same} of 4 elements")
 
     val halves: Tensor<bf16, [2]> = [9.0bf16, 25.0bf16]
     val roots = halves.sqrt()

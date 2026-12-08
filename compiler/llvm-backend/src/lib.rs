@@ -673,6 +673,8 @@ fn build_module<'ctx>(
         codegen::external_bodies::link_text_format(codegen_ctx.context, &codegen_ctx.module)?;
     }
 
+    codegen::host_math::link_host_math(codegen_ctx.context, &codegen_ctx.module)?;
+
     // Link self-contained soft-float conversion builtins when the module uses
     // f16/bf16, so the emitted object resolves the half-precision libcalls
     // itself instead of depending on a platform runtime (libgcc/compiler-rt),

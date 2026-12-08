@@ -1,8 +1,9 @@
 // Float reductions in the language's fixed order. Integration example: `.sum()`, `.mean()` and
 // `.max()` folding a run in 32 lanes and a halving tree, the same bits through a `?B` dynamic
 // run, a static one, an axis reduction and a `Float`-generic function, `keep:` reductions
-// broadcasting back in a softmax, `.argmax(axis:)` reading its winners, and a run past 4096
-// folding in 4096 lanes first.
+// broadcasting back in a softmax, `.argmax(axis:)` reading its winners, a GELU whose `.erf()`
+// gives every element the scalar method's bits, and a run past 4096 folding in 4096 lanes
+// first.
 
 // Element `i` is `((37 i) mod 101) / 7.3`, uneven enough that the order of the additions
 // shows in the last bits.
@@ -43,6 +44,20 @@ func main() -> i32 {
     val winners = p.argmax(axis: 1)
     val totals = p.sum(axis: 1)
     println("winners {winners[0]} and {winners[1]}, probabilities summing to {totals[0]:.4} and {totals[1]:.4}")
+
+    // GELU through `.erf()`: host math is the same library in a tensor loop and in a scalar
+    // call, so every element matches the scalar form bit for bit, and the total folds in lanes.
+    val gelu = &row * ((&row * 0.70710677f32).erf() + 1.0f32) * 0.5f32
+    mut agree: u64 = 0
+    i = 0
+    while i < 100 {
+        val v = row[0, i]
+        if gelu[0, i] == v * ((v * 0.70710677f32).erf() + 1.0f32) * 0.5f32 {
+            agree += 1
+        }
+        i += 1
+    }
+    println("gelu total = {gelu.sum()}, {agree} of 100 elements match the scalar form")
 
     // Past 4096 elements: 4096 lanes, then their totals folded in 32.
     println("long sum = {values(10000).sum()}")

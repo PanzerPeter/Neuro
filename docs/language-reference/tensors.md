@@ -928,6 +928,8 @@ val hypotenuse = (a * a + b * b).sqrt()
 
 Like a reduction, each method **reads** its receiver. It is offered on `&Tensor<T, S>`, and the receiver stays usable afterwards. Out-of-domain inputs follow IEEE 754 and are not diagnosed: `.log()` of `0.0` is `-inf`, `.log()` of a negative number is NaN, and so is `.sqrt()` of a negative number.
 
+`.exp()`, `.log()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()` and `.pow(p)` on the host do not call the C library. The compiler links its own implementations, each within 1 ulp of the exact result, so a program prints the same bits on Linux, macOS and Windows, a scalar call and a tensor element agree bit for bit, and a tensor loop over them is vectorized. GPU kernels use the device's own math library.
+
 In a `@grad` body each one is differentiated by its own rule (see [automatic differentiation](autodiff.md#what-a-grad-body-may-contain)).
 
 ## Dynamic shapes

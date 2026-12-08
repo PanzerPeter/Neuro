@@ -574,6 +574,10 @@ pub(crate) fn link_external_bodies<'ctx>(
     // nothing here licenses reassociating float arithmetic, and its checks are code of its
     // own.
     if bodies.memory == BodyMemory::Host {
+        // Its math calls the host library a scalar call does, inlined before the loops
+        // around them are vectorized.
+        super::host_math::route_library_calls(&parsed)?;
+        super::host_math::link_host_math(context, &parsed)?;
         let (machine, triple) =
             crate::host_target_machine(crate::OptimizationLevelSetting::O2, cpu)?;
         parsed.set_data_layout(&machine.get_target_data().get_data_layout());

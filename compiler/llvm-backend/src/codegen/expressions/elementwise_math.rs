@@ -3,10 +3,10 @@
 // derivative of `.abs()` is written with, and the NaN test. On a tensor each is computed in
 // MLIR.
 //
-// Each function is the LLVM intrinsic of its name, which becomes one instruction (`sqrt`,
-// `fabs`) or a call into the C math library the driver links. `erf` has no intrinsic and is
-// that library's `erf` / `erff`, which MLIR's host lowering calls too. `clamp` is the
-// NaN-propagating `maximum` then `minimum`, and `sign` is two compares.
+// `exp`, `log`, `tanh`, `sin`, `cos`, `erf` and `pow` call Neuro's own host math library
+// (`host_math`), which a host tensor body calls too, so both forms compute the same bits on
+// every host. `sqrt` and `abs` are the LLVM intrinsics, each one exact instruction. `clamp` is
+// the NaN-propagating `maximum` then `minimum`, and `sign` is two compares.
 //
 // A half-precision value is widened to `f32` for the function and narrowed back. The
 // intrinsics' `half` / `bfloat` overloads are not ones every target can lower, and the
@@ -14,10 +14,11 @@
 
 use inkwell::FloatPredicate;
 use inkwell::intrinsics::Intrinsic;
-use inkwell::values::{BasicValueEnum, FloatValue};
+use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FloatValue};
 use neuro_hir::{HirExpr, HirMathOp};
 
 use crate::codegen::context::CodegenContext;
+use crate::codegen::host_math;
 use crate::errors::{CodegenError, CodegenResult};
 
 impl<'ctx> CodegenContext<'ctx> {
@@ -76,11 +77,11 @@ impl<'ctx> CodegenContext<'ctx> {
 
         let result = match (op, args.as_slice()) {
             (HirMathOp::Sign, _) => self.float_sign(value)?,
-            (HirMathOp::Erf, _) => self.call_erf(value)?,
             (HirMathOp::Clamp, [lo, hi]) => {
                 let raised = self.call_float_intrinsic("llvm.maximum", &[value, *lo])?;
                 self.call_float_intrinsic("llvm.minimum", &[raised, *hi])?
             }
+            _ if host_math::symbol(op, false).is_some() => self.call_host_math(op, value, &args)?,
             _ => {
                 let name = intrinsic_name(op)?;
                 let mut operands = vec![value];
@@ -120,17 +121,24 @@ impl<'ctx> CodegenContext<'ctx> {
             .ok_or_else(|| CodegenError::InternalError(format!("`{name}` returned void")))
     }
 
-    /// The C math library's `erf` (`f64`) or `erff` (`f32`).
-    fn call_erf(&self, value: FloatValue<'ctx>) -> CodegenResult<FloatValue<'ctx>> {
+    /// `op` from the host math library, on `value` and `args` of one float type.
+    fn call_host_math(
+        &self,
+        op: HirMathOp,
+        value: FloatValue<'ctx>,
+        args: &[FloatValue<'ctx>],
+    ) -> CodegenResult<FloatValue<'ctx>> {
         let ty = value.get_type();
-        let name = if ty == self.context.f32_type() {
-            "erff"
-        } else {
-            "erf"
-        };
-        let function = self.extern_fn(name, ty.fn_type(&[ty.into()], false));
+        let name = host_math::symbol(op, ty == self.context.f64_type())
+            .ok_or_else(|| CodegenError::InternalError(format!("no host `{op:?}`")))?;
+        let params = vec![ty.into(); 1 + args.len()];
+        let function = self.extern_fn(name, ty.fn_type(&params, false));
+        let operands: Vec<BasicMetadataValueEnum> = std::iter::once(value)
+            .chain(args.iter().copied())
+            .map(Into::into)
+            .collect();
         self.builder
-            .build_call(function, &[value.into()], "math.erf")?
+            .build_call(function, &operands, "math")?
             .try_as_basic_value()
             .basic()
             .map(BasicValueEnum::into_float_value)
@@ -158,18 +166,12 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 }
 
-/// The LLVM intrinsic that computes `op` on its own operands.
+/// The LLVM intrinsic that computes `op` on its own operands, for an exact function.
 fn intrinsic_name(op: HirMathOp) -> CodegenResult<&'static str> {
     Ok(match op {
-        HirMathOp::Exp => "llvm.exp",
-        HirMathOp::Log => "llvm.log",
         HirMathOp::Sqrt => "llvm.sqrt",
-        HirMathOp::Tanh => "llvm.tanh",
-        HirMathOp::Sin => "llvm.sin",
-        HirMathOp::Cos => "llvm.cos",
         HirMathOp::Abs => "llvm.fabs",
-        HirMathOp::Pow => "llvm.pow",
-        HirMathOp::Erf | HirMathOp::Clamp | HirMathOp::Sign | HirMathOp::IsNan => {
+        _ => {
             return Err(CodegenError::InternalError(format!(
                 "`{op:?}` is no single intrinsic"
             )));

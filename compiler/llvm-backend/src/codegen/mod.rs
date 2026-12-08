@@ -11,6 +11,7 @@ pub(crate) mod expressions;
 pub(crate) mod extents;
 pub(crate) mod external_bodies;
 pub(crate) mod functions;
+pub(crate) mod host_math;
 pub(crate) mod io;
 pub(crate) mod loop_index;
 pub(crate) mod os_runtime;

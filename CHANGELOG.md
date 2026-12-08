@@ -11,6 +11,12 @@ means.
 
 ## [Unreleased]
 
+## [5.71.0] - 2026-12-08
+
+### Changed
+
+- `.exp()`, `.log()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()` and `.pow(p)` on host floats and host tensors no longer call the C library. The compiler links its own branch-free implementations, each within 1 ulp, so a program prints the same bits on Linux, macOS and Windows, a scalar call and a tensor element agree bit for bit, and tensor loops over them vectorize. Some printed digits of these functions move in their last place. `benchmarks/programs/host_math` is new.
+
 ## [5.70.0] - 2026-12-08
 
 ### Changed
