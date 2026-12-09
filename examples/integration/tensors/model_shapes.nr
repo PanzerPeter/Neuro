@@ -1,7 +1,9 @@
 // A network's layer stack, declared with real tensor parameters. Integration
 // example: tensor literal coercion and the construction helpers, structs with tensor
 // fields, an enum that picks an initializer, a trait with an `impl` per layer kind,
-// `.clone()` and `.to(device)`, a dynamic `?` axis, and reductions over a borrowed table. A
+// `.clone()` and `.to(device)`, a dynamic `?` axis, reductions over a borrowed table, and a
+// seeded `Rng` handed `&mut` through every initializer, split for one layer and shuffling
+// the order the widths are summed in. A
 // tensor is not `Copy`, so building a layer moves its weights in, and a second owner needs
 // `.clone()`. The report is built from the shapes, which are part of the types. The exit
 // code is the total parameter count modulo 256. Element reads are in
@@ -58,11 +60,11 @@ impl Described for Dense {
 impl Projection {
     // The enum picks which helper builds the buffer. Each arm yields a
     // `Tensor<f32, [4, 4]>`, so the `match` is an expression of that one type.
-    func new(init: Init) -> Projection {
+    func new(init: Init, rng: &mut Rng) -> Projection {
         val weights = match init {
             Init::Zeros => Tensor::<f32, [4, 4]>::zeros(),
             Init::Identity => Tensor::<f32, [4, 4]>::identity(),
-            Init::Normal => Tensor::<f32, [4, 4]>::random_normal(mean: 0.0f32, std: 0.05f32)
+            Init::Normal => Tensor::<f32, [4, 4]>::random_normal(rng, mean: 0.0f32, std: 0.05f32)
         }
         // `weights` moves into the struct; it is not usable afterwards.
         return Projection { weights: weights, init: init }
@@ -70,9 +72,9 @@ impl Projection {
 }
 
 impl Dense {
-    func new() -> Dense {
+    func new(rng: &mut Rng) -> Dense {
         return Dense {
-            weights: Tensor::<f32, [8, 4]>::random_normal(mean: 0.0f32, std: 0.02f32),
+            weights: Tensor::<f32, [8, 4]>::random_normal(rng, mean: 0.0f32, std: 0.02f32),
             bias: Tensor::<f32, [8]>::zeros()
         }
     }
@@ -98,13 +100,13 @@ impl Described for Hidden {
 // The weight matrix is built here and RETURNED by value. What crosses the call
 // boundary is the tensor's DLPack handle (one pointer) rather than 392 KB of LLVM
 // value, which is the reason this compiles at `-O 0`.
-func hidden_weights() -> Tensor<f32, [784, 128]> {
-    return Tensor::<f32, [784, 128]>::random_normal(mean: 0.0f32, std: 0.02f32)
+func hidden_weights(rng: &mut Rng) -> Tensor<f32, [784, 128]> {
+    return Tensor::<f32, [784, 128]>::random_normal(rng, mean: 0.0f32, std: 0.02f32)
 }
 
 impl Hidden {
-    func new() -> Hidden {
-        return Hidden { weights: hidden_weights(), bias: Tensor::<f32, [128]>::zeros() }
+    func new(rng: &mut Rng) -> Hidden {
+        return Hidden { weights: hidden_weights(rng), bias: Tensor::<f32, [128]>::zeros() }
     }
 }
 
@@ -137,9 +139,13 @@ func main() -> i32 {
         [0.0, 0.0, 1.0, 0.0]
     ]
 
-    val projection = Projection::new(Init::Identity)
-    val dense = Dense::new()
-    val hidden = Hidden::new()
+    // One seeded generator for the whole stack, so every run builds the same weights. The
+    // hidden layer draws from a stream split off it, which moves `rng` one draw on.
+    mut rng = Rng::seed(42)
+    val projection = Projection::new(Init::Identity, &mut rng)
+    val dense = Dense::new(&mut rng)
+    mut hidden_rng = rng.split()
+    val hidden = Hidden::new(&mut hidden_rng)
 
     // Rank-0 tensors have no literal form; they are built directly.
     val scale: Tensor<f32, []> = Tensor::scalar(0.5)
@@ -167,9 +173,12 @@ func main() -> i32 {
     println("{hidden_line:<32}= {hidden.parameters():>6} params")
     total += hidden.parameters()
 
-    for width in widths {
-        total += width
+    // The order is shuffled; the sum is not.
+    val order = rng.permutation(3)
+    for k in 0..3 {
+        total += widths[order[k]]
     }
+    println("draws: dense+split / hidden     = {rng.state().2:>6} / {hidden_rng.state().2}")
 
     // `on_host` is still ours: the borrow above read it without taking it.
     total += embedding_width(&on_host)

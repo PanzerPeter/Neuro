@@ -1,7 +1,7 @@
 // Tensor value construction (Phase 2B): nested-array-literal coercion and the
 // six construction helpers, end to end through `neuroc compile` and the linked binary.
 
-use crate::compile_harness::{CompileTest, run};
+use crate::compile_harness::run;
 
 #[test]
 fn a_coerced_tensor_literal_compiles_and_runs() {
@@ -29,7 +29,8 @@ func main() -> i32 {
     val z = Tensor::<f32, [3, 3]>::zeros()
     val o = Tensor::<f32, [3, 3]>::ones()
     val eye = Tensor::<f32, [4, 4]>::identity()
-    val w = Tensor::<f32, [16, 8]>::random_normal(mean: 0.0f32, std: 0.02f32)
+    mut rng = Rng::seed(1)
+    val w = Tensor::<f32, [16, 8]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
     val s: Tensor<f32, []> = Tensor::scalar(42.0)
     val v = Tensor::<f32, [3]>::from([1.0, 2.0, 3.0])
     return 3
@@ -77,25 +78,6 @@ func main() -> i32 {
     assert_eq!(run("tensor_vs_array.nr", source), 3);
 }
 
-/// The generator is seeded from a fixed constant, so a compiled program draws the same
-/// weights on every run: a property a training script can rely on.
-#[test]
-fn random_normal_is_reproducible_across_runs() {
-    let source = r#"
-func main() -> i32 {
-    val w = Tensor::<f64, [4, 4]>::random_normal(0.0, 1.0)
-    return 11
-}
-"#;
-    let test = CompileTest::new();
-    let path = test.write_source("tensor_rng.nr", source);
-    let binary = test.compile(&path).expect("compiles");
-    let first = test.run_executable(&binary).expect("runs");
-    let second = test.run_executable(&binary).expect("runs again");
-    assert_eq!(first, second);
-    assert_eq!(first, 11);
-}
-
 /// BUG-018, closed by the out-of-line buffer: a tensor's buffer is a heap allocation, not
 /// a first-class LLVM aggregate, so a weight matrix of realistic size compiles and runs at
 /// the default `-O 0`: the level whose monolithic-value lowering the old cap existed for.
@@ -103,7 +85,8 @@ func main() -> i32 {
 fn a_large_tensor_compiles_and_runs_at_the_default_optimization_level() {
     let source = r#"
 func main() -> i32 {
-    val w = Tensor::<f32, [784, 128]>::random_normal(mean: 0.0f32, std: 0.02f32)
+    mut rng = Rng::seed(1)
+    val w = Tensor::<f32, [784, 128]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
     return 0
 }
 "#;
@@ -118,7 +101,8 @@ func main() -> i32 {
 fn a_large_tensor_returns_by_value_and_clones() {
     let source = r#"
 func make_weights() -> Tensor<f32, [784, 128]> {
-    return Tensor::<f32, [784, 128]>::random_normal(mean: 0.0f32, std: 0.02f32)
+    mut rng = Rng::seed(1)
+    return Tensor::<f32, [784, 128]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
 }
 
 func count_rows(w: Tensor<f32, [784, 128]>) -> i32 {

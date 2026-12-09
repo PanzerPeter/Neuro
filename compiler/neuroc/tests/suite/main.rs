@@ -129,6 +129,7 @@ mod pipeline_operator;
 mod place_expressions;
 mod pool_blocks;
 mod print_builtins;
+mod random_numbers;
 mod range_rev;
 mod range_step;
 mod range_values;

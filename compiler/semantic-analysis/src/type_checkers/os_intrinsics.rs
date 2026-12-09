@@ -1,5 +1,5 @@
 // The standard library's runtime intrinsics: what `std::fs`, `std::env`, `std::io` and
-// `std::time` call to reach the operating system.
+// `std::time` call to reach the operating system, and the counter-based draw behind `Rng`.
 //
 // A program cannot name them. Each resolves only while a library body is being checked, so a
 // call written anywhere else is an undefined function, and a declaration cannot take the name
@@ -72,6 +72,9 @@ pub(crate) fn os_intrinsic_signature(name: &str) -> Option<(Vec<Type>, Type)> {
         "__utf8_text" => (vec![bytes()], Type::String),
         "__arg_count" | "__monotonic_nanos" => (vec![], Type::U64),
         "__arg" => (vec![Type::U64], Type::String),
+        // `Rng`'s draw, which the backend emits inline: the low 64 bits of the Philox block
+        // at (key, stream, position).
+        "__philox" => (vec![Type::U64, Type::U64, Type::U64], Type::U64),
         _ => return None,
     };
     Some(signature)
@@ -133,6 +136,7 @@ mod tests {
             "__extend_bytes",
             "__extend_text",
             "__utf8_text",
+            "__philox",
         ] {
             assert!(os_intrinsic_signature(name).is_some(), "{name}");
             assert!(name.contains("__"), "{name} could be declared by a program");

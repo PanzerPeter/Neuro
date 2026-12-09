@@ -41,6 +41,9 @@ use crate::types::Type;
 /// implements the trait with no method of its own.
 const HASH_METHOD: &str = "hash";
 
+/// The prelude's draw intrinsic, `__philox(key, stream, position)`, emitted inline.
+const PHILOX_INTRINSIC: &str = "__philox";
+
 /// Row-major element strides for `shape`: the distance between neighbouring elements
 /// along each axis, in elements (the product of every extent below it), which is also
 /// how DLPack counts them.
@@ -228,9 +231,23 @@ impl<'ctx> CodegenContext<'ctx> {
                 let tensor_ty = Type::from_hir(&expr.ty);
                 self.codegen_tensor_square(*kind, dims, &tensor_ty, expr.span.start)
             }
-            HirExprKind::TensorRandomNormal { mean, std, dims } => {
+            HirExprKind::TensorRandom {
+                rng,
+                distribution,
+                first,
+                second,
+                dims,
+            } => {
                 let tensor_ty = Type::from_hir(&expr.ty);
-                self.codegen_tensor_random_normal(mean, std, dims, &tensor_ty, expr.span.start)
+                self.codegen_tensor_random(
+                    rng,
+                    *distribution,
+                    first,
+                    second,
+                    dims,
+                    &tensor_ty,
+                    expr.span.start,
+                )
             }
             // An element read `t[i, j]`; a slice is computed in MLIR.
             HirExprKind::TensorIndex { object, axes } => {
@@ -388,6 +405,9 @@ impl<'ctx> CodegenContext<'ctx> {
                     && !self.functions.contains_key(name)
                 {
                     return self.codegen_byte_copy(name, args);
+                }
+                if name == PHILOX_INTRINSIC && !self.functions.contains_key(name) {
+                    return Ok(Some(self.codegen_philox(args)?));
                 }
                 if CodegenContext::is_os_intrinsic(name) && !self.functions.contains_key(name) {
                     let neuro_hir::HirType::Function { ret, .. } = &callee.ty else {

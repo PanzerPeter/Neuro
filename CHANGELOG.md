@@ -11,6 +11,17 @@ means.
 
 ## [Unreleased]
 
+## [5.72.0] - 2026-12-09
+
+### Added
+
+- `Rng`, a seeded random number generator in the prelude: `Rng::seed(s)`, `rng.uniform()` (an `f64` in `[0, 1)`), `rng.permutation(n)` (a shuffled `0..n` as `Tensor<i32, [?]>`), `rng.split()` (an independent stream), `rng.state()` and `Rng::from_state(state)`, and `.clone()`. It is Philox 4x32 with 10 rounds, a counter-based generator, so every draw is a pure function of the seed, a stream number and a position, and a run is reproducible from its seed.
+- `Tensor::random_uniform(&mut rng, low:, high:)` beside `random_normal`, for `f16`, `bf16`, `f32` and `f64` elements, static or with `dims:`. Element `i` of a fill is the draw at the generator's position plus `i`, computed in a loop that vectorizes. `benchmarks/programs/rng_fill` is new.
+
+### Changed
+
+- `Tensor::random_normal` takes the generator it draws from as its first argument: `random_normal(&mut rng, mean:, std:)`. The hidden module-wide generator the two-argument form drew from is gone, and that form is now an error. It also accepts `f16` and `bf16` elements, and its normal draws are the Box-Muller transform of Philox output through the host math library, so the values differ from before.
+
 ## [5.71.1] - 2026-12-08
 
 ### Fixed

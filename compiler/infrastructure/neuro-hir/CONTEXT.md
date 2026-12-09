@@ -54,7 +54,10 @@ it the *typed* contract:
    calls that resolve `image.permute([height, width, channels])` against the receiver's own
    shape; no backend reads it.
    The four construction kinds beside it are the only ways to produce one: `TensorLiteral`
-   (elements already flattened row-major), `TensorFill`, `TensorSquare`, `TensorRandomNormal`.
+   (elements already flattened row-major), `TensorFill`, `TensorSquare`, `TensorRandom`.
+   `TensorRandom { rng, distribution, first, second, dims }` draws from the `&mut Rng` that
+   `rng` evaluates to: `HirDistribution::Normal` (mean, standard deviation) or `Uniform` (low,
+   high). Element `i` takes the Philox block at the generator's position plus `i`.
    `TensorSquare { kind, dims }` is a square rank-2 tensor whose element at `(i, j)` depends on
    `i` and `j` alone: `HirSquareKind::Identity` (`i == j`) and the masks `LowerTriangle`
    (`i >= j`) and `UpperTriangle` (`i <= j`), the diagonal included in both.

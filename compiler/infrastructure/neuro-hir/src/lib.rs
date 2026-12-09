@@ -27,9 +27,9 @@ pub mod statements;
 pub mod types;
 
 pub use expressions::{
-    HirExpr, HirExprKind, HirExtent, HirFieldInit, HirGridIndex, HirInterpPart, HirMatchArm,
-    HirMatchBinding, HirMatchTest, HirMathOp, HirPatternStep, HirReduceOp, HirSortKind,
-    HirSquareKind, HirTensorApply, HirTensorAxis, REDUCE_LANES, SHORT_LANES,
+    HirDistribution, HirExpr, HirExprKind, HirExtent, HirFieldInit, HirGridIndex, HirInterpPart,
+    HirMatchArm, HirMatchBinding, HirMatchTest, HirMathOp, HirPatternStep, HirReduceOp,
+    HirSortKind, HirSquareKind, HirTensorApply, HirTensorAxis, REDUCE_LANES, SHORT_LANES,
 };
 pub use items::{
     HirCapture, HirClosure, HirConst, HirEnum, HirEnumField, HirEnumVariant, HirField, HirFunction,

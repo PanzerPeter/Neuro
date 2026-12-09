@@ -717,6 +717,80 @@ export enum Device {
     GPU(i32)
 }
 
+// A seeded generator of random numbers: Philox 4x32 with 10 rounds, a counter-based generator
+// whose output is a pure function of its key (the seed), a stream number and a position. Every
+// draw reads the block at the current position and moves one position on; a tensor fill
+// (`Tensor::random_normal`, `Tensor::random_uniform`) gives element `i` the block at the
+// position plus `i` and moves past all of them.
+//
+// The compiler reads the three fields of a `&mut Rng` a fill is handed by position, so their
+// order is part of the backend's contract. `__philox` is the draw itself, emitted inline: the
+// low 64 bits of the block at (key, stream, position).
+//
+// Not `Copy`: drawing takes `&mut`, so two consumers share numbers only through a `.clone()`.
+@derive(Clone)
+export struct Rng {
+    key: u64,
+    stream: u64,
+    position: u64
+}
+
+impl Rng {
+    func seed(seed: u64) -> Rng {
+        Rng { key: seed, stream: 0, position: 0 }
+    }
+
+    // The generator at the point `state()` recorded.
+    func from_state(state: (u64, u64, u64)) -> Rng {
+        Rng { key: state.0, stream: state.1, position: state.2 }
+    }
+
+    // The seed, the stream number and the position.
+    func state(&self) -> (u64, u64, u64) {
+        (self.key, self.stream, self.position)
+    }
+
+    // An independent generator: the same key on a stream numbered by the draw at this
+    // generator's position, which it moves past. Distinct streams never share a block, and
+    // two splits land on one stream with probability 2^-64.
+    func split(&mut self) -> Rng {
+        val stream = __philox(self.key, self.stream, self.position)
+        self.position = self.position.wrapping_add(1)
+        Rng { key: self.key, stream: stream, position: 0 }
+    }
+
+    // A uniform `f64` in `[0, 1)`: the draw's top 53 bits, a multiple of 2^-53.
+    func uniform(&mut self) -> f64 {
+        val bits = __philox(self.key, self.stream, self.position)
+        self.position = self.position.wrapping_add(1)
+        bits.shr(11) as f64 / 9007199254740992.0
+    }
+
+    // `0..n` in a random order, as the `i32` indices a tensor is indexed by: Fisher-Yates from
+    // the top, taking `n - 1` draws. Position `k` swaps with one below it chosen as the draw
+    // modulo `k + 1`, whose bias is below 2^-33 for every length an `i32` can index.
+    func permutation(&mut self, n: u64) -> Tensor<i32, [?]> {
+        if n > 2147483647 {
+            panic("a permutation is indexed by `i32`, so its length is at most 2^31 - 1")
+        }
+        mut order = Tensor::<i32, [?]>::zeros(dims: [n])
+        mut at: u64 = 0
+        while at < n {
+            order[at] = at as i32
+            at += 1
+        }
+        while at > 1 {
+            val pick = __philox(self.key, self.stream, self.position) % at
+            self.position = self.position.wrapping_add(1)
+            at -= 1
+            val held = order[at]
+            order[at] = order[pick]
+            order[pick] = held
+        }
+        order
+    }
+}
+
 // The arena a `pool` block allocates from, as a type a pool-aware constructor can
 // name. It carries the arena's mark and nothing else: a program never builds one,
 // and the only thing it is useful for is being handed to `register_with_pool`.

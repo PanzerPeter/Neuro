@@ -315,11 +315,15 @@ func main() -> i32 {
 fn every_construction_helper_type_checks() {
     let errors = semantic_errors(
         r#"
+struct Rng { key: u64, stream: u64, position: u64 }
+
 func main() -> i32 {
+    mut rng = Rng { key: 1, stream: 0, position: 0 }
     val z = Tensor::<f32, [3, 3]>::zeros()
     val o = Tensor::<f32, [3, 3]>::ones()
     val e = Tensor::<f32, [4, 4]>::identity()
-    val r = Tensor::<f32, [8, 4]>::random_normal(0.0f32, 0.02f32)
+    val r = Tensor::<f32, [8, 4]>::random_normal(&mut rng, 0.0f32, 0.02f32)
+    val u = Tensor::<bf16, [8, 4]>::random_uniform(&mut rng, -1.0, 1.0)
     val s: Tensor<f32, []> = Tensor::scalar(42.0)
     val v = Tensor::<f32, [3]>::from([1.0, 2.0, 3.0])
     return 0
@@ -418,11 +422,57 @@ func main() -> i32 {
 }
 
 #[test]
-fn random_normal_draws_only_into_full_precision_floats() {
+fn a_random_fill_draws_only_floats() {
+    let errors = semantic_errors(
+        r#"
+struct Rng { key: u64, stream: u64, position: u64 }
+
+func main() -> i32 {
+    mut rng = Rng { key: 1, stream: 0, position: 0 }
+    val r = Tensor::<i32, [2, 2]>::random_normal(&mut rng, 0, 1)
+    val u = Tensor::<u8, [2, 2]>::random_uniform(&mut rng, 0, 1)
+    return 0
+}
+"#,
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| matches!(e, TypeError::TensorConstructorNotApplicable { .. }))
+            .count(),
+        2,
+        "expected two inapplicable-constructor errors; got {errors:?}"
+    );
+}
+
+/// A fill advances its generator, so it takes the generator `&mut`: a value, a shared
+/// borrow and a missing generator are refused.
+#[test]
+fn a_random_fill_takes_its_generator_by_mutable_borrow() {
+    let errors = semantic_errors(
+        r#"
+struct Rng { key: u64, stream: u64, position: u64 }
+
+func main() -> i32 {
+    mut rng = Rng { key: 1, stream: 0, position: 0 }
+    val a = Tensor::<f32, [2]>::random_normal(&rng, 0.0f32, 1.0f32)
+    val b = Tensor::<f32, [2]>::random_uniform(rng, 0.0f32, 1.0f32)
+    return 0
+}
+"#,
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| matches!(e, TypeError::Mismatch { .. }))
+            .count(),
+        2,
+        "expected two mismatches; got {errors:?}"
+    );
     let errors = semantic_errors(
         r#"
 func main() -> i32 {
-    val r = Tensor::<i32, [2, 2]>::random_normal(0, 1)
+    val c = Tensor::<f32, [2]>::random_normal(0.0f32, 1.0f32)
     return 0
 }
 "#,
@@ -430,8 +480,8 @@ func main() -> i32 {
     assert!(
         errors
             .iter()
-            .any(|e| matches!(e, TypeError::TensorConstructorNotApplicable { .. })),
-        "expected an inapplicable-constructor error; got {errors:?}"
+            .any(|e| matches!(e, TypeError::ArgumentCountMismatch { .. })),
+        "the generator is required; got {errors:?}"
     );
 }
 

@@ -409,14 +409,15 @@ fn an_identity_over_one_name_repeats_its_value_for_both_axes() {
 }
 
 #[test]
-fn random_normal_takes_its_dims_after_mean_and_standard_deviation() {
+fn a_random_fill_takes_its_dims_after_the_generator_and_its_parameters() {
     let program = program(
-        "func draw(n: u64) -> i32 {\n\
-         val r = Tensor::<f32, [?, 4]>::random_normal(0.0, 1.0, [n])\n\
+        "struct Rng { key: u64, stream: u64, position: u64 }\n\
+         func draw(n: u64, rng: &mut Rng) -> i32 {\n\
+         val r = Tensor::<f32, [?, 4]>::random_normal(rng, 0.0, 1.0, [n])\n\
          return 0 }",
     );
     let init = tail(binding_init(stmts(&program, "draw"), "r"));
-    let HirExprKind::TensorRandomNormal { dims, .. } = &init.kind else {
+    let HirExprKind::TensorRandom { dims, .. } = &init.kind else {
         panic!("expected a random tensor, got {init:?}");
     };
     assert_eq!(dims.len(), 1);

@@ -749,15 +749,15 @@ scalar it does not write.
   right before the statement that holds the expression, in the block the statement sits in.
   `in_extent_statement` wraps every statement and block tail for this; `lower_stmt_into`, the
   body's tail and `lower_block_value_inner` all go through it.
-- **Constructors**: `zeros`, `ones`, `identity` and `random_normal` fill `dims` with one `u64` per
+- **Constructors**: `zeros`, `ones`, `identity` and the random fills fill `dims` with one `u64` per
   `None` axis (`constructor_dims`). A bound name reads its local; a fresh one takes its `dims:`
   entry; an anonymous axis takes its entry. The names come from the turbofish or, without one,
   from `written_types`: the written type the checker's written-type sites supply, keyed by the
   expression's span (a `val` annotation, `written_return` for a `return` operand or tail, an
   annotated binding from `written_bindings` for an assignment). From a site only a bound name
   is read; a fresh one is bound by the annotation. The entries are bound to temporaries in order, in a
-  block. `identity` over `[?B, ?B]` repeats the value. `random_normal` takes `dims:` as its third
-  argument; `zeros`, `ones` and `identity` take it as their only one. Argument binding puts the
+  block. `identity` over `[?B, ?B]` repeats the value. `random_normal` and `random_uniform` take `dims:` as
+  their fourth argument, after the generator and the distribution's two parameters; `zeros`, `ones` and `identity` take it as their only one. Argument binding puts the
   `dims:` argument in that position, so it is read positionally here.
 - **`.as_shape::<[...]>()`** (`lower_as_shape`): a block binds the owned receiver, assigns each
   fresh name from its axis, and yields `Some(tensor)` when every literal, parameter and bound name
@@ -873,12 +873,13 @@ compiler bug, not a diagnostic.
   Construction lives in `tensors.rs`. An array literal lowered against a
   `HirType::Tensor` expectation becomes `HirExprKind::TensorLiteral` whose `elements` are
   **flattened row-major**: the nesting carried the shape and the shape is on the node's type,
-  so no backend re-derives it. The eight constructors take the tensor type from the turbofish's
+  so no backend re-derives it. The nine constructors take the tensor type from the turbofish's
   single `type_args` entry, or from the expectation when the call was written without one, and
   pick a node: `zeros`/`ones` become `TensorFill` over a literal of the element type,
   `identity`, `lower_triangle` and `upper_triangle` become `TensorSquare` with their
-  `HirSquareKind`, `random_normal` becomes `TensorRandomNormal`, and
-  `scalar`/`from` become `TensorLiteral`. The first four carry `dims` for their open axes (see
+  `HirSquareKind`, `random_normal` and `random_uniform` become `TensorRandom` with their
+  `HirDistribution` and the `&mut Rng` argument lowered as an ordinary expression, and
+  `scalar`/`from` become `TensorLiteral`. The fills, squares and random fills carry `dims` for their open axes (see
   Dynamic extents). Shape, rank, arity, and applicability were settled by
   the type checker, so a violation here is a `LoweringError::Malformed`, not a diagnostic.
   The two ownership methods lower through `lower_builtin_method`: `.clone()` is nullary and
@@ -1075,7 +1076,7 @@ compiler bug, not a diagnostic.
   `.lines()` and `.split(sep)` build `Lines { source, start: 0 }` and
   `Split { source, separator, start: 0, done: false }` the same way (`text_iterator`), the
   separator lowered against `&string` so a literal is a view.
-- **The runtime intrinsics** (`__read_text`, `__arg`, ...): `lower_call` types a call to one by
+- **The runtime intrinsics** (`__read_text`, `__arg`, ..., and `Rng`'s `__philox`): `lower_call` types a call to one by
   `os_intrinsics::os_intrinsic_signature`, after every other free-function route, and lowers it as
   a `Call` on a `Variable` callee the backend recognises by name. The checker has already confined
   them to library bodies.

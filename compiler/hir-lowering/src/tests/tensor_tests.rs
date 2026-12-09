@@ -1,5 +1,7 @@
 use super::{binding_init, function_body, lower, operation};
-use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirItem, HirTensorAxis, HirType};
+use neuro_hir::{
+    AxisNames, HirDistribution, HirExpr, HirExprKind, HirItem, HirTensorAxis, HirType,
+};
 use shared_types::Literal;
 
 /// The declared parameter types of the first function named `name`.
@@ -127,11 +129,15 @@ func main() -> i32 {
 #[test]
 fn each_constructor_lowers_to_its_own_node() {
     let src = r#"
+struct Rng { key: u64, stream: u64, position: u64 }
+
 func main() -> i32 {
+    mut rng = Rng { key: 1, stream: 0, position: 0 }
     val z = Tensor::<f32, [2, 2]>::zeros()
     val o = Tensor::<f32, [2, 2]>::ones()
     val e = Tensor::<f32, [2, 2]>::identity()
-    val r = Tensor::<f32, [2, 2]>::random_normal(0.0f32, 1.0f32)
+    val r = Tensor::<f32, [2, 2]>::random_normal(&mut rng, 0.0f32, 1.0f32)
+    val u = Tensor::<f64, [2, 2]>::random_uniform(&mut rng, -1.0, 1.0)
     val s: Tensor<f32, []> = Tensor::scalar(4.0)
     val f = Tensor::<f32, [3]>::from([1.0, 2.0, 3.0])
     return 0
@@ -153,7 +159,17 @@ func main() -> i32 {
     ));
     assert!(matches!(
         binding_init(body, "r").kind,
-        HirExprKind::TensorRandomNormal { .. }
+        HirExprKind::TensorRandom {
+            distribution: HirDistribution::Normal,
+            ..
+        }
+    ));
+    assert!(matches!(
+        binding_init(body, "u").kind,
+        HirExprKind::TensorRandom {
+            distribution: HirDistribution::Uniform,
+            ..
+        }
     ));
     // A rank-0 tensor is a one-element buffer, which is what the empty shape's
     // product makes it.

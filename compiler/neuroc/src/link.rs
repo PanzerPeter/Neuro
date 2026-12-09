@@ -96,8 +96,8 @@ pub(super) fn link_object_to_executable(
     libs: &[&str],
 ) -> Result<()> {
     // cc (gcc or clang) acts as the linker driver. `-lm` is explicit because
-    // `Tensor::random_normal` and the elementwise math methods emit `log`, `exp`, `tanh`,
-    // `pow` and `cos`, and the C math library is a separate archive on the older glibc
+    // the elementwise math methods emit `log`, `exp`, `tanh`, `pow` and `cos`, and the C
+    // math library is a separate archive on the older glibc
     // still in wide use; it is a no-op where the platform has already folded libm into libc.
     let output = Command::new("cc")
         .arg(object_path)

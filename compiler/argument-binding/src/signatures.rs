@@ -218,25 +218,36 @@ impl SignatureTable {
 
     /// Record the parameter names of the builtin associated functions a caller may name.
     ///
-    /// `Tensor::random_normal(mean:, std:)` is spelled with its labels in the specification,
-    /// and the constructor is compiler-known rather than declared in the prelude, so
-    /// there is no `Item` for `collect` to read them off.
+    /// `Tensor::random_normal(rng, mean:, std:)` and `random_uniform(rng, low:, high:)` are
+    /// spelled with their labels in the specification, and the constructors are
+    /// compiler-known rather than declared in the prelude, so there is no `Item` for
+    /// `collect` to read them off. The generator comes first and takes no label.
     fn seed_builtins(&mut self) {
-        let params = ["mean", "std"]
-            .into_iter()
-            .map(|name| ParamBinding {
+        for (constructor, labels) in [
+            ("random_normal", ["mean", "std"]),
+            ("random_uniform", ["low", "high"]),
+        ] {
+            let params = std::iter::once(ParamBinding {
+                name: None,
+                internal: "rng".to_string(),
+                required: false,
+                ty: None,
+                default: None,
+            })
+            .chain(labels.into_iter().map(|name| ParamBinding {
                 name: Some(name.to_string()),
                 internal: name.to_string(),
                 required: false,
                 ty: None,
                 default: None,
-            })
+            }))
             .chain(std::iter::once(optional(DIMS_LABEL, None)))
             .collect();
-        self.assoc.insert(
-            ("Tensor".to_string(), "random_normal".to_string()),
-            Signature { params },
-        );
+            self.assoc.insert(
+                ("Tensor".to_string(), constructor.to_string()),
+                Signature { params },
+            );
+        }
         // A constructor whose shape leaves axes open takes their run-time extents under
         // `dims:`, and a static one takes nothing, so the label is optional.
         for constructor in ["zeros", "ones", "identity"] {

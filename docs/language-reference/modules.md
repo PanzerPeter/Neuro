@@ -358,7 +358,7 @@ declaration lives.
 
 The standard library's modules are `std::prelude`, `std::testing` ([Tests](functions.md#tests)), and
 `std::fs`, `std::safetensors`, `std::env`, `std::io` and `std::time`
-([Standard Library](standard-library.md)). `Rng` is not declared yet.
+([Standard Library](standard-library.md)).
 
 
 A compile-time error or a runtime panic names the file it comes from, with its line and column, in

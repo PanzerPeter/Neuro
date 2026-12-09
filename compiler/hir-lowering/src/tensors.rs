@@ -1,4 +1,4 @@
-//! Tensor value construction: coerced nested array literals and the six
+//! Tensor value construction: coerced nested array literals and the
 //! `Tensor::<T, [...]>::ctor(...)` construction helpers.
 //!
 //! Reached from the array-literal and call arms of `lower_expr_uncoerced`. The type
@@ -6,7 +6,7 @@
 //! here is flattening the literal into row-major buffer order and picking the node.
 
 use ast_types::{Expr, GenericArg};
-use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirSquareKind, HirType};
+use neuro_hir::{AxisNames, HirDistribution, HirExpr, HirExprKind, HirSquareKind, HirType};
 use shared_types::Literal;
 
 use crate::{Lowerer, LoweringError};
@@ -21,6 +21,7 @@ const CTOR_IDENTITY: &str = "identity";
 const CTOR_LOWER_TRIANGLE: &str = "lower_triangle";
 const CTOR_UPPER_TRIANGLE: &str = "upper_triangle";
 const CTOR_RANDOM_NORMAL: &str = "random_normal";
+const CTOR_RANDOM_UNIFORM: &str = "random_uniform";
 const CTOR_SCALAR: &str = "scalar";
 const CTOR_FROM: &str = "from";
 
@@ -34,6 +35,7 @@ pub(crate) fn is_tensor_constructor(ctor: &str) -> bool {
             | CTOR_LOWER_TRIANGLE
             | CTOR_UPPER_TRIANGLE
             | CTOR_RANDOM_NORMAL
+            | CTOR_RANDOM_UNIFORM
             | CTOR_SCALAR
             | CTOR_FROM
     )
@@ -188,21 +190,29 @@ impl Lowerer {
                 };
                 return Ok(with_bindings(stmts, HirExpr::new(node, ty, span)));
             }
-            CTOR_RANDOM_NORMAL => {
-                let [mean, std, ..] = args else {
+            CTOR_RANDOM_NORMAL | CTOR_RANDOM_UNIFORM => {
+                let [rng, first, second, ..] = args else {
                     return Err(LoweringError::Malformed {
-                        detail: "`Tensor::random_normal` takes a mean and a standard deviation"
-                            .to_string(),
+                        detail: format!(
+                            "`Tensor::{ctor}` takes a generator and two parameters of its distribution"
+                        ),
                     });
                 };
-                let mean = self.lower_expr(mean, Some(&element))?;
-                let std = self.lower_expr(std, Some(&element))?;
+                let distribution = match ctor {
+                    CTOR_RANDOM_NORMAL => HirDistribution::Normal,
+                    _ => HirDistribution::Uniform,
+                };
+                let rng = self.lower_expr(rng, None)?;
+                let first = self.lower_expr(first, Some(&element))?;
+                let second = self.lower_expr(second, Some(&element))?;
                 let (stmts, dims) =
-                    self.constructor_dims(&written, &open_shape, dims_argument(args, 2), span)?;
+                    self.constructor_dims(&written, &open_shape, dims_argument(args, 3), span)?;
                 let node = HirExpr::new(
-                    HirExprKind::TensorRandomNormal {
-                        mean: Box::new(mean),
-                        std: Box::new(std),
+                    HirExprKind::TensorRandom {
+                        rng: Box::new(rng),
+                        distribution,
+                        first: Box::new(first),
+                        second: Box::new(second),
                         dims,
                     },
                     ty,

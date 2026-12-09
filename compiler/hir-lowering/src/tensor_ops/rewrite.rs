@@ -218,9 +218,16 @@ impl Outliner {
                 self.rewrite(object);
                 self.rewrite(indices);
             }
-            HirExprKind::TensorRandomNormal { mean, std, dims } => {
-                self.rewrite(mean);
-                self.rewrite(std);
+            HirExprKind::TensorRandom {
+                rng,
+                first,
+                second,
+                dims,
+                ..
+            } => {
+                self.rewrite(rng);
+                self.rewrite(first);
+                self.rewrite(second);
                 self.rewrite_all(dims);
             }
             HirExprKind::TensorFill { value, dims } => {

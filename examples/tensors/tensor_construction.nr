@@ -47,9 +47,10 @@ func main() -> i32 {
     val eye = Tensor::<f32, [4, 4]>::identity()
     val from_literal = Tensor::<f32, [3]>::from([1.0, 2.0, 3.0])
 
-    // Weight initialization. The generator is seeded from a fixed constant, so a
-    // compiled program draws the same weights on every run.
-    val weights = Tensor::<f32, [8, 4]>::random_normal(mean: 0.0f32, std: 0.02f32)
+    // Weight initialization draws from a seeded generator, so a compiled program draws
+    // the same weights on every run. `random_uniform(&mut rng, low:, high:)` is its sibling.
+    mut rng = Rng::seed(42)
+    val weights = Tensor::<f32, [8, 4]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
 
     // A rank-0 (scalar) tensor has no array-literal form: it is built directly.
     val loss: Tensor<f32, []> = Tensor::scalar(0.5)
@@ -64,7 +65,7 @@ func main() -> i32 {
     println("grid      = Tensor<f32, [2, 3]>")
     println("cube      = Tensor<i32, [2, 2, 2]>")
     println("eye       = Tensor<f32, [4, 4]>::identity()")
-    println("weights   = Tensor<f32, [8, 4]>::random_normal(0.0, 0.02)")
+    println("weights   = Tensor<f32, [8, 4]>::random_normal(&mut rng, 0.0, 0.02)")
     println("loss      = Tensor<f32, []>::scalar(0.5)")
     println("plain[2]  = {third}   (a plain array, not a tensor)")
 

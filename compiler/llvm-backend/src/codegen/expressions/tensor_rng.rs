@@ -1,184 +1,329 @@
-// The xorshift64 generator behind `Tensor::random_normal`, and the float intrinsics its
-// Box-Muller transform calls.
+// `Rng`'s generator, Philox 4x32 with 10 rounds (Salmon, Moraes, Dror and Shaw, "Parallel
+// random numbers: as easy as 1, 2, 3", SC 2011, the generator cuRAND and PyTorch's CUDA
+// backend use), and the random tensor fills that draw from it.
 //
-// Split from `tensors.rs`: nothing else in the backend draws a random number, and the
-// generator is a self-contained pair of module-level functions rather than part of how a
-// tensor is built.
+// A draw is a pure function of the generator's key (its seed), stream and position, so it is
+// emitted inline where it is used. A fill's loop computes element `i` from position
+// `start + i` and carries no state between iterations, which is what lets the loop run in
+// SIMD lanes and lets any number of threads compute one fill.
 
-use inkwell::intrinsics::Intrinsic;
-use inkwell::module::Linkage;
-use inkwell::values::{FunctionValue, IntValue};
+use inkwell::types::{BasicTypeEnum, FloatType};
+use inkwell::values::{BasicValueEnum, FloatValue, IntValue};
+use neuro_hir::{HirDistribution, HirExpr, HirMathOp};
 
 use crate::codegen::context::CodegenContext;
 use crate::errors::{CodegenError, CodegenResult};
+use crate::types::Type;
 
-/// The xorshift64 state every `random_normal` draw advances. Private to the module and
-/// seeded with a fixed constant: the language offers no seed, and a fixed one makes a
-/// compiled program reproducible run to run, which is what a test can assert on.
-const RNG_STATE_GLOBAL: &str = "__neuro_rng_state";
-/// The golden-ratio constant `2^64 / phi`, a conventional non-zero xorshift seed. Any
-/// non-zero value works; zero is the one state xorshift cannot leave.
-const RNG_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
-const RNG_UNIFORM_FN: &str = "__neuro_rng_uniform_f64";
-const RNG_NORMAL_FN: &str = "__neuro_rng_normal_f64";
-/// xorshift64 triple, as published by Marsaglia.
-const XORSHIFT_A: u64 = 13;
-const XORSHIFT_B: u64 = 7;
-const XORSHIFT_C: u64 = 17;
-/// A `double` has a 53-bit significand, so the top 53 bits of the state are exactly the
-/// bits a uniform draw can carry without rounding twice.
-const MANTISSA_BITS: u64 = 53;
-const TWO_PI: f64 = std::f64::consts::TAU;
+/// Philox's round multipliers and the Weyl constants its key is bumped by between rounds,
+/// as published.
+const PHILOX_M0: u64 = 0xD251_1F53;
+const PHILOX_M1: u64 = 0xCD9E_8D57;
+const PHILOX_W0: u64 = 0x9E37_79B9;
+const PHILOX_W1: u64 = 0xBB67_AE85;
+const PHILOX_ROUNDS: usize = 10;
+
+/// The fields of the prelude's `Rng`, in declaration order, each a `u64`. The prelude's
+/// comment on the struct points back here.
+const RNG_FIELDS: u32 = 3;
+const RNG_KEY: u32 = 0;
+const RNG_STREAM: u32 = 1;
+const RNG_POSITION: u32 = 2;
+
+/// A draw keeps the top 24 bits of a word for an `f32` and the top 53 of a pair for an
+/// `f64`, a significand's worth, so the integer converts exactly and the scale by `2^-bits`
+/// is exact too: every uniform lies on the grid `k * 2^-bits` of `[0, 1)`.
+const F32_DRAW_BITS: u64 = 24;
+const F64_DRAW_BITS: u64 = 53;
 
 impl<'ctx> CodegenContext<'ctx> {
-    /// The module's xorshift64 state, reserved on first use.
-    fn get_or_create_rng_state(&self) -> inkwell::values::GlobalValue<'ctx> {
-        if let Some(existing) = self.module.get_global(RNG_STATE_GLOBAL) {
-            return existing;
+    /// The Philox block at `position` of `stream` under `key`: the counter is the position's
+    /// two halves then the stream's, low half first, and the key the seed's two halves.
+    fn philox_block(
+        &self,
+        key: IntValue<'ctx>,
+        stream: IntValue<'ctx>,
+        position: IntValue<'ctx>,
+    ) -> CodegenResult<[IntValue<'ctx>; 4]> {
+        let i32_type = self.context.i32_type();
+        let (position_lo, position_hi) = self.split_word(position)?;
+        let (stream_lo, stream_hi) = self.split_word(stream)?;
+        let (mut key_lo, mut key_hi) = self.split_word(key)?;
+        let mut counter = [position_lo, position_hi, stream_lo, stream_hi];
+        for round in 0..PHILOX_ROUNDS {
+            let (lo0, hi0) = self.mul_hi_lo(PHILOX_M0, counter[0])?;
+            let (lo1, hi1) = self.mul_hi_lo(PHILOX_M1, counter[2])?;
+            let b = &self.builder;
+            let first = b.build_xor(
+                b.build_xor(hi1, counter[1], "philox.x")?,
+                key_lo,
+                "philox.c0",
+            )?;
+            let third = b.build_xor(
+                b.build_xor(hi0, counter[3], "philox.x")?,
+                key_hi,
+                "philox.c2",
+            )?;
+            counter = [first, lo1, third, lo0];
+            if round + 1 < PHILOX_ROUNDS {
+                key_lo =
+                    b.build_int_add(key_lo, i32_type.const_int(PHILOX_W0, false), "philox.k0")?;
+                key_hi =
+                    b.build_int_add(key_hi, i32_type.const_int(PHILOX_W1, false), "philox.k1")?;
+            }
         }
-        let i64_type = self.context.i64_type();
-        let global = self.module.add_global(i64_type, None, RNG_STATE_GLOBAL);
-        global.set_linkage(Linkage::Private);
-        global.set_initializer(&i64_type.const_int(RNG_SEED, false));
-        global
+        Ok(counter)
     }
 
-    /// `double __neuro_rng_uniform_f64()`, one xorshift64 step rendered as a uniform
-    /// draw in `(0, 1]`. The interval excludes zero because the normal transform takes
-    /// its logarithm.
-    fn get_or_define_rng_uniform(&self) -> CodegenResult<FunctionValue<'ctx>> {
-        if let Some(existing) = self.module.get_function(RNG_UNIFORM_FN) {
-            return Ok(existing);
-        }
-        let f64_type = self.context.f64_type();
-        let i64_type = self.context.i64_type();
-        let func = self.module.add_function(
-            RNG_UNIFORM_FN,
-            f64_type.fn_type(&[], false),
-            Some(Linkage::Internal),
-        );
-        let saved = self.builder.get_insert_block();
-        let entry = self.context.append_basic_block(func, "entry");
-        self.builder.position_at_end(entry);
-
-        let state = self.get_or_create_rng_state();
-        let mut s = self
+    /// A 64-bit word's low and high 32-bit halves.
+    fn split_word(&self, word: IntValue<'ctx>) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>)> {
+        let i32_type = self.context.i32_type();
+        let shift = self.context.i64_type().const_int(32, false);
+        let low = self
             .builder
-            .build_load(i64_type, state.as_pointer_value(), "rng.s")?
-            .into_int_value();
-        s = self.xorshift_step(s, XORSHIFT_A, true)?;
-        s = self.xorshift_step(s, XORSHIFT_B, false)?;
-        s = self.xorshift_step(s, XORSHIFT_C, true)?;
-        self.builder.build_store(state.as_pointer_value(), s)?;
+            .build_int_truncate(word, i32_type, "philox.lo")?;
+        let high = self
+            .builder
+            .build_right_shift(word, shift, false, "philox.hi")?;
+        let high = self
+            .builder
+            .build_int_truncate(high, i32_type, "philox.hi")?;
+        Ok((low, high))
+    }
 
-        let mantissa = self.builder.build_right_shift(
-            s,
-            i64_type.const_int(64 - MANTISSA_BITS, false),
-            false,
-            "rng.mantissa",
+    /// `multiplier * word` as a 64-bit product, split into its low and high halves.
+    fn mul_hi_lo(
+        &self,
+        multiplier: u64,
+        word: IntValue<'ctx>,
+    ) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>)> {
+        let i64_type = self.context.i64_type();
+        let wide = self
+            .builder
+            .build_int_z_extend(word, i64_type, "philox.wide")?;
+        let product = self.builder.build_int_nuw_mul(
+            wide,
+            i64_type.const_int(multiplier, false),
+            "philox.mul",
         )?;
-        let as_float = self
-            .builder
-            .build_unsigned_int_to_float(mantissa, f64_type, "rng.float")?;
-        // The `+1` lifts the draw off zero so the normal transform's `ln` never sees 0.
-        // The result is `(0, 1]`.
-        let shifted =
-            self.builder
-                .build_float_add(as_float, f64_type.const_float(1.0), "rng.shifted")?;
-        let scale = f64_type.const_float(1.0 / (1u64 << MANTISSA_BITS) as f64);
-        let uniform = self
-            .builder
-            .build_float_mul(shifted, scale, "rng.uniform")?;
-        self.builder.build_return(Some(&uniform))?;
-
-        if let Some(block) = saved {
-            self.builder.position_at_end(block);
-        }
-        Ok(func)
+        self.split_word(product)
     }
 
-    /// One `s ^= s << n` / `s ^= s >> n` step of the xorshift64 generator.
-    fn xorshift_step(
+    /// Two 32-bit words as one `u64`, `low` in its low half.
+    fn join_words(
         &self,
-        state: IntValue<'ctx>,
-        amount: u64,
-        left: bool,
+        low: IntValue<'ctx>,
+        high: IntValue<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
-        let shift = self.context.i64_type().const_int(amount, false);
-        let shifted = if left {
-            self.builder.build_left_shift(state, shift, "rng.shl")?
-        } else {
-            self.builder
-                .build_right_shift(state, shift, false, "rng.lshr")?
+        let i64_type = self.context.i64_type();
+        let low = self
+            .builder
+            .build_int_z_extend(low, i64_type, "philox.join.lo")?;
+        let high = self
+            .builder
+            .build_int_z_extend(high, i64_type, "philox.join.hi")?;
+        let high = self.builder.build_left_shift(
+            high,
+            i64_type.const_int(32, false),
+            "philox.join.shl",
+        )?;
+        Ok(self.builder.build_or(low, high, "philox.join")?)
+    }
+
+    /// `__philox(key, stream, position)`, the prelude's one way to draw: the block's first two
+    /// words as a `u64`, the same bits an `f64` fill reads at that position.
+    pub(crate) fn codegen_philox(
+        &mut self,
+        args: &[HirExpr],
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let [key, stream, position] = args else {
+            return Err(CodegenError::InternalError(
+                "`__philox` takes a key, a stream and a position".to_string(),
+            ));
         };
-        self.builder
-            .build_xor(state, shifted, "rng.xor")
-            .map_err(CodegenError::from)
+        let key = self.codegen_expr(key)?.into_int_value();
+        let stream = self.codegen_expr(stream)?.into_int_value();
+        let position = self.codegen_expr(position)?.into_int_value();
+        let block = self.philox_block(key, stream, position)?;
+        Ok(self.join_words(block[0], block[1])?.into())
     }
 
-    /// `double __neuro_rng_normal_f64()`, one standard-normal draw by the Box-Muller
-    /// transform. Both uniforms are consumed per call rather than caching the second
-    /// output, so a draw depends on nothing but the generator state.
-    pub(super) fn get_or_define_rng_normal(&self) -> CodegenResult<FunctionValue<'ctx>> {
-        if let Some(existing) = self.module.get_function(RNG_NORMAL_FN) {
-            return Ok(existing);
-        }
-        let uniform = self.get_or_define_rng_uniform()?;
-        let f64_type = self.context.f64_type();
-        let func = self.module.add_function(
-            RNG_NORMAL_FN,
-            f64_type.fn_type(&[], false),
-            Some(Linkage::Internal),
-        );
-        let saved = self.builder.get_insert_block();
-        let entry = self.context.append_basic_block(func, "entry");
-        self.builder.position_at_end(entry);
+    /// Lower `random_normal(rng, mean, std)` or `random_uniform(rng, low, high)`: a counted loop
+    /// that writes the draw at the generator's position plus `i` into slot `i`, then moves the
+    /// position past the fill.
+    ///
+    /// `f16`, `bf16` and `f32` elements draw in `f32` and round once to the element type, as
+    /// PyTorch's half fills do; `f64` draws in `f64`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the node's five operands plus the type and source offset every tensor builder takes"
+    )]
+    pub(crate) fn codegen_tensor_random(
+        &mut self,
+        rng: &HirExpr,
+        distribution: HirDistribution,
+        first: &HirExpr,
+        second: &HirExpr,
+        dims: &[HirExpr],
+        tensor_ty: &Type,
+        offset: usize,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let element_ty = self.tensor_element(tensor_ty)?;
+        let BasicTypeEnum::FloatType(element) = self.get_any_llvm_type(&element_ty)? else {
+            return Err(CodegenError::InternalError(
+                "a random fill draws into a floating-point tensor".to_string(),
+            ));
+        };
+        let wide = element == self.context.f64_type();
+        let compute = match wide {
+            true => element,
+            false => self.context.f32_type(),
+        };
 
-        let log = self.float_intrinsic("llvm.log")?;
-        let sqrt = self.float_intrinsic("llvm.sqrt")?;
-        let cos = self.float_intrinsic("llvm.cos")?;
-
-        let u1 = self.call_f64(uniform, &[], "rng.u1")?;
-        let u2 = self.call_f64(uniform, &[], "rng.u2")?;
-        let ln = self.call_f64(log, &[u1.into()], "rng.ln")?;
-        let scaled = self
+        let i64_type = self.context.i64_type();
+        let state_ty = self
+            .context
+            .struct_type(&[i64_type.into(); RNG_FIELDS as usize], false);
+        let state = self.codegen_expr(rng)?.into_pointer_value();
+        let field = |ctx: &Self, index: u32, name: &str| {
+            ctx.builder.build_struct_gep(state_ty, state, index, name)
+        };
+        let key_at = field(self, RNG_KEY, "rng.key.at")?;
+        let stream_at = field(self, RNG_STREAM, "rng.stream.at")?;
+        let position_at = field(self, RNG_POSITION, "rng.position.at")?;
+        let key = self
             .builder
-            .build_float_mul(f64_type.const_float(-2.0), ln, "rng.neg2ln")?;
-        let radius = self.call_f64(sqrt, &[scaled.into()], "rng.radius")?;
-        let angle = self
+            .build_load(i64_type, key_at, "rng.key")?
+            .into_int_value();
+        let stream = self
             .builder
-            .build_float_mul(f64_type.const_float(TWO_PI), u2, "rng.angle")?;
-        let cosine = self.call_f64(cos, &[angle.into()], "rng.cos")?;
-        let normal = self.builder.build_float_mul(radius, cosine, "rng.normal")?;
-        self.builder.build_return(Some(&normal))?;
+            .build_load(i64_type, stream_at, "rng.stream")?
+            .into_int_value();
+        let start = self
+            .builder
+            .build_load(i64_type, position_at, "rng.position")?
+            .into_int_value();
 
-        if let Some(block) = saved {
-            self.builder.position_at_end(block);
-        }
-        Ok(func)
+        let first = self.codegen_expr(first)?.into_float_value();
+        let first = self.widen(first, compute)?;
+        let second = self.codegen_expr(second)?.into_float_value();
+        let second = self.widen(second, compute)?;
+        // A uniform fill is `low + (high - low) * u`; the width is taken once, outside the loop.
+        let scale = match distribution {
+            HirDistribution::Normal => second,
+            HirDistribution::Uniform => {
+                self.builder
+                    .build_float_sub(second, first, "tensor.rand.width")?
+            }
+        };
+        let dims = self.codegen_extent_values(dims)?;
+
+        let (handle, count) =
+            self.write_tensor_by_loop(tensor_ty, "tensor.rand", &dims, offset, |ctx, i| {
+                let position = ctx
+                    .builder
+                    .build_int_add(start, i, "tensor.rand.position")?;
+                let block = ctx.philox_block(key, stream, position)?;
+                let draw = match distribution {
+                    HirDistribution::Uniform => ctx.uniform_draw(&block[..2], 0, compute)?,
+                    HirDistribution::Normal => ctx.normal_draw(&block, compute)?,
+                };
+                let scaled = ctx
+                    .builder
+                    .build_float_mul(scale, draw, "tensor.rand.scaled")?;
+                let value = ctx
+                    .builder
+                    .build_float_add(first, scaled, "tensor.rand.value")?;
+                let value = match compute == element {
+                    true => value,
+                    false => ctx
+                        .builder
+                        .build_float_trunc(value, element, "tensor.rand.narrow")?,
+                };
+                Ok(value.into())
+            })?;
+        let end = self
+            .builder
+            .build_int_add(start, count, "rng.position.next")?;
+        self.builder.build_store(position_at, end)?;
+        Ok(handle)
     }
 
-    /// The `f64` overload of an LLVM floating-point intrinsic.
-    fn float_intrinsic(&self, name: &str) -> CodegenResult<FunctionValue<'ctx>> {
-        let intrinsic = Intrinsic::find(name)
-            .ok_or_else(|| CodegenError::InternalError(format!("no `{name}` intrinsic")))?;
-        intrinsic
-            .get_declaration(&self.module, &[self.context.f64_type().into()])
-            .ok_or_else(|| CodegenError::InternalError(format!("`{name}` has no `f64` overload")))
-    }
-
-    fn call_f64(
+    /// `value` extended to `ty`, or itself when it already has it.
+    fn widen(
         &self,
-        callee: FunctionValue<'ctx>,
-        args: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
-        name: &str,
-    ) -> CodegenResult<inkwell::values::FloatValue<'ctx>> {
+        value: FloatValue<'ctx>,
+        ty: FloatType<'ctx>,
+    ) -> CodegenResult<FloatValue<'ctx>> {
+        if value.get_type() == ty {
+            return Ok(value);
+        }
         Ok(self
             .builder
-            .build_call(callee, args, name)?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::InternalError(format!("`{name}` returned void")))?
-            .into_float_value())
+            .build_float_ext(value, ty, "tensor.rand.wide")?)
+    }
+
+    /// A uniform draw in `[0, 1)` of `ty` from `words`, one word for `f32` and the first two
+    /// for `f64`, plus `bump` grid steps: a bump of one gives `(0, 1]`, the interval a
+    /// logarithm can take.
+    fn uniform_draw(
+        &self,
+        words: &[IntValue<'ctx>],
+        bump: u64,
+        ty: FloatType<'ctx>,
+    ) -> CodegenResult<FloatValue<'ctx>> {
+        let wide = ty == self.context.f64_type();
+        let (bits, width) = match (wide, words) {
+            (true, [low, high, ..]) => (self.join_words(*low, *high)?, F64_DRAW_BITS),
+            (false, [word, ..]) => (*word, F32_DRAW_BITS),
+            _ => {
+                return Err(CodegenError::InternalError(
+                    "a uniform draw has no word to read".to_string(),
+                ));
+            }
+        };
+        let word_ty = bits.get_type();
+        let top = self.builder.build_right_shift(
+            bits,
+            word_ty.const_int(u64::from(word_ty.get_bit_width()) - width, false),
+            false,
+            "rng.top",
+        )?;
+        let top = self
+            .builder
+            .build_int_add(top, word_ty.const_int(bump, false), "rng.bumped")?;
+        let float = self
+            .builder
+            .build_unsigned_int_to_float(top, ty, "rng.float")?;
+        let unit = ty.const_float(f64::powi(2.0, -(width as i32)));
+        Ok(self.builder.build_float_mul(float, unit, "rng.uniform")?)
+    }
+
+    /// A standard normal draw of `ty` from one block by the Box-Muller transform's cosine
+    /// branch, `sqrt(-2 ln u1) * cos(2 pi u2)`: `u1` in `(0, 1]` from the first half of the
+    /// block, `u2` in `[0, 1)` from the second. The logarithm and cosine are the host math
+    /// library's, so the draw has the same bits on every host.
+    fn normal_draw(
+        &mut self,
+        block: &[IntValue<'ctx>; 4],
+        ty: FloatType<'ctx>,
+    ) -> CodegenResult<FloatValue<'ctx>> {
+        let wide = ty == self.context.f64_type();
+        let (u1_words, u2_words) = match wide {
+            true => (&block[..2], &block[2..]),
+            false => (&block[..1], &block[1..2]),
+        };
+        let u1 = self.uniform_draw(u1_words, 1, ty)?;
+        let u2 = self.uniform_draw(u2_words, 0, ty)?;
+        let log = self.call_host_math(HirMathOp::Log, u1, &[])?;
+        let squared = self
+            .builder
+            .build_float_mul(ty.const_float(-2.0), log, "rng.radius.sq")?;
+        let radius = self.call_float_intrinsic("llvm.sqrt", &[squared])?;
+        let angle =
+            self.builder
+                .build_float_mul(ty.const_float(std::f64::consts::TAU), u2, "rng.angle")?;
+        let cosine = self.call_host_math(HirMathOp::Cos, angle, &[])?;
+        Ok(self.builder.build_float_mul(radius, cosine, "rng.normal")?)
     }
 }

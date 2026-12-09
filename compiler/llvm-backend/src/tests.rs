@@ -1803,30 +1803,34 @@ fn a_tensor_clone_duplicates_the_allocation() {
     );
 }
 
-/// `random_normal` is the one construction with a runtime cost: a counted loop over
-/// the buffer, drawing through the module's own generator.
+/// A random fill is a counted loop that computes each element's Philox block inline from the
+/// generator's state, with no module-wide generator and no call per element, then moves the
+/// generator's position past the fill.
 #[test]
-fn random_normal_fills_the_buffer_through_the_module_generator() {
+fn a_random_fill_draws_inline_from_the_generator_it_is_handed() {
     let source = r#"
+        struct Rng { key: u64, stream: u64, position: u64 }
+
         func main() -> i32 {
-            val r = Tensor::<f32, [8, 4]>::random_normal(0.0f32, 0.02f32)
+            mut rng = Rng { key: 7, stream: 0, position: 0 }
+            val r = Tensor::<f32, [8, 4]>::random_uniform(&mut rng, 0.0f32, 1.0f32)
             return 0
         }
     "#;
 
     let ir = module_ir(source, OptimizationLevelSetting::O0);
     assert!(
-        ir.contains("@__neuro_rng_state = private global i64"),
-        "the generator keeps its state in a private module global:\n{ir}"
-    );
-    assert!(
-        ir.contains("define internal double @__neuro_rng_normal_f64()"),
-        "the normal draw is emitted once per module:\n{ir}"
+        !ir.contains("__neuro_rng"),
+        "no module-wide generator:\n{ir}"
     );
     let body = function_body(&ir, "main");
     assert!(
-        body.contains("call double @__neuro_rng_normal_f64()") && body.contains("tensor.rand.head"),
-        "the fill is a counted loop over the buffer:\n{body}"
+        body.contains("tensor.rand.head") && body.contains("philox.mul"),
+        "the fill is a counted loop computing Philox inline:\n{body}"
+    );
+    assert!(
+        body.contains("rng.position.next"),
+        "the fill advances the generator:\n{body}"
     );
 }
 

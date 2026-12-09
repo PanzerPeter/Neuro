@@ -432,7 +432,8 @@ a wrong count):
   receiver's. A block exit walks the receiver only, so `holds_separator` has `refuse_dying_borrows`
   walk a `Split`'s argument too;
 - the standard library's runtime intrinsics (`__read_text`, `__arg`, `__monotonic_nanos`, ...,
-  and the byte copies `__extend_bytes`, `__extend_text` and `__utf8_text`),
+  the byte copies `__extend_bytes`, `__extend_text` and `__utf8_text`, and `Rng`'s draw
+  `__philox(key, stream, position) -> u64`),
   free functions typed by `os_intrinsic_signature` in `type_checkers/os_intrinsics.rs` and checked
   through `check_call_args`. They resolve only while `current_module` is one of
   `library_modules`, the prelude's id plus every module declaring a `std::` name (which no program
@@ -1700,11 +1701,13 @@ out of the scrutinee, so `take_from_scrutinee` records a move of an owned scruti
   A call whose callee is `Path { Tensor, ctor }` routes to `check_tensor_construction`, guarded
   by `tensor_name_is_free` so a program declaring its own `Tensor` keeps it. The tensor type
   comes from the turbofish's single `type_args` entry when the parser built one, and from the
-  expectation otherwise; neither is `TensorTypeNotInferable`. The six helpers are `zeros`,
-  `ones`, `identity`, `random_normal`, `scalar`, and `from` (`UnknownTensorConstructor`
+  expectation otherwise; neither is `TensorTypeNotInferable`. The helpers are `zeros`,
+  `ones`, `identity`, `lower_triangle`, `upper_triangle`, `random_normal`, `random_uniform`,
+  `scalar`, and `from` (`UnknownTensorConstructor`
   otherwise), each with its own applicability rule reported as
   `TensorConstructorNotApplicable`: `identity` is square and rank 2 (`[N, N]` or `[?B, ?B]`, an
-  anonymous `?` never square), `random_normal` draws only into `f32`/`f64`, `scalar` is rank 0,
+  anonymous `?` never square), a random fill draws only into `f16`/`bf16`/`f32`/`f64` and takes
+  a `&mut Rng` first (the prelude struct by name, `check_rng_argument`), `scalar` is rank 0,
   and `from` takes the same nested literal the annotated form coerces (static only, like a
   literal). The four with open axes take `dims:`, one `u64` entry per open axis: a `?`, and a
   dynamic name not yet in scope once however often it is written. A bound name takes no entry,

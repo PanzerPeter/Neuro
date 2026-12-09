@@ -1,0 +1,7 @@
+coin 0.468587 at seed 42, stream 0, position 1
+w[0, 0] -0.036591, bias -0.051763 0.457521 -0.313443
+position after the fills: 16
+order 2 3 5 6 7 1 4 0
+split stream keeps 3 of 6
+resumed draw matches: true
+same seed, same weights: true

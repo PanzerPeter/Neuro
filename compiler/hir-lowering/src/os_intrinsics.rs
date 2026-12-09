@@ -59,6 +59,7 @@ pub(crate) fn os_intrinsic_signature(name: &str) -> Option<(Vec<HirType>, HirTyp
         "__utf8_text" => (vec![bytes()], HirType::String),
         "__arg_count" | "__monotonic_nanos" => (vec![], HirType::U64),
         "__arg" => (vec![HirType::U64], HirType::String),
+        "__philox" => (vec![HirType::U64, HirType::U64, HirType::U64], HirType::U64),
         _ => return None,
     };
     Some(signature)

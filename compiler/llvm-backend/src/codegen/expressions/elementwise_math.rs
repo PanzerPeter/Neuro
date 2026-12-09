@@ -98,7 +98,7 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// The intrinsic `name` over `operands`, overloaded on the first one's type.
-    fn call_float_intrinsic(
+    pub(super) fn call_float_intrinsic(
         &self,
         name: &str,
         operands: &[FloatValue<'ctx>],
@@ -122,7 +122,7 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// `op` from the host math library, on `value` and `args` of one float type.
-    fn call_host_math(
+    pub(super) fn call_host_math(
         &self,
         op: HirMathOp,
         value: FloatValue<'ctx>,

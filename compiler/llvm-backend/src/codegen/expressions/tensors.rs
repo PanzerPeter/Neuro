@@ -12,7 +12,7 @@
 //
 // A literal whose elements are themselves constant folds to an LLVM constant in `.rodata`
 // and reaches the buffer as one `memcpy`; its size is the source's. A fill, an identity
-// matrix and `random_normal` are written by a run-time loop straight into the heap buffer
+// matrix and a random fill are written by a run-time loop straight into the heap buffer
 // instead, because their element count comes from the type alone: a constant per element
 // made the compiler's memory and the binary grow with the shape.
 //
@@ -200,6 +200,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let value = self.coerce_if_needed(value, elem_llvm, &element_ty)?;
         let dims = self.codegen_extent_values(dims)?;
         self.write_tensor_by_loop(tensor_ty, "tensor.fill", &dims, offset, |_, _| Ok(value))
+            .map(|(handle, _)| handle)
     }
 
     /// Lower a square of `kind`: `identity()` with ones on its diagonal, or a triangle mask
@@ -263,21 +264,23 @@ impl<'ctx> CodegenContext<'ctx> {
                 .builder
                 .build_select(holds, one, zero, "tensor.square.value")?)
         })
+        .map(|(handle, _)| handle)
     }
 
     /// Allocate a tensor of `tensor_ty` and write `value_at(i)` into each buffer slot `i`
     /// in a counted loop. The buffer is written through its pointer rather than built by
     /// `insertvalue` or a constant, because the element count does not scale with an
     /// instruction or a constant per element. `dims` are the run-time extents of its dynamic
-    /// axes, and `offset` locates the size trap a dynamic count can hit.
-    fn write_tensor_by_loop(
+    /// axes, and `offset` locates the size trap a dynamic count can hit. Answers the handle
+    /// and the element count.
+    pub(super) fn write_tensor_by_loop(
         &mut self,
         tensor_ty: &Type,
         name: &str,
         dims: &[IntValue<'ctx>],
         offset: usize,
         mut value_at: impl FnMut(&mut Self, IntValue<'ctx>) -> CodegenResult<BasicValueEnum<'ctx>>,
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+    ) -> CodegenResult<(BasicValueEnum<'ctx>, IntValue<'ctx>)> {
         let run = self.element_run(tensor_ty, dims, offset)?;
         let count = run.count;
         let buffer_ty = self.type_mapper.tensor_buffer_type(tensor_ty)?;
@@ -323,52 +326,7 @@ impl<'ctx> CodegenContext<'ctx> {
         self.builder.build_unconditional_branch(head)?;
 
         self.builder.position_at_end(done);
-        Ok(handle.into())
-    }
-
-    /// Lower `random_normal(mean, std)`: a counted loop that writes one draw per buffer
-    /// slot.
-    pub(crate) fn codegen_tensor_random_normal(
-        &mut self,
-        mean: &HirExpr,
-        std: &HirExpr,
-        dims: &[HirExpr],
-        tensor_ty: &Type,
-        offset: usize,
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let element_ty = self.tensor_element(tensor_ty)?;
-        let elem_llvm = self.get_any_llvm_type(&element_ty)?;
-        let BasicTypeEnum::FloatType(elem_float) = elem_llvm else {
-            return Err(CodegenError::InternalError(
-                "`random_normal` draws into a floating-point tensor".to_string(),
-            ));
-        };
-        let mean = self.codegen_expr(mean)?.into_float_value();
-        let std = self.codegen_expr(std)?.into_float_value();
-        let dims = self.codegen_extent_values(dims)?;
-        let normal_fn = self.get_or_define_rng_normal()?;
-        self.write_tensor_by_loop(tensor_ty, "tensor.rand", &dims, offset, |ctx, _| {
-            let draw = ctx
-                .builder
-                .build_call(normal_fn, &[], "tensor.rand.draw")?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::InternalError("rng helper returned void".to_string()))?
-                .into_float_value();
-            // The draw is standard normal in `f64`; narrowing before the affine transform
-            // keeps the arithmetic at the element's own width, so an `f32` tensor rounds
-            // once rather than twice.
-            let draw = ctx
-                .builder
-                .build_float_cast(draw, elem_float, "tensor.rand.elem")?;
-            let scaled = ctx
-                .builder
-                .build_float_mul(std, draw, "tensor.rand.scaled")?;
-            Ok(ctx
-                .builder
-                .build_float_add(mean, scaled, "tensor.rand.value")?
-                .into())
-        })
+        Ok((handle.into(), count))
     }
 
     /// Lower `tensor.clone()`: a second buffer holding the same elements.

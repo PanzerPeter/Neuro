@@ -192,7 +192,9 @@ no impl (the scalars, `string`, a struct carrying the derive).
 validating wrappers, the `Iterator` / `IntoIterator` protocol traits, `Chars`, the codepoint
 iterator `string.chars()` hands out, `Lines` and `Split`, the piece iterators `.lines()` and
 `.split(sep)` hand out, the adapters, `Range` / `Rev` / `Step`, the value a range
-written outside a `for` head builds and its `.rev()` / `.step(n)` forms, `Device`, the enum `tensor.to(device)` takes, and the
+written outside a `for` head builds and its `.rev()` / `.step(n)` forms, `Rng`, the seeded
+generator (its methods are Neuro bodies over the intrinsic `__philox`, and `llvm-backend` reads
+its three fields by position for a tensor fill), `Device`, the enum `tensor.to(device)` takes, and the
 `PoolHandle` / `PoolAware` pair a type implements to be allowed inside a `pool`. The wrappers exist so
 an ordered map can be keyed on a float: IEEE-754 `<` is a partial order, so a raw float key
 could be inserted and never found again. Hence `@derive(Copy, Clone)`, a `new` constructor
@@ -277,7 +279,7 @@ module, or in a prelude body, names the file it is written in.
 The two-step linker strategy (`cc` on Unix; clang, then lld-link, then cl.exe on Windows) is
 required because LLVM object files need a platform linker driver to attach the C runtime startup
 code: neuroc cannot ship its own linker. The Unix link passes `-lm` explicitly:
-`Tensor::random_normal` emits `log` and `cos`, and the C math library is a separate archive on
+the elementwise math methods may emit `log` and `cos`, and the C math library is a separate archive on
 the older glibc still in wide use. It is a no-op where the platform has folded libm into libc.
 Every Unix link also passes `-ldl` (`GPU_RUNTIME_LIBS`), for the GPU runtime's `dlopen` on glibc
 older than 2.34. A `.to(device)` links the runtime as surely as a `@gpu` body does, and only the

@@ -316,7 +316,7 @@ pub enum TypeError {
     },
 
     #[error(
-        "`Tensor` has no constructor named '{ctor}'; it provides `zeros`, `ones`, `identity`, `random_normal`, `scalar`, and `from`"
+        "`Tensor` has no constructor named '{ctor}'; it provides `zeros`, `ones`, `identity`, `lower_triangle`, `upper_triangle`, `random_normal`, `random_uniform`, `scalar`, and `from`"
     )]
     UnknownTensorConstructor { ctor: String, span: Span },
 

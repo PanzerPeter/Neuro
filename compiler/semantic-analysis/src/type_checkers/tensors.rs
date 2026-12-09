@@ -31,8 +31,11 @@ const CTOR_IDENTITY: &str = "identity";
 /// `upper_triangle` holds `i <= j`.
 const CTOR_LOWER_TRIANGLE: &str = "lower_triangle";
 const CTOR_UPPER_TRIANGLE: &str = "upper_triangle";
-/// A normally distributed fill, `random_normal(mean:, std:)`.
+/// The random fills, `random_normal(rng, mean:, std:)` and `random_uniform(rng, low:, high:)`.
 const CTOR_RANDOM_NORMAL: &str = "random_normal";
+const CTOR_RANDOM_UNIFORM: &str = "random_uniform";
+/// The prelude generator a random fill draws from, borrowed `&mut`.
+const RNG_TYPE_NAME: &str = "Rng";
 /// The rank-0 tensor holding one value.
 const CTOR_SCALAR: &str = "scalar";
 /// A tensor built from a nested array literal, without needing an annotation.
@@ -50,6 +53,7 @@ pub(crate) fn is_tensor_constructor(ctor: &str) -> bool {
             | CTOR_LOWER_TRIANGLE
             | CTOR_UPPER_TRIANGLE
             | CTOR_RANDOM_NORMAL
+            | CTOR_RANDOM_UNIFORM
             | CTOR_SCALAR
             | CTOR_FROM
     )
@@ -312,17 +316,18 @@ impl TypeChecker {
                     );
                 }
             }
-            CTOR_RANDOM_NORMAL => {
-                if !matches!(element, Type::F32 | Type::F64) {
+            CTOR_RANDOM_NORMAL | CTOR_RANDOM_UNIFORM => {
+                if !matches!(element, Type::F16 | Type::BF16 | Type::F32 | Type::F64) {
                     self.reject_tensor_ctor(
                         ctor,
                         &tensor,
-                        "a normal distribution is drawn in `f32` or `f64`",
+                        "a random fill draws `f16`, `bf16`, `f32` or `f64` elements",
                         span,
                     );
                 }
-                if self.check_tensor_ctor_arity(&positional, 2, span) {
-                    self.check_tensor_ctor_args(&positional, &element);
+                if self.check_tensor_ctor_arity(&positional, 3, span) {
+                    self.check_rng_argument(positional[0]);
+                    self.check_tensor_ctor_args(&positional[1..], &element);
                 }
             }
             CTOR_SCALAR => {
@@ -479,6 +484,24 @@ impl TypeChecker {
         false
     }
 
+    /// Check a random fill's generator argument: a `&mut Rng`, because the fill advances it.
+    fn check_rng_argument(&mut self, arg: &Expr) {
+        let expected = Type::Reference {
+            inner: Box::new(Type::Struct(RNG_TYPE_NAME.to_string())),
+            mutable: true,
+        };
+        let Some(found) = self.check_expr(arg, Some(&expected)) else {
+            return;
+        };
+        if !matches!(found, Type::Unknown) && !found.is_compatible_with(&expected) {
+            self.record_error(TypeError::Mismatch {
+                expected,
+                found,
+                span: arg.span(),
+            });
+        }
+    }
+
     /// Check every constructor argument at the tensor's element type.
     fn check_tensor_ctor_args(&mut self, args: &[&Expr], element: &Type) {
         for arg in args {
@@ -585,7 +608,7 @@ impl TypeChecker {
 }
 
 /// Split a constructor's arguments into its `dims:` list, the one array literal among them,
-/// and the rest, which are the value arguments (`mean`, `std`, the fill value).
+/// and the rest, which are the value arguments (the generator, `mean`, `std`, the fill value).
 fn split_dims_argument(args: &[Expr]) -> (Vec<&Expr>, Option<(&[Expr], Span)>) {
     let dims_at = args
         .iter()

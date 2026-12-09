@@ -25,7 +25,8 @@ Reads and rewrites the AST it is handed; touches no files.
   seeded.** `SignatureTable::build` calls `seed_builtins` before `collect`, which records the
   entries spelled with their labels in the specification but constructed by the compiler
   rather than declared in the prelude: the associated functions
-  `Tensor::random_normal(mean:, std:, dims:)` and `Tensor::zeros(dims:)` / `ones(dims:)` /
+  `Tensor::random_normal(_ rng, mean:, std:, dims:)`,
+  `Tensor::random_uniform(_ rng, low:, high:, dims:)` and `Tensor::zeros(dims:)` / `ones(dims:)` /
   `identity(dims:)` (`dims:` carries the run-time extents of a shape's open axes), the joins
   `Tensor::concat(_ parts, axis:)` / `Tensor::stack(_ parts, axis:)`, and the
   labelled builtin *methods*
@@ -42,7 +43,7 @@ Reads and rewrites the AST it is handed; touches no files.
   through `record_method` rather than inserted, so a program whose own `flatten` or `min`
   names its parameters differently is reported as the ambiguity it is instead of silently
   binding against the builtin. Every label here is optional except `.topk`'s `k:`, so
-  `zeros()`, `.flatten()`, `t.sum()` and a fully positional `random_normal(0.0f32, 0.02f32)` pass through
+  `zeros()`, `.flatten()`, `t.sum()` and a fully positional `random_normal(&mut rng, 0.0f32, 0.02f32)` pass through
   untouched.
 - **A seeded builtin parameter may carry a default, which is the only reason a labelled call
   can be shorter than its signature.** `ParamBinding::default` holds the expression bound when

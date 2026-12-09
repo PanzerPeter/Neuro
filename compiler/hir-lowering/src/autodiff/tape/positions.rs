@@ -208,7 +208,7 @@ pub(super) fn describe_expr(expr: &HirExpr) -> &'static str {
         HirExprKind::TensorSort { .. } => "a sort",
         HirExprKind::TensorJoin { .. } => "a `Tensor::concat` / `Tensor::stack`",
         HirExprKind::TensorGather { .. } => "a `.gather`",
-        HirExprKind::TensorRandomNormal { .. } => "a random tensor",
+        HirExprKind::TensorRandom { .. } => "a random tensor",
         HirExprKind::Cast { .. } => "a cast",
         HirExprKind::Math { .. } => "elementwise math on half-precision elements",
         HirExprKind::FieldAccess { .. } => "a field that is neither a number nor a tensor",

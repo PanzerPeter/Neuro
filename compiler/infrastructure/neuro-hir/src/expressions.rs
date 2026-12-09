@@ -199,11 +199,15 @@ pub enum HirExprKind {
         kind: HirSquareKind,
         dims: Vec<HirExpr>,
     },
-    /// A tensor filled with draws from `Normal(mean, std)`. The element type is `f32`
-    /// or `f64`, and both operands carry it.
-    TensorRandomNormal {
-        mean: Box<HirExpr>,
-        std: Box<HirExpr>,
+    /// A tensor filled with draws from the generator `rng`, a `&mut Rng`: element `i` takes
+    /// the Philox block at the generator's position plus `i`, and the position advances past
+    /// the last one. `first` and `second` are the mean and standard deviation of a normal
+    /// fill, the low and high end of a uniform one, both of the floating-point element type.
+    TensorRandom {
+        rng: Box<HirExpr>,
+        distribution: HirDistribution,
+        first: Box<HirExpr>,
+        second: Box<HirExpr>,
         dims: Vec<HirExpr>,
     },
     /// The run-time extent of one axis of a tensor, as a `u64`. `tensor` is a borrow
@@ -659,6 +663,15 @@ pub enum HirSquareKind {
     LowerTriangle,
     /// `upper_triangle()`: `i <= j`, the diagonal included.
     UpperTriangle,
+}
+
+/// Which distribution a [`HirExprKind::TensorRandom`] draws from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirDistribution {
+    /// `random_normal(rng, mean:, std:)`.
+    Normal,
+    /// `random_uniform(rng, low:, high:)`.
+    Uniform,
 }
 
 /// Which functional traversal a [`HirExprKind::TensorApply`] performs.

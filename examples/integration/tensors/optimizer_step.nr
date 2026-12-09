@@ -121,7 +121,8 @@ func main() -> i32 {
 
     // The same update at a realistic width: 2080 f32 parameters, stepped eight
     // times without a single allocation after the first.
-    mut weights = Tensor::<f32, [64, 32]>::random_normal(mean: 0.0f32, std: 0.02f32)
+    mut rng = Rng::seed(7)
+    mut weights = Tensor::<f32, [64, 32]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
     mut bias = Tensor::<f32, [32]>::zeros()
     val decay = Tensor::<f32, [64, 32]>::zeros()
     val bias_decay = Tensor::<f32, [32]>::zeros()

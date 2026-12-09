@@ -341,9 +341,10 @@ fn a_tensor_constructor_binds_dims_by_name() {
     assert_eq!(bound_values(&items), vec![3]);
 }
 
-/// `dims:` trails `random_normal`'s two labels, and a static call leaves it out.
+/// The generator comes first, unlabelled; `dims:` trails the two labels, and a static call
+/// leaves it out.
 #[test]
-fn a_labelled_random_normal_may_leave_dims_out() {
+fn a_labelled_random_fill_may_leave_dims_out() {
     let mut items = vec![func(
         "main",
         Vec::new(),
@@ -353,11 +354,11 @@ fn a_labelled_random_normal_may_leave_dims_out() {
                 member: ident("random_normal"),
                 span: span(),
             },
-            vec![named("std", 2), named("mean", 1)],
+            vec![positional(0), named("std", 2), named("mean", 1)],
         ))],
     )];
     bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_values(&items), vec![1, 2]);
+    assert_eq!(bound_values(&items), vec![0, 1, 2]);
 }
 
 #[test]

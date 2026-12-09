@@ -109,7 +109,8 @@ func main() -> i32 {
 fn a_large_weight_matrix_is_updated_repeatedly() {
     let source = r#"
 func main() -> i32 {
-    mut w = Tensor::<f32, [784, 128]>::random_normal(mean: 0.0f32, std: 0.02f32)
+    mut rng = Rng::seed(3)
+    mut w = Tensor::<f32, [784, 128]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
     val step = Tensor::<f32, [784, 128]>::zeros()
     for i in 0..8 {
         w -= &step

@@ -308,11 +308,13 @@ func square(n: u64) -> i32 {
 }
 
 #[test]
-fn random_normal_takes_its_dims_beside_mean_and_std() {
+fn a_random_fill_takes_its_dims_beside_the_generator_and_its_parameters() {
     let errors = semantic_errors(
         r#"
-func draw(n: u64) -> i32 {
-    val w = Tensor::<f32, [?B, 2]>::random_normal(0.0, 1.0, [n])
+struct Rng { key: u64, stream: u64, position: u64 }
+
+func draw(n: u64, rng: &mut Rng) -> i32 {
+    val w = Tensor::<f32, [?B, 2]>::random_normal(rng, 0.0, 1.0, [n])
     return 0
 }
 "#,

@@ -816,7 +816,7 @@ A literal whose elements are all constants emits the buffer once as a private `.
 `memcpy`s it in; a literal mentioning a runtime value is written slot by slot. `zeros()`, `ones()`,
 the squares (`TensorSquare`: `identity()`, `lower_triangle()`, `upper_triangle()`, whose element
 is `tensor.square.holds`, an `icmp` of row against column, as a 1 or 0 of the element type) and
-`random_normal` share `write_tensor_by_loop`, a counted loop writing straight into
+the random fills share `write_tensor_by_loop`, a counted loop writing straight into
 the heap buffer: their element count is the type's, or for a dynamic tensor the product of the
 `dims:` run-time extents (`element_run`, which traps on overflow). A constant per element made the
 compiler's memory and the binary grow with the shape (BUG-147).
@@ -826,9 +826,18 @@ borrowed tensor, a constant for a static axis), `element_run` (the element count
 a construction or a result, trapping on overflow), and `eval_extent`, the one evaluator for a
 `HirExtent`, shared by the external-body wrapper's results and a shape cast's new extents.
 
-`expressions/tensor_rng.rs` holds the xorshift64 generator `random_normal` draws from, and the
-float intrinsics its Box-Muller transform calls. Nothing else in the backend draws a random
-number.
+`expressions/tensor_rng.rs` is `Rng`'s generator, Philox 4x32-10, emitted inline wherever a draw
+is made: no module-wide state and no helper call. Counter = (position low, position high, stream
+low, stream high), key = (seed low, seed high). `TensorRandom` reads the three `u64` fields of the
+`&mut Rng` it is handed by position (key, stream, position, the prelude's declaration order),
+writes slot `i` from the block at `position + i`, and stores `position + count` back; the loop
+carries no state, so it vectorizes. `f16`/`bf16`/`f32` draw in `f32` from 24-bit uniforms
+(`word >> 8`), `f64` in `f64` from 53-bit ones (the block's first two words joined, `>> 11`). A
+uniform fill is `low + (high - low) * u`; a normal fill is the Box-Muller cosine branch,
+`u1 = (bits + 1) * 2^-bits` in `(0, 1]`, through the host math library's `log` and `cos`. The
+prelude reaches the same block through the library intrinsic `__philox(key, stream, position)`,
+dispatched by name in the call arm and answering the block's first two words as a `u64`, so
+`.uniform()` and an `f64` fill at one position give the same bits.
 
 **No tensor loops.** Every operation over a tensor's elements (the operators, `@`, compound
 assignment, slices, permuting shape casts, reductions, sorts, `einsum`, elementwise math, the

@@ -40,7 +40,7 @@ A method name carries a signature only while every `impl` and `trait` declaring 
 
 ### Builtin signatures
 
-A few compiler-known callees have no declaration to read labels from, so their labels are seeded. These are `Tensor::random_normal(mean:, std:)`, `.flatten(dims:)`, the reductions `.sum`, `.mean`, `.max` and `.min` (`axis:`), `.sort` and `.argsort` (`axis:`, `descending:`), and `.topk` (`k:`, `axis:`). Every label is optional except `k:` on `.topk`, so `t.sum()` and `Tensor::random_normal(0.0f32, 0.02f32)` pass through untouched. A left-out optional parameter is filled with its default before the call is checked, so the type checker always sees the full list.
+A few compiler-known callees have no declaration to read labels from, so their labels are seeded. These are `Tensor::random_normal(rng, mean:, std:)`, `Tensor::random_uniform(rng, low:, high:)`, `.flatten(dims:)`, the reductions `.sum`, `.mean`, `.max` and `.min` (`axis:`), `.sort` and `.argsort` (`axis:`, `descending:`), and `.topk` (`k:`, `axis:`). Every label is optional except `k:` on `.topk`, so `t.sum()` and `Tensor::random_normal(&mut rng, 0.0f32, 0.02f32)` pass through untouched. A left-out optional parameter is filled with its default before the call is checked, so the type checker always sees the full list.
 
 A program's own declaration of the same associated function replaces the seeded entry. A method the program declares under the same name with different parameter names is reported as an ambiguity instead of binding silently to the builtin. Declared functions have no defaults: a named call to one must supply every argument.
 

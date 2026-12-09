@@ -61,12 +61,39 @@ Where no annotation reaches, name the type with a turbofish and use a constructo
 val zeros = Tensor::<f32, [3, 3]>::zeros()
 val ones  = Tensor::<f32, [3, 3]>::ones()
 val eye   = Tensor::<f32, [4, 4]>::identity()
-val w     = Tensor::<f32, [128, 64]>::random_normal(mean: 0.0f32, std: 0.02f32)
+val w     = Tensor::<f32, [128, 64]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
 val v     = Tensor::<f32, [3]>::from([1.0, 2.0, 3.0])
 val loss: Tensor<f32, []> = Tensor::scalar(0.5)
 ```
 
-`identity()` applies only to a square rank-2 shape, `random_normal` draws only into `f32` or `f64`, `scalar` builds only the rank-0 tensor, and `from` takes the same nested literal the annotated form coerces. A rank-0 tensor has no array-literal form, so it is written `Tensor::scalar(value)`. The generator behind `random_normal` is seeded with a fixed constant, so a compiled program draws the same values on every run.
+`identity()` applies only to a square rank-2 shape, `scalar` builds only the rank-0 tensor, and `from` takes the same nested literal the annotated form coerces. A rank-0 tensor has no array-literal form, so it is written `Tensor::scalar(value)`. `random_normal` and `random_uniform` draw from a generator the program passes in ([Random numbers](#random-numbers)).
+
+## Random numbers
+
+There is no hidden generator. A program seeds an `Rng` (a prelude type) and passes it, borrowed `&mut`, wherever it draws, so a run is reproducible from its seed and two parts of a program never share a stream by accident.
+
+```neuro
+mut rng = Rng::seed(42)
+
+val w = Tensor::<f32, [784, 128]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
+val b = Tensor::<f32, [128]>::random_uniform(&mut rng, low: -0.1f32, high: 0.1f32)
+val order = rng.permutation(60000)        // Tensor<i32, [?]>: a shuffled 0..60000
+val coin = rng.uniform()                  // f64 in [0, 1)
+mut dropout_rng = rng.split()             // an independent stream
+```
+
+`Rng` is Philox 4x32 with 10 rounds, a counter-based generator. Each draw is a pure function of the seed, a stream number and a position, and moves the position one on. A fill gives element `i` the draw at the generator's position plus `i` and moves past all of them, so it has the same bits however it is computed. A uniform fill is `low + (high - low) * u` with `u` in `[0, 1)`. A normal fill is the Box-Muller transform through the [host math library](#elementwise-math). Fills take `f16`, `bf16`, `f32` and `f64` elements; the half types draw in `f32` and round once, and a dynamic shape takes `dims:` as the other constructors do.
+
+| Call | Result |
+| --- | --- |
+| `Rng::seed(s)` | a generator at stream 0, position 0 |
+| `rng.uniform()` | an `f64` in `[0, 1)`, a multiple of 2^-53 |
+| `rng.permutation(n)` | `0..n` shuffled (Fisher-Yates), as `Tensor<i32, [?]>`; panics past 2^31 - 1 |
+| `rng.split()` | a generator on a fresh stream, numbered by `rng`'s next draw |
+| `rng.state()` | `(seed, stream, position)` as `(u64, u64, u64)` |
+| `Rng::from_state(state)` | the generator at that point |
+
+`Rng` is not `Copy`. Two consumers see the same numbers only through a `.clone()`. See [`random_numbers.nr`](../../examples/tensors/random_numbers.nr).
 
 ## Ownership and clones
 
@@ -267,7 +294,7 @@ On a user type, `@` dispatches through the `MatMul` trait, exactly as `+` dispat
 The compound assignment operators `+=`, `-=`, `*=`, `/=` and `%=` update a `mut` tensor's own buffer element by element. They do not desugar to `w = w OP g` as they do for other types. Nothing is allocated, and the tensor's DLPack handle and `data` pointer are unchanged across the statement. The bitwise forms `&=`, `|=`, `^=` and `<<=` are errors on a tensor, which has no bitwise operators.
 
 ```neuro
-mut w = Tensor::<f32, [784, 128]>::random_normal(mean: 0.0f32, std: 0.02f32)
+mut w = Tensor::<f32, [784, 128]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
 val step = Tensor::<f32, [784, 128]>::zeros()
 
 for i in 0..8 {
@@ -956,7 +983,7 @@ Once a name is bound, a binding site compares any other extent against it at run
 
 A name may be written at the top of a parameter's tensor type (through one `&` or `&mut`), in a return type when a parameter also carries it, at the top of a `val` / `mut` annotation or a struct field's type, in a constructor's shape and in `.as_shape`. Anywhere else it is a compile error: in a closure's signature, nested in another parameter type (`Vec<Tensor<f32, [?B]>>`), in a type alias, an enum payload or a trait, and in a `@grad`, `@gpu` or `@kernel` signature. Each of those positions takes an anonymous `?`.
 
-**Constructing.** `zeros`, `ones`, `identity` and `random_normal` take one `u64` in `dims:` per anonymous `?` and per name not yet in scope, in order of first occurrence. A name already in scope takes no entry, and `identity` needs one name twice, `[?N, ?N]`:
+**Constructing.** `zeros`, `ones`, `identity` and the random fills take one `u64` in `dims:` per anonymous `?` and per name not yet in scope, in order of first occurrence. A name already in scope takes no entry, and `identity` needs one name twice, `[?N, ?N]`:
 
 ```neuro
 val buf = Tensor::<f32, [?, 128]>::zeros(dims: [n])
