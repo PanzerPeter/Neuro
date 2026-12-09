@@ -224,7 +224,7 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    assert_ran(&output, 0, "16915028.0 16823150.0 45939.5546875\n");
+    assert_ran(&output, 0, "16915028.0 16823150.0 45939.555\n");
 }
 
 /// A run of at most 4096 folds in 32 lanes and a halving tree on the device, one thread per
@@ -665,7 +665,7 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    assert_ran(&output, 0, "-1.5 nan 4 1.5 0 1\n");
+    assert_ran(&output, 0, "-1.5 NaN 4 1.5 0 1\n");
 }
 
 /// A program that sorts only host tensors sorts them on the host, GPU or not.
@@ -764,11 +764,7 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    assert_ran(
-        &output,
-        0,
-        "4426.68115234375 -2.759999990463257 -1.649999976158142 131.4180908203125\n",
-    );
+    assert_ran(&output, 0, "4426.681 -2.76 -1.65 131.41809\n");
 }
 
 /// A product the GPU computes in register blocks (36 x 44 in blocks of 4 x 4, 6 x 9 in
@@ -880,7 +876,7 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    assert_ran(&output, 0, "3.159999847412109 3.5\n");
+    assert_ran(&output, 0, "3.1599998 3.5\n");
 }
 
 /// `.sqrt()` in a `@gpu` body is correctly rounded, as on the host, over values that are not
@@ -998,11 +994,7 @@ func main() -> i32 {
     if without_gpu(&output) {
         return;
     }
-    assert_ran(
-        &output,
-        0,
-        "1.142077803611755 2.485000371932983 2.042553424835205\n",
-    );
+    assert_ran(&output, 0, "1.1420778 2.4850004 2.0425534\n");
 }
 
 /// A slice position is checked where the call evaluates it, with the host's guard, so a

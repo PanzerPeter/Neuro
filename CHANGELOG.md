@@ -11,6 +11,13 @@ means.
 
 ## [Unreleased]
 
+## [5.73.0] - 2026-12-09
+
+### Changed
+
+- `{x}` of a float prints the shortest digits that read back as the same value of the float's own type, the digits Rust, Python and JavaScript print. `0.1f32` prints `0.1` instead of `0.1000000014901161`, every `f64` reads back as itself (`0.38747432827949524` used to print a neighbour), and `f16` and `bf16` print the few digits they hold (`1.0f16 / 3.0` prints `0.3333`). Of two equally near candidates, the one with the even last digit wins. The layout is unchanged: positional with at least one fractional digit from `0.0001` up to below `1e+16`, scientific outside that range. Every NaN prints `NaN`, where it printed `nan` or `-nan` before. `{x:.N}` and `{x:e}` are unchanged. Example and test pins with float output were rewritten.
+- The float renderer writes two digits per division, which also speeds up `{x:.N}`.
+
 ## [5.72.0] - 2026-12-09
 
 ### Added

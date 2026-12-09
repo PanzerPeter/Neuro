@@ -1,8 +1,9 @@
 f16 1.5                     = 1.5
-f16 1 / 3                   = 0.333251953125
-bf16 2.0.sqrt()             = 1.4140625
+f16 1 / 3                   = 0.3333
+the same value as an f32    = 0.33325195
+bf16 2.0.sqrt()             = 1.414
 bf16 1 + 2^-8 + 2^-8        = 1.0
-same sum carried in f32     = 1.0078125
+same sum carried in f32     = 1.01
 third < a && root > 1       = true
 scale(0.75) to_checked i32  = 3
 300.0f16 to_checked u8      = 0

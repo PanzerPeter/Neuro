@@ -94,6 +94,8 @@ val n: i32 = 7
 println("{n:.2}")   // error: format specifier `.N` does not apply to a value of type i32: fixed-point and scientific notation apply to floats
 ```
 
+A float hole with no precision or `e` prints the shortest digits that read back as the same value of the float's own type, as Rust, Python and JavaScript choose them. `0.1f32` prints `0.1`, not the `0.10000000149011612` of its widening to `f64`, and an `f16` prints the few digits it holds. When two candidates of that length are equally near, the one with the even last digit wins. From `0.0001` up to below `1e+16` the text is positional with at least one fractional digit (`2.0`, `123456789.0`); outside that range it is scientific with a signed exponent of at least two digits (`1e-07`, `1e+20`). Every NaN prints `NaN`, and the infinities print `inf` and `-inf`.
+
 Integers, floats (including `f16` and `bf16`), `bool`, `char` and `string` render directly. A struct renders only through its debug form, `{p:?}`, and only when it derives or implements `Debug`:
 
 ```neuro

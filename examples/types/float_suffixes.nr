@@ -1,6 +1,7 @@
 // Float literal suffixes: `f32` and `f64` pin a literal's type without a variable
-// annotation. Each suffixed literal is printed. An `f32` prints the value it holds, not the
-// decimal that was typed: `3.14159f32` renders as 3.141590118408203.
+// annotation. Each suffixed literal is printed. `{x}` prints the shortest text that reads
+// back as the same value of x's own type, so `3.14159f32` renders as 3.14159 although the
+// `f32` it holds is 3.141590118408203125.
 
 func scale_f32(x: f32, k: f32) -> f32 {
     return x * k

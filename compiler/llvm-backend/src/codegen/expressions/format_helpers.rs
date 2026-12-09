@@ -34,9 +34,13 @@ const SCRATCH_TEXT_BYTES: u64 = 512 + MAX_FORMAT_PRECISION as u64;
 /// take, so the value goes straight to `snprintf`.
 pub(crate) const FLOAT_FAST_NONE: i32 = -2;
 
-/// The `fast` argument of `__neuro_fmt_flt` for `%.16g`. A fixed conversion passes its
-/// precision instead.
-pub(crate) const FLOAT_FAST_GENERAL: i32 = -1;
+/// The `fast` argument of `__neuro_fmt_flt` for the default `{x}` of a float with a
+/// `significand_bits`-bit significand: minus that width, which the float renderer reads as
+/// the shortest digits that read back as the same value of that type. A fixed conversion
+/// passes its precision instead.
+pub(crate) const fn float_fast_shortest(significand_bits: u32) -> i32 {
+    -(significand_bits as i32)
+}
 
 impl<'ctx> CodegenContext<'ctx> {
     /// The `{ ptr, i64 }` layout every string value and format helper uses.
@@ -372,9 +376,10 @@ impl<'ctx> CodegenContext<'ctx> {
     ///
     /// `fmt` is the whole `printf` conversion. `fast` and `plus` describe it again for the
     /// float renderer (`text_format.c`), which writes the same text an order of magnitude
-    /// faster than `snprintf` does: `fast` is a `%.Nf` precision, [`FLOAT_FAST_GENERAL`]
-    /// for `%.16g` or [`FLOAT_FAST_NONE`], and `plus` is 1 when the conversion carries
-    /// the `+` flag. What the renderer declines, `snprintf` renders.
+    /// faster than `snprintf` does: `fast` is a `%.Nf` precision, a [`float_fast_shortest`]
+    /// code for the default rendering (which the renderer never declines) or
+    /// [`FLOAT_FAST_NONE`], and `plus` is 1 when the conversion carries the `+` flag. What
+    /// the renderer declines, `snprintf` renders.
     pub(crate) fn get_or_define_fmt_float(&self) -> CodegenResult<FunctionValue<'ctx>> {
         const NAME: &str = "__neuro_fmt_flt";
         if let Some(f) = self.module.get_function(NAME) {

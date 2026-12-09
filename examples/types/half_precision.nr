@@ -17,7 +17,8 @@ func main() -> i32 {
     val same: bool = a == a_copy
 
     // `1 + 2^-8` is a tie in bf16 and rounds to 1, so adding the step twice stays at 1.
-    // Summed in f32 and rounded at the end, the same two steps reach 1.0078125.
+    // Summed in f32 and rounded at the end, the same two steps reach 1.0078125, which prints
+    // as `1.01`: the shortest text that reads back as that bf16.
     val step: bf16 = 0.00390625
     val stepwise = 1.0bf16 + step + step
     val accumulated = (1.0bf16 as f32 + step as f32 + step as f32) as bf16
@@ -31,18 +32,16 @@ func main() -> i32 {
     val code = three.to_checked::<i32>() ?? 0
     val too_big = 300.0f16.to_checked::<u8>() ?? 0
 
-    // Rendering is not on the half surface yet: widen to `f32` to print one.
-    val a_out = a as f32
-    val third_out = third as f32
-    val root_out = root as f32
-    val stepwise_out = stepwise as f32
-    val accumulated_out = accumulated as f32
+    // `{x}` prints the shortest digits that read back as the same value of x's own type, so
+    // an `f16` shows the few digits it holds. Widened to `f32`, the same value needs more.
+    val third_wide = third as f32
 
-    println("f16 1.5                     = {a_out}")
-    println("f16 1 / 3                   = {third_out}")
-    println("bf16 2.0.sqrt()             = {root_out}")
-    println("bf16 1 + 2^-8 + 2^-8        = {stepwise_out}")
-    println("same sum carried in f32     = {accumulated_out}")
+    println("f16 1.5                     = {a}")
+    println("f16 1 / 3                   = {third}")
+    println("the same value as an f32    = {third_wide}")
+    println("bf16 2.0.sqrt()             = {root}")
+    println("bf16 1 + 2^-8 + 2^-8        = {stepwise}")
+    println("same sum carried in f32     = {accumulated}")
     println("third < a && root > 1       = {ordered}")
     println("scale(0.75) to_checked i32  = {code}")
     println("300.0f16 to_checked u8      = {too_big}")

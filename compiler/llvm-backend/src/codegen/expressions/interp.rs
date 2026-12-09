@@ -9,20 +9,20 @@ use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use neuro_hir::HirInterpPart;
 use shared_types::{FormatAlign, FormatKind, FormatSpec};
 
-use super::format_helpers::{FLOAT_FAST_GENERAL, FLOAT_FAST_NONE};
+use super::format_helpers::{FLOAT_FAST_NONE, float_fast_shortest};
 use super::format_layout::{ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT};
 use crate::codegen::context::CodegenContext;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
-/// `%.16g` prints `0.1` as `0.1` where `%.17g` would print `0.10000000000000001`, so it is
-/// the default rendering, at the cost of a few `f64` values printing as a neighbour;
-/// `__neuro_point` restores the fraction `%g` drops.
-const DEFAULT_FLOAT_CONVERSION: &str = ".16g";
+/// The `printf` conversion handed along with a default `{x}` float hole. The float renderer
+/// answers every such hole with the shortest digits of the value's own type, so `snprintf`
+/// never reads it.
+const DEFAULT_FLOAT_CONVERSION: &str = "g";
 
-/// Significant digits for a `{x:e}` hole that named no precision: 16, matching
-/// [`DEFAULT_FLOAT_CONVERSION`]. `%e` counts decimals rather than significant
-/// digits, hence 15. `__neuro_exp` trims the zeros this pads with.
+/// Significant digits for a `{x:e}` hole that named no precision: 16. `%e` counts
+/// decimals rather than significant digits, hence 15. `__neuro_exp` trims the zeros this
+/// pads with.
 const DEFAULT_SCIENTIFIC_DECIMALS: u32 = 15;
 
 /// The decimals C's `%f` prints when it names no precision.
@@ -47,8 +47,7 @@ enum PieceOwner<'ctx> {
     /// A buffer this rendering allocated and nothing else aliases.
     Owned,
     /// The result of a transform that returns its input untouched when the text is
-    /// already in the requested shape: `__neuro_pad`, `__neuro_point`, and
-    /// `__neuro_exp` all do. The buffer is ours only when it is not the borrowed one
+    /// already in the requested shape: `__neuro_pad` and `__neuro_exp` both do. The buffer is ours only when it is not the borrowed one
     /// handed in, which is a runtime pointer comparison.
     OwnedUnlessSameAs(PointerValue<'ctx>),
     /// A `string` value whose owner bit, read before the length was masked, says whether
@@ -281,7 +280,7 @@ impl<'ctx> CodegenContext<'ctx> {
             Type::Bool => self.render_bool(value, spec)?,
             Type::Char => self.render_char(value, spec)?,
             other if other.is_integer() => self.render_integer(value, other, spec)?,
-            other if other.is_float() => self.render_float(value, spec)?,
+            other if other.is_float() => self.render_float(value, other, spec)?,
             Type::Struct(name) => self.render_struct_debug(value, name)?,
             other => {
                 return Err(CodegenError::InternalError(format!(
@@ -591,11 +590,12 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// The float renderer (or `snprintf` for what it declines) renders into a fresh buffer.
-    /// The fix-ups that follow may replace it or hand it straight back, so ownership is
-    /// chained through them.
+    /// The `{x:e}` fix-up that follows may replace it or hand it straight back, so ownership
+    /// is chained through it.
     fn render_float(
         &self,
         value: BasicValueEnum<'ctx>,
+        ty: &Type,
         spec: &FormatSpec,
     ) -> CodegenResult<(BasicValueEnum<'ctx>, PieceOwner<'ctx>)> {
         let f64_type = self.context.f64_type();
@@ -623,7 +623,13 @@ impl<'ctx> CodegenContext<'ctx> {
                 i32::try_from(precision.unwrap_or(C_FIXED_PRECISION)).unwrap_or(FLOAT_FAST_NONE)
             }
             FormatKind::Scientific => FLOAT_FAST_NONE,
-            _ => FLOAT_FAST_GENERAL,
+            // The shortest digits of the hole's own type, widened to `double` losslessly.
+            _ => float_fast_shortest(match ty {
+                Type::F16 => 11,
+                Type::BF16 => 8,
+                Type::F32 => 24,
+                _ => 53,
+            }),
         };
         let i32_type = self.context.i32_type();
         let helper = self.get_or_define_fmt_float()?;
@@ -666,22 +672,7 @@ impl<'ctx> CodegenContext<'ctx> {
             return self.chain_transform(fixed, ptr, PieceOwner::Owned);
         }
 
-        if spec.kind == FormatKind::Fixed {
-            return Ok((text, PieceOwner::Owned));
-        }
-
-        let (ptr, len) = self.split_string_value(text)?;
-        let pointed = self
-            .builder
-            .build_call(
-                self.get_or_define_ensure_point()?,
-                &[ptr.into(), len.into()],
-                "interp.float.point",
-            )?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::InternalError("float fix-up returned void".to_string()))?;
-        self.chain_transform(pointed, ptr, PieceOwner::Owned)
+        Ok((text, PieceOwner::Owned))
     }
 
     /// Build the `printf` conversion for a spec: sign flag, optional precision,

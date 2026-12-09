@@ -391,11 +391,9 @@ fn clamp_takes_two_bounds_of_the_element_type() {
     }
 }
 
-/// Neuro's own host math, one input per function and width, printed in full. Every value is
-/// the correctly rounded result (the `f32` ones as their `f64` widening prints) except two
-/// `f64` ones a unit in the last place below it: `tanh(0.5)` (exact 0.46211715726000974)
-/// and `2^0.5` (exact 1.4142135623730951). Pinning the bits pins the library: they are the
-/// same on every host OS and CPU.
+/// Neuro's own host math, one input per function and width, each printed as the shortest
+/// text that reads back as its bits. Every value is the correctly rounded result. Pinning
+/// the bits pins the library: they are the same on every host OS and CPU.
 #[test]
 fn host_math_computes_the_same_bits_everywhere() {
     let out = stdout_of(
@@ -419,10 +417,9 @@ func main() -> i32 {
     );
     assert_eq!(
         out,
-        "2.718281828459045 2.302585092994046 0.4621171572600097 -0.8522008497671888 \
-         0.5403023058681398 0.5204998778130465 1.414213562373095\n\
-         2.718281745910645 2.302585124969482 0.4621171653270721 -0.5440211296081543 \
-         0.5403022766113281 0.5204998850822449 1.414213538169861\n"
+        "2.718281828459045 2.302585092994046 0.46211715726000974 -0.8522008497671888 \
+         0.5403023058681398 0.5204998778130465 1.4142135623730951\n\
+         2.7182817 2.3025851 0.46211717 -0.5440211 0.5403023 0.5204999 1.4142135\n"
     );
 }
 

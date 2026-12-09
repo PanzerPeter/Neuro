@@ -2,8 +2,9 @@
 // `.max()` folding a run in 32 lanes and a halving tree, the same bits through a `?B` dynamic
 // run, a static one, an axis reduction and a `Float`-generic function, `keep:` reductions
 // broadcasting back in a softmax, `.argmax(axis:)` reading its winners, a GELU whose `.erf()`
-// gives every element the scalar method's bits, and a run past 4096 folding in 4096 lanes
-// first.
+// gives every element the scalar method's bits, a run past 4096 folding in 4096 lanes
+// first, and seeded random weights whose mean prints in the digits of its own type and
+// reads back from that text as the same value.
 
 // Element `i` is `((37 i) mod 101) / 7.3`, uneven enough that the order of the additions
 // shows in the last bits.
@@ -61,5 +62,15 @@ func main() -> i32 {
 
     // Past 4096 elements: 4096 lanes, then their totals folded in 32.
     println("long sum = {values(10000).sum()}")
+
+    // `{x}` prints the shortest text that reads back as the same value of x's own type, so a
+    // log line is a checkpoint: parsing it returns the bits, in `f32` and in `f16`.
+    mut rng = Rng::seed(7)
+    val w = Tensor::<f32, [64, 64]>::random_normal(&mut rng, mean: 0.0f32, std: 0.02f32)
+    val m = w.mean()
+    val half = w.cast::<f16>().mean()
+    val m_back = "{m}".parse::<f32>() ?? 0.0f32
+    val half_back = "{half}".parse::<f16>() ?? 0.0f16
+    println("weight mean {m} in f32, {half} in f16, both read back: {m_back == m && half_back == half}")
     return winners[0] + winners[1]
 }

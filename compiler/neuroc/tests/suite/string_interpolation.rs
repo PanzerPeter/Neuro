@@ -101,9 +101,10 @@ fn float_specifiers_match_the_spec_table() {
     );
 }
 
-/// The float renderer writes these itself, or hands them to `snprintf` (precision 20, a
-/// magnitude whose digits do not fit 64 bits); either way the text is the C library's: exact
-/// ties round to even, a negative zero keeps its sign, and `%g` switches to an exponent.
+/// The float renderer writes these itself, or hands a fixed one to `snprintf` (precision 20,
+/// a magnitude whose digits do not fit 64 bits), where the text is the C library's: exact
+/// ties round to even, a negative zero keeps its sign, and the default form switches to an
+/// exponent at 1e16.
 #[test]
 fn float_rendering_matches_the_c_library_at_the_edges() {
     run(
@@ -128,9 +129,84 @@ fn float_rendering_matches_the_c_library_at_the_edges() {
             ("{small}", "1.5e-05"),
             ("{half_past:.6}", "1000000000000000.500000"),
             ("{huge:.2}", "100000000000000000000.00"),
-            ("{narrow}", "0.1000000014901161"),
+            ("{narrow}", "0.1"),
             ("{narrow:.9}", "0.100000001"),
         ],
+    );
+}
+
+/// `{x}` of a float prints the shortest digits that read back as the same value of its own
+/// type, the nearest of that length, the even one on an exact tie, with the positional and
+/// scientific layout kept and every NaN printed as `NaN`.
+#[test]
+fn a_float_prints_the_shortest_digits_of_its_own_type() {
+    run(
+        "interp_float_shortest.nr",
+        "    val neighbour: f64 = 0.38747432827949524\n    val sum: f64 = 0.1 + 0.2\n    \
+         val narrow: f32 = 0.039999995\n    val tie: f32 = 2.00390625\n    \
+         val third: f16 = 1.0f16 / 3.0\n    val brain: bf16 = 1.0078125\n    \
+         val subnormal: f64 = 5e-324\n    val largest: f32 = 3.4028235e38\n    \
+         val zero: f64 = 0.0\n    val nan: f64 = zero / zero\n    val inf: f64 = 1.0 / zero\n",
+        &[
+            ("{neighbour}", "0.38747432827949524"),
+            ("{sum}", "0.30000000000000004"),
+            ("{narrow}", "0.039999995"),
+            ("{tie}", "2.0039062"),
+            ("{third}", "0.3333"),
+            ("{brain}", "1.01"),
+            ("{subnormal}", "5e-324"),
+            ("{largest}", "3.4028235e+38"),
+            ("{nan} {-nan} {nan:+}", "NaN NaN NaN"),
+            ("{inf} {-inf} {inf:+}", "inf -inf +inf"),
+            (
+                "{1e15} {1e16} {0.0001} {0.00001}",
+                "1000000000000000.0 1e+16 0.0001 1e-05",
+            ),
+            ("{narrow:>12}|{third:08}", " 0.039999995|000.3333"),
+        ],
+    );
+}
+
+/// One rendering written seven ways (tail, bound, `if` arm, `match` arm, generic, closure, call
+/// argument) at three widths must print the same digits: `0.1 + 0.2` is 0.30000000000000004
+/// in `f64`, exactly the `f32` nearest 0.3, and 0.2998046875 in `f16` (the tie at
+/// 1228.5 / 4096 rounds to even), whose shortest text is 0.2998.
+#[test]
+fn shortest_float_digits_agree_across_equivalent_forms() {
+    let out = crate::compile_harness::stdout_of(
+        "interp_float_forms.nr",
+        r#"
+func tail<T: Numeric>(x: T) -> string { "{x}" }
+func bound<T: Numeric>(x: T) -> string {
+    val s = "{x}"
+    return s
+}
+func arm(x: f32, wide: bool) -> string {
+    if wide { "{x as f64}" } else { match x > 0.0 { true => "{x}", false => "negative" } }
+}
+func take(s: string) -> string { s }
+func main() -> i32 {
+    val a: f64 = 0.1 + 0.2
+    val b: f32 = 0.1f32 + 0.2f32
+    val c: f16 = 0.1f16 + 0.2f16
+    val render = |x: f32| -> string { "{x}" }
+    val pa = take("{a}")
+    val pb = take("{b}")
+    val pc = take("{c}")
+    println("{tail(a)} {bound(a)} {pa} {a}")
+    println("{tail(b)} {bound(b)} {arm(b, false)} {render(b)} {pb} {b}")
+    println("{tail(c)} {bound(c)} {pc} {c}")
+    println("{arm(b, true)}")
+    return 0
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "0.30000000000000004 0.30000000000000004 0.30000000000000004 0.30000000000000004\n\
+         0.3 0.3 0.3 0.3 0.3 0.3\n\
+         0.2998 0.2998 0.2998 0.2998\n\
+         0.30000001192092896\n"
     );
 }
 

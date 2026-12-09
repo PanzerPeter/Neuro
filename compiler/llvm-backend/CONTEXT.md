@@ -258,10 +258,15 @@ behaviour shows through.
 
 **The float renderer.** A module with a float interpolation hole links `codegen/text_format.ll`
 (`link_text_format`) and internalizes its one entry, `__neuro_format_f64`. Generated from
-`text_format.c` by the same script, it writes `%.Nf` (`N` up to 19) and `%.16g` exactly, in 128-bit
-integer arithmetic, and declines (returns -1) for NaN, infinity and magnitudes whose digits do not
-fit, which `snprintf` then renders. Verified byte for byte against glibc `snprintf` over random bit
-patterns, decimal values, exact ties and powers of ten at every precision it takes.
+`text_format.c` by the same script, it has two modes. `%.Nf` (`N` up to 19) is exact in 128-bit
+integer arithmetic and declines (returns -1) for NaN, infinity and magnitudes whose digits do not
+fit, which `snprintf` then renders; it was verified byte for byte against glibc `snprintf`. The
+default `{x}` (a negative `precision` naming the significand width: -53, -24, -11, -8) is
+Schubfach over a 617-entry table of 126-bit powers of ten, generic over the four float types, and
+never declines: the shortest digits that read back as the same value of the hole's type, the
+closest of that length, the even one on an exact tie, positional or scientific by magnitude, with `NaN`,
+`inf` and `-inf`. It was verified against an exact reference over every `f16` and `bf16`, against
+Rust's shortest digits over every `f32` and random `f64` bit patterns.
 
 **The OS runtime.** `codegen/os_runtime.rs` lowers the standard library's runtime intrinsics
 (`__read_text`, `__read_bytes`, `__write_text` / `__write_bytes`, `__remove_file`, `__arg_count`,
@@ -1360,12 +1365,12 @@ Windows fallback link with `/ENTRY:main` skips; only the `clang` link passes it.
 `codegen/expressions/interp.rs` renders each part to a `{ ptr, len }` fat pointer and concatenates
 them into one fresh `malloc`'d buffer. Each part carries a `PieceOwner` saying whether the
 rendering allocated its bytes or borrowed them, and the scratch buffers are released once the
-concatenation has copied them out. `__neuro_pad`, `__neuro_point`, and `__neuro_exp` return their
+concatenation has copied them out. `__neuro_pad` and `__neuro_exp` return their
 input untouched when the text already has the requested shape, so a result that may alias its
 source is released under a pointer comparison (`OwnedUnlessSameAs`) rather than outright. The
 rendering helpers live in `format_helpers.rs` (integer and float conversion, hand-written binary
 digits), `format_layout.rs` (sign-aware field padding, debug quoting, UTF-8 encoding of a `char`),
-and `format_float.rs` (restoring the point `%g` drops, normalizing C's `e+00` exponent). Each is
+and `format_float.rs` (normalizing C's `e+00` exponent). Each is
 emitted once per module with internal linkage rather than inlined at every hole. `snprintf` is the
 one external declaration this adds.
 
@@ -1379,10 +1384,10 @@ every radix conversion, so only signed decimal can carry a sign, and `render_int
 magnitude with a wrapping negation (`0 - i64::MIN` is `i64::MIN`'s own bit pattern, which read as
 unsigned is the magnitude wanted).
 
-Float holes try the float renderer first (see The float renderer), which writes the text
-`snprintf` would, ten times faster. `__neuro_fmt_flt(value, fmt, fast, plus)` carries the `printf`
-conversion and describes it again for the renderer: `fast` is the `%.Nf` precision,
-`FLOAT_FAST_GENERAL` for `%.16g` or `FLOAT_FAST_NONE` for `%e`, and `plus` the `+` flag. What
+Float holes try the float renderer first (see The float renderer). `__neuro_fmt_flt(value, fmt,
+fast, plus)` carries the `printf` conversion and describes it again for the renderer: `fast` is the
+`%.Nf` precision, `float_fast_shortest(width)` for the default `{x}` of the hole's type, or
+`FLOAT_FAST_NONE` for `%e`, and `plus` the `+` flag. What
 the renderer declines goes to the C library, once. `build_snprintf_alloc` renders into a
 `SCRATCH_TEXT_BYTES` stack buffer, the renderer's as well, and uses `snprintf`'s return value as
 the length, replacing the `(NULL, 0)` probe call that used to precede every render. The buffer is sized for the widest

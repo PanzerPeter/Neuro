@@ -1,105 +1,12 @@
-// The two fix-ups that reconcile C's float output with the language's specifier table.
+// The fix-up that reconciles C's `%e` output with the language's specifier table.
 
 use inkwell::values::FunctionValue;
 use inkwell::{AddressSpace, IntPredicate};
 
 use crate::codegen::context::CodegenContext;
-use crate::errors::{CodegenError, CodegenResult};
+use crate::errors::CodegenResult;
 
 impl<'ctx> CodegenContext<'ctx> {
-    /// `{ptr, len} __neuro_point(i8* s, i64 len)`, which appends `.0` when `%g` produced
-    /// a bare integer.
-    ///
-    /// Default float rendering goes through `%.16g`, which drops the fraction of a
-    /// whole number and prints `2` for `2.0`. Restoring the point keeps a float
-    /// visibly a float, matching what `{x}` shows for every other value of the type.
-    /// Text already carrying `.`, an exponent, or `inf`/`nan` is returned untouched.
-    pub(crate) fn get_or_define_ensure_point(&self) -> CodegenResult<FunctionValue<'ctx>> {
-        const NAME: &str = "__neuro_point";
-        if let Some(f) = self.module.get_function(NAME) {
-            return Ok(f);
-        }
-        let i64_type = self.context.i64_type();
-        let i8_type = self.context.i8_type();
-        let ptr_type = self.context.ptr_type(AddressSpace::default());
-        let (func, saved) = self.begin_helper(NAME, &[ptr_type.into(), i64_type.into()]);
-
-        let source = self.param(func, 0)?.into_pointer_value();
-        let len = self.param(func, 1)?.into_int_value();
-
-        let cursor = self.builder.build_alloca(i64_type, "pt.cursor")?;
-        self.builder.build_store(cursor, i64_type.const_zero())?;
-
-        let scan_head = self.context.append_basic_block(func, "pt.scan");
-        let scan_body = self.context.append_basic_block(func, "pt.body");
-        let scan_next = self.context.append_basic_block(func, "pt.next");
-        let unchanged = self.context.append_basic_block(func, "pt.unchanged");
-        let append = self.context.append_basic_block(func, "pt.append");
-
-        self.builder.build_unconditional_branch(scan_head)?;
-
-        self.builder.position_at_end(scan_head);
-        let i = self
-            .builder
-            .build_load(i64_type, cursor, "pt.i")?
-            .into_int_value();
-        let in_range = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, i, len, "pt.in.range")?;
-        self.builder
-            .build_conditional_branch(in_range, scan_body, append)?;
-
-        self.builder.position_at_end(scan_body);
-        let byte = self.load_byte(source, i, "pt.byte")?;
-        // `.` and `e` mean a fraction or exponent is already present; `n`/`i` catch
-        // `nan` and `inf`, which must not grow a fraction.
-        let mut already = None;
-        for marker in *b".eni" {
-            let hit = self.builder.build_int_compare(
-                IntPredicate::EQ,
-                byte,
-                i8_type.const_int(u64::from(marker), false),
-                "pt.hit",
-            )?;
-            already = Some(match already {
-                None => hit,
-                Some(prev) => self.builder.build_or(prev, hit, "pt.any")?,
-            });
-        }
-        let already = already
-            .ok_or_else(|| CodegenError::InternalError("empty float marker set".to_string()))?;
-        self.builder
-            .build_conditional_branch(already, unchanged, scan_next)?;
-
-        self.builder.position_at_end(scan_next);
-        let next = self
-            .builder
-            .build_int_add(i, i64_type.const_int(1, false), "pt.i.next")?;
-        self.builder.build_store(cursor, next)?;
-        self.builder.build_unconditional_branch(scan_head)?;
-
-        self.builder.position_at_end(unchanged);
-        let as_is = self.build_string_value(source, len)?;
-        self.builder.build_return(Some(&as_is))?;
-
-        self.builder.position_at_end(append);
-        let total = self
-            .builder
-            .build_int_add(len, i64_type.const_int(2, false), "pt.total")?;
-        let buf = self.build_malloc(total, "pt.buf")?;
-        self.build_memcpy_call(buf, source, len)?;
-        self.store_byte(buf, len, i8_type.const_int(u64::from(b'.'), false))?;
-        let last = self
-            .builder
-            .build_int_add(len, i64_type.const_int(1, false), "pt.last")?;
-        self.store_byte(buf, last, i8_type.const_int(u64::from(b'0'), false))?;
-        let extended = self.build_string_value(buf, total)?;
-        self.builder.build_return(Some(&extended))?;
-
-        self.end_helper(saved);
-        Ok(func)
-    }
-
     /// `{ptr, len} __neuro_exp(i8* s, i64 len, i1 trim)`, which turns C's scientific
     /// output into the form the language specifies.
     ///
