@@ -5,6 +5,7 @@
 
 use ast_types::{ArrayPatternRest, EnumPatternPayload, Expr, Pattern};
 use neuro_hir::{HirExpr, HirExprKind, HirMatchBinding, HirMatchTest, HirPatternStep, HirType};
+use shared_types::Literal;
 
 use super::literal_scalar;
 use crate::{Lowerer, LoweringError};
@@ -172,9 +173,47 @@ impl Lowerer {
                 bindings.push(bind(&name.name, ty, path));
                 self.pattern_at(pattern, ty, path, bindings)
             }
+            Pattern::Literal(Literal::String(value), _) => Ok(HirMatchTest::StrEq {
+                value: value.clone(),
+            }),
             Pattern::Literal(lit, _) => Ok(HirMatchTest::IntEq {
                 value: literal_scalar(lit)?,
             }),
+            Pattern::Tuple { elements, .. } if elements.is_empty() => Ok(HirMatchTest::Wildcard),
+            Pattern::Tuple { elements, .. } => {
+                let HirType::Tuple(tys) = ty else {
+                    return Err(LoweringError::Malformed {
+                        detail: format!("a tuple pattern over `{ty}`"),
+                    });
+                };
+                let subs: Vec<(usize, &Pattern)> = elements.iter().enumerate().collect();
+                self.product_pattern(&subs, tys, path, bindings)
+            }
+            Pattern::Struct { fields, .. } => {
+                let HirType::Struct(name) = ty else {
+                    return Err(LoweringError::Malformed {
+                        detail: format!("a struct pattern over `{ty}`"),
+                    });
+                };
+                let declared = self
+                    .structs
+                    .get(name)
+                    .ok_or_else(|| LoweringError::Malformed {
+                        detail: format!("unknown struct '{name}' in a pattern"),
+                    })?;
+                let subs = fields
+                    .iter()
+                    .map(|fp| {
+                        let index = declared.iter().position(|(n, _)| *n == fp.field.name);
+                        let index = index.ok_or_else(|| LoweringError::Malformed {
+                            detail: format!("unknown field '{}' on struct '{name}'", fp.field.name),
+                        })?;
+                        Ok((index, &fp.pattern))
+                    })
+                    .collect::<Result<Vec<_>, LoweringError>>()?;
+                let tys: Vec<HirType> = declared.iter().map(|(_, t)| t.clone()).collect();
+                self.product_pattern(&subs, &tys, path, bindings)
+            }
             Pattern::Range {
                 start,
                 end,
@@ -259,6 +298,27 @@ impl Lowerer {
                 test: Box::new(test),
             },
         })
+    }
+
+    /// The tests of a tuple or struct pattern: each `(index, sub)` reads field `index`,
+    /// whose type is `tys[index]`.
+    fn product_pattern(
+        &self,
+        subs: &[(usize, &Pattern)],
+        tys: &[HirType],
+        path: &mut Vec<HirPatternStep>,
+        bindings: &mut Vec<HirMatchBinding>,
+    ) -> Result<HirMatchTest, LoweringError> {
+        let mut tests = Vec::with_capacity(subs.len());
+        for &(index, sub) in subs {
+            let field_ty = tys.get(index).cloned().unwrap_or(HirType::Void);
+            let step = HirPatternStep::Field {
+                index,
+                ty: field_ty.clone(),
+            };
+            tests.push(self.part_test(sub, &field_ty, step, path, bindings)?);
+        }
+        Ok(all_tests(tests))
     }
 
     fn array_pattern(

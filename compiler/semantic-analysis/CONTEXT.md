@@ -1573,19 +1573,24 @@ tuple are compatible both ways (`is_compatible_with`), since a function returnin
 
 ### Pattern matching
 `type_checkers/matches.rs`. `check_match` types the scrutinee (restricted to enum / integer /
-`char` / `bool` / array / borrowed slice, or a borrow of one, whose referent the patterns test, as
+`char` / `bool` / `string` / tuple / struct / array / borrowed slice, or a borrow of one, whose referent the patterns test, as
 `match self` and `match *r` already did; a `&[T]` stays the borrow, since a slice has no value of
 its own), checks each arm's patterns against it, introduces pattern bindings into a per-arm scope
 for the guard and body, and unifies arm-body types (the first arm drives literal inference).
-`check_pattern` recurses through payloads, array elements and `@`. A pattern that looks inside a
+`check_pattern` recurses through payloads, array elements, tuple elements, struct fields and
+`@`. A struct pattern names the scrutinee's struct, or the generic base of its instance; its
+fields resolve against the instance and keep their privacy (`reject_private_field`), and
+unlisted fields match anything. `()` matches the unit value. A string literal pattern tests a
+`string`; a float literal pattern stays `UntestableLiteralPattern`. A pattern that looks inside a
 value looks through a borrow of it at any depth, and refuses an owner bound past that borrow.
 `check_alternative_bindings` holds every `|` alternative to the first one's names and types: the
 arm has one body. `name @ P` over a move-tracked value may not bind inside `P`.
 `type_checkers/exhaustiveness.rs` is Maranget's usefulness check in its witness form: `cover_of`
 reduces each guardless alternative to a `Cover` row, and `witness` splits columns by constructor
 (enum variants, `bool`, one array width, one slice length per pattern length plus one for all the
-longer ones). Guarded arms never count. An open type (integer, `char`) reaches only the default
-matrix, so it needs a binding or `_`. The walk charges every cell against `MAX_STEPS`, because
+longer ones). A tuple or struct is one constructor, a `Cover::Product` of its fields in declaration
+order, so it splits into a column per field. Guarded arms never count. An open type (integer,
+`char`, `string`) reaches only the default matrix, so it needs a binding or `_`. The walk charges every cell against `MAX_STEPS`, because
 usefulness is NP-complete and source is untrusted; passing the budget is a `NonExhaustiveMatch`. A pattern that binds one name twice is
 `VariableAlreadyDefined` at the second binding, as in a destructuring `val`. An arm that binds a move-tracked value takes it
 out of the scrutinee, so `take_from_scrutinee` records a move of an owned scrutinee and reports

@@ -679,6 +679,35 @@ Binding an element by value moves it, so an owning element cannot leave a borrow
 
 Runnable program: [`examples/control_flow/advanced_patterns.nr`](../../examples/control_flow/advanced_patterns.nr).
 
+### Tuple, Struct and String Patterns
+
+A tuple pattern lists each element, and a struct pattern names the fields it tests, with `..` for the rest. A string literal pattern compares bytes, over a `string` or a `&string`:
+
+```neuro
+struct Point { x: i32, y: i32 }
+
+func quadrant(p: Point) -> string {
+    match p {
+        Point { x: 0, y: 0 } => "origin",
+        Point { x: 0, .. } | Point { y: 0, .. } => "axis",
+        Point { x, y } if x > 0 && y > 0 => "first",
+        _ => "elsewhere"
+    }
+}
+
+func opcode(word: &string) -> i32 {
+    match word {
+        "add" => 1,
+        "sub" => 2,
+        _ => -1
+    }
+}
+```
+
+A tuple or struct has one shape, so its arms are exhaustive when they cover each position: `(true, _)` and `(false, _)` cover a `(bool, i32)`. A `string` needs a binding or `_` arm. `Name { .. }` is a struct pattern when `Name` is a struct in scope and a variant pattern when an import made it a variant. `()` matches the unit value, so `Ok(())` tests a `Result<(), E>`. A tuple pattern has zero or at least two elements: `(x)` and `(x,)` are errors, since patterns have no grouping parentheses.
+
+Runnable program: [`examples/control_flow/product_patterns.nr`](../../examples/control_flow/product_patterns.nr).
+
 ## `val-else`, Unwrap or Leave the Scope
 
 `val PATTERN = value else { ... }` binds a refutable pattern and hands the failure to an `else` branch. The bindings are live for the **rest of the enclosing block**, not just one arm, so it is the straight-line alternative to a `match` whose success arm would otherwise swallow the whole function:
@@ -785,9 +814,9 @@ func show(found: Option<i32>) -> i32 {
 }
 ```
 
-The pattern is one pattern, and it can be anything a `match` arm takes: a literal, a range, a variant with its payload (`Some(t)`, `Shape::Circle { radius }`), an `@` binding, an array pattern, a binding, or `_`. Two arm-level forms are not accepted: an or-pattern (`A | B`) and a guard (`if ...`). Use a `match` for those.
+The pattern is one pattern, and it can be anything a `match` arm takes: a literal, a range, a variant with its payload (`Some(t)`, `Shape::Circle { radius }`), a tuple or struct pattern, an `@` binding, an array pattern, a binding, or `_`. Two arm-level forms are not accepted: an or-pattern (`A | B`) and a guard (`if ...`). Use a `match` for those.
 
-With an `else` it is an expression, like `if`, and its branches must agree in type. Without one it is unit, and its block's value is discarded. Links chain with plain `else if` conditions and `else if val` links in any order:
+With an `else` it is an expression, like `if`, and its branches must agree in type when the chain is a value: bound, returned, or its block's last statement. Anywhere else its value is unused and its branches may differ, as a plain `if` statement's may. Without an `else` it is unit, and its block's value is discarded. Links chain with plain `else if` conditions and `else if val` links in any order:
 
 ```neuro
 enum Reading {

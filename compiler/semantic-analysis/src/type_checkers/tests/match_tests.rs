@@ -119,19 +119,19 @@ func main() -> i32 { f(0) }
 fn match_on_unsupported_scrutinee_is_rejected() {
     let errors = semantic_errors(
         r#"
-func f(s: string) -> i32 {
+func f(s: f64) -> i32 {
     match s {
         _ => 0
     }
 }
-func main() -> i32 { f("x") }
+func main() -> i32 { f(1.0) }
 "#,
     );
     assert!(
         errors
             .iter()
             .any(|e| matches!(e, TypeError::UnsupportedMatchScrutinee { .. })),
-        "matching on a string must be rejected; got {errors:?}"
+        "matching on a float must be rejected; got {errors:?}"
     );
 }
 
@@ -397,8 +397,8 @@ fn array_patterns_fit_the_array_they_match() {
 }
 
 #[test]
-fn a_pattern_cannot_test_a_float_or_a_string() {
-    for (ty, literal) in [("f64", "1.5"), ("string", "\"x\"")] {
+fn a_pattern_cannot_test_a_float() {
+    for (ty, literal) in [("f64", "1.5"), ("f32", "-0.0")] {
         let errors = pattern_errors(&format!(
             "func f(o: Opt<{ty}>) -> i32 {{ match o {{ Opt::Some({literal}) => 1, _ => 0 }} }}"
         ));

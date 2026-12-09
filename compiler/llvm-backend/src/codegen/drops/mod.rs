@@ -645,7 +645,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Empty for every type with no statically indexable inside, an enum included: which
     /// of an enum's payload slots is live depends on its tag, so it is walked by
     /// [`emit_enum_payload_drop`] under a switch instead of by a static path.
-    fn held_positions(&self, ty: &Type) -> Vec<(String, Type)> {
+    pub(crate) fn held_positions(&self, ty: &Type) -> Vec<(String, Type)> {
         match ty {
             Type::Struct(name) => self.struct_defs.get(name).cloned().unwrap_or_default(),
             Type::Tuple(elements) => elements

@@ -323,6 +323,9 @@ impl<'ctx> CodegenContext<'ctx> {
                     .build_int_compare(le_pred, scalar, hi_c, "match.le")?;
                 self.builder.build_and(ge, le, "match.range")?
             }
+            HirMatchTest::StrEq { value } => {
+                return self.codegen_str_test(value, place, sem, fail_bb);
+            }
             HirMatchTest::SliceLen { len, exact } => {
                 let (_, actual) = self.load_slice_parts(place, sem)?;
                 let want = actual.get_type().const_int(*len, false);
@@ -338,6 +341,68 @@ impl<'ctx> CodegenContext<'ctx> {
         let parent_fn = self
             .current_function
             .ok_or_else(|| CodegenError::InternalError("match outside function".to_string()))?;
+        let pass_bb = self.context.append_basic_block(parent_fn, "match.pass");
+        self.builder
+            .build_conditional_branch(holds, pass_bb, fail_bb)?;
+        self.builder.position_at_end(pass_bb);
+        Ok(())
+    }
+
+    /// Test the `string` at `place` against the bytes of `value`: the length first, so the
+    /// byte compare only runs when it can match and always has a constant size, which
+    /// LLVM expands into a few wide loads, as a C++ compiler does for a `memcmp` against a
+    /// literal.
+    fn codegen_str_test(
+        &mut self,
+        value: &str,
+        place: PointerValue<'ctx>,
+        sem: &Type,
+        fail_bb: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        let parent_fn = self
+            .current_function
+            .ok_or_else(|| CodegenError::InternalError("match outside function".to_string()))?;
+        let fat = self
+            .builder
+            .build_load(self.get_any_llvm_type(sem)?, place, "match.str")?
+            .into_struct_value();
+        let len = self.string_len(fat)?;
+        let want_len = self.context.i64_type().const_int(value.len() as u64, false);
+        let len_eq =
+            self.builder
+                .build_int_compare(IntPredicate::EQ, len, want_len, "match.str.len")?;
+        let bytes_bb = self
+            .context
+            .append_basic_block(parent_fn, "match.str.bytes");
+        self.builder
+            .build_conditional_branch(len_eq, bytes_bb, fail_bb)?;
+        self.builder.position_at_end(bytes_bb);
+        if value.is_empty() {
+            return Ok(());
+        }
+        let data = self
+            .builder
+            .build_extract_value(fat, 0, "match.str.data")?
+            .into_pointer_value();
+        let want = self.text_global(value, "match.str.lit");
+        let memcmp = self.get_or_declare_memcmp();
+        let order = self
+            .builder
+            .build_call(
+                memcmp,
+                &[data.into(), want.as_pointer_value().into(), want_len.into()],
+                "match.str.cmp",
+            )?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::InternalError("memcmp returned void".to_string()))?
+            .into_int_value();
+        let holds = self.builder.build_int_compare(
+            IntPredicate::EQ,
+            order,
+            self.context.i32_type().const_zero(),
+            "match.str.eq",
+        )?;
         let pass_bb = self.context.append_basic_block(parent_fn, "match.pass");
         self.builder
             .build_conditional_branch(holds, pass_bb, fail_bb)?;
@@ -442,8 +507,8 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Release every owning part of the value at `place`, of type `sem`, that `test`
     /// matched and no binding path in `bound` (each relative to `place`) takes. A path
     /// ending here takes the whole part; a part no path enters is released whole. Only
-    /// an enum's payload slots and an array's elements are walked into: any other shape
-    /// a path enters is left as it is.
+    /// an enum's payload slots, an array's elements and a tuple's or struct's fields are
+    /// walked into: any other shape a path enters is left as it is.
     fn release_unbound_parts(
         &mut self,
         place: PointerValue<'ctx>,
@@ -520,8 +585,74 @@ impl<'ctx> CodegenContext<'ctx> {
                     self.release_unbound_parts(element_ptr, element, part_test, &below)?;
                 }
             }
+            Type::Tuple(_) | Type::Struct(_) => {
+                for (index, (_, field_ty)) in self.held_positions(sem).iter().enumerate() {
+                    let below: Vec<&[HirPatternStep]> = bound
+                        .iter()
+                        .filter_map(|path| match path.split_first() {
+                            Some((HirPatternStep::Field { index: i, .. }, rest)) if *i == index => {
+                                Some(rest)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let part_test = test.and_then(|t| {
+                        part_test(t, |step| {
+                            matches!(step, HirPatternStep::Field { index: i, .. } if *i == index)
+                        })
+                    });
+                    let field_ptr = self.field_part(place, sem, index)?;
+                    self.release_unbound_parts(field_ptr, field_ty, part_test, &below)?;
+                }
+            }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// The address of field `index` of the tuple or struct at `place`.
+    fn field_part(
+        &mut self,
+        place: PointerValue<'ctx>,
+        sem: &Type,
+        index: usize,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let llvm = self.get_any_llvm_type(sem)?.into_struct_type();
+        self.builder
+            .build_struct_gep(llvm, place, index as u32, "match.field")
+            .map_err(CodegenError::from)
+    }
+
+    /// Release what `bindings`, the bindings of the one alternative `test` decides, left of
+    /// the value at `place` when `owned` holds. A `val-else` that matched takes what it
+    /// binds and is the remainder's last owner.
+    pub(crate) fn release_remainder(
+        &mut self,
+        owned: IntValue<'ctx>,
+        place: PointerValue<'ctx>,
+        sem: &Type,
+        test: &HirMatchTest,
+        bindings: &[HirMatchBinding],
+    ) -> CodegenResult<()> {
+        let parent_fn = self
+            .current_function
+            .ok_or_else(|| CodegenError::InternalError("val-else outside function".to_string()))?;
+        let run_bb = self
+            .context
+            .append_basic_block(parent_fn, "valelse.rest.release");
+        let join_bb = self
+            .context
+            .append_basic_block(parent_fn, "valelse.rest.done");
+        self.builder
+            .build_conditional_branch(owned, run_bb, join_bb)?;
+        self.builder.position_at_end(run_bb);
+        let bound: Vec<&[HirPatternStep]> = bindings
+            .iter()
+            .filter_map(|binding| binding.paths.first().map(Vec::as_slice))
+            .collect();
+        self.release_unbound_parts(place, sem, Some(test), &bound)?;
+        self.builder.build_unconditional_branch(join_bb)?;
+        self.builder.position_at_end(join_bb);
         Ok(())
     }
 
@@ -535,6 +666,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let part = match step {
             HirPatternStep::EnumPayload { slot, .. } => self.payload_slot(place, sem, *slot)?,
             HirPatternStep::Element { index, .. } => self.sequence_part(place, sem, *index)?,
+            HirPatternStep::Field { index, .. } => self.field_part(place, sem, *index)?,
             HirPatternStep::Rest { start, .. } => {
                 let tail = self.sequence_part(place, sem, *start)?;
                 if matches!(sem, Type::Array { .. }) {
@@ -567,6 +699,7 @@ impl<'ctx> CodegenContext<'ctx> {
             HirPatternStep::EnumPayload { ty, .. }
             | HirPatternStep::Element { ty, .. }
             | HirPatternStep::Rest { ty, .. }
+            | HirPatternStep::Field { ty, .. }
             | HirPatternStep::Deref { ty } => ty,
         };
         Ok((part, Type::from_hir(ty)))

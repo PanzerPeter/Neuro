@@ -17,10 +17,13 @@ pub(super) enum DestructurePattern {
     Bind(Identifier),
     /// A nested tuple pattern `(a, b, ...)`.
     Tuple(Vec<DestructurePattern>),
-    /// A struct pattern `Name { field, field, ... }` binding each field by its name.
-    /// The type name is syntax-only: field access in the desugar resolves against
-    /// the scrutinee's own type, so it is not retained.
-    Struct { fields: Vec<Identifier> },
+    /// A struct pattern `Name { field, field: pattern, .. }`: each field matched by a
+    /// sub-pattern, a shorthand field by a binding of its own name. The type name is
+    /// syntax-only: field access in the desugar resolves against the scrutinee's own
+    /// type, so it is not retained.
+    Struct {
+        fields: Vec<(Identifier, DestructurePattern)>,
+    },
     /// An array pattern `[p0, p1, ..rest]` binding elements positionally with an
     /// optional trailing rest.
     Array(Vec<ArrayPatternElem>),
@@ -311,6 +314,12 @@ impl Parser {
 
         self.consume(TokenKind::RightBrace, "'}'")?;
 
+        // Only the tail of a block is its value.
+        if let Some((_, leading)) = statements.split_last_mut() {
+            for stmt in leading {
+                self.discard_if_val_value(stmt);
+            }
+        }
         Ok(statements)
     }
 }

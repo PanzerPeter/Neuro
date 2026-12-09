@@ -148,3 +148,44 @@ fn a_struct_variant_pattern_may_end_in_dots() {
     };
     assert_eq!(fields.len(), 1);
 }
+
+#[test]
+fn parses_tuple_unit_and_string_patterns() {
+    let expr = parse_match(
+        r#"match t {
+    (0, b) => b,
+    () => 0,
+    "word" => 1,
+    Point { x: 0, .. } => 2
+}"#,
+    );
+    let Expr::Match { arms, .. } = expr else {
+        panic!("expected a match expression");
+    };
+    assert!(matches!(
+        &arms[0].patterns[0],
+        Pattern::Tuple { elements, .. } if elements.len() == 2
+    ));
+    assert!(matches!(
+        &arms[1].patterns[0],
+        Pattern::Tuple { elements, .. } if elements.is_empty()
+    ));
+    assert!(matches!(
+        &arms[2].patterns[0],
+        Pattern::Literal(shared_types::Literal::String(s), _) if s == "word"
+    ));
+    // A struct pattern is told from a variant pattern by module resolution.
+    assert!(matches!(
+        &arms[3].patterns[0],
+        Pattern::UnqualifiedEnum {
+            payload: EnumPatternPayload::Struct(fields),
+            ..
+        } if fields.len() == 1
+    ));
+}
+
+#[test]
+fn a_one_element_tuple_pattern_is_refused() {
+    assert!(parse_expr("match t { (x) => x }").is_err());
+    assert!(parse_expr("match t { (x,) => x }").is_err());
+}

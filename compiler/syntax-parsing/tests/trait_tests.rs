@@ -208,7 +208,7 @@ impl Shape {
     let err = parse(source)
         .expect_err("a bare `Self` pattern would read as a binding")
         .to_string();
-    assert!(err.contains("`::Variant` after `Self`"), "{err}");
+    assert!(err.contains("`::Variant` or `{` after `Self`"), "{err}");
 }
 
 #[test]

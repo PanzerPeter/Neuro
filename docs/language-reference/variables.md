@@ -95,17 +95,18 @@ func destructure() -> i32 {
     val (a, b) = (3, 4)
     val p = Point { x: 5, y: 6 }
     val Point { x, y } = p
+    val Point { x: px, y: _ } = Point { x: 1, y: 2 }
     val [first, second, ..rest] = [1, 2, 3, 4]
     val [head, ..] = [7, 8]
     val [_, mid, _] = [1, 2, 3]
     mut (lo, hi) = (1, 2)
     lo = lo + 1
-    return a + b + x + y + first + second + rest[0] + head + mid + lo + hi
+    return a + b + x + y + px + first + second + rest[0] + head + mid + lo + hi
 }
 ```
 
 - Tuple patterns bind positionally.
-- Struct patterns bind each named field under its own name. There is no renaming form: `Point { x: px }` is a parse error.
+- Struct patterns bind a shorthand field under its own name, and `field: pattern` matches the field against another pattern: a new name, `_`, or a nested pattern. Unlisted fields are skipped, and a closing `..` says so.
 - Array patterns bind positionally. A rest-less array pattern must bind every element. Add `..rest` to capture the remainder as a fresh array, or a bare `..` to ignore it. `_` discards one element.
 - Patterns nest, so an element may itself be a tuple, struct or array pattern.
 

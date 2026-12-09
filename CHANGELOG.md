@@ -11,6 +11,22 @@ means.
 
 ## [Unreleased]
 
+## [5.74.0] - 2026-12-09
+
+### Added
+
+- Tuple, struct and string-literal patterns in `match` and `if val`. `(0, y)` matches a tuple element by element, `Point { x: 0, y }` names struct fields and may end with `..`, and `"go"` matches a `string` or `&string` by length and bytes. They nest inside enum payloads and each other. Exhaustiveness reads products field by field, so a missing case is named in the error, and a string match needs a `_` arm.
+- `()` as a pattern that matches the unit value, so `Ok(())` is a valid arm. `(p)` and `(p,)` are refused as patterns.
+- A destructuring `val` takes `field: pattern` and a closing `..`: `val Point { x: px, .. } = p`.
+- `Self { .. }` inside an `impl` and `module::Struct { .. }` through an import name a struct in a pattern.
+- An `if val` statement that is not the last one in its block may have branches of different types, as an `if` statement may: the values are discarded.
+
+### Fixed
+
+- BUG-163: a `()` pattern did not parse.
+- A matched `val-else` that took over its value released only the parts its bindings held, leaking the rest of the value.
+- A pattern that binds an owned field out of a struct with a `Drop` impl is refused, as a move out of that struct is.
+
 ## [5.73.0] - 2026-12-09
 
 ### Changed

@@ -1035,7 +1035,9 @@ compiler bug, not a diagnostic.
   test is wrapped in a `Part { step, test }`, and a binding records the path to its value. A tag
   comes before its payload tests and a `SliceLen` before its element tests, inside one `All`,
   because a backend stops at the first failure. Wildcards drop out. `char` / `bool` literals are
-  scalar codepoints or 0-1, and an exclusive `a..b` is normalized to `a..=b-1`. A pattern that looks
+  scalar codepoints or 0-1, and an exclusive `a..b` is normalized to `a..=b-1`. A string literal
+  is a `StrEq`. A tuple or struct pattern tests each named position through a `Field` step,
+  indexed in declaration order (`product_pattern`); `()` is a wildcard. A pattern that looks
   inside a value through a borrow adds a `Deref` step, at any depth. An array pattern whose length
   the instance's `[T; N]` cannot have is `Never`: only a size parameter gets there.
   `lower_arm_patterns` merges an arm's alternatives into one binding list in the first

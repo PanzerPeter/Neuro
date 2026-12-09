@@ -31,8 +31,10 @@ impl TypeChecker {
 
         // Reject anything else up front (but keep checking arms so their bodies still
         // get diagnosed).
-        let matchable = matches!(&scrut_ty, Type::Enum(_) | Type::Array { .. })
-            || is_slice_borrow(&scrut_ty)
+        let matchable = matches!(
+            &scrut_ty,
+            Type::Enum(_) | Type::Array { .. } | Type::String | Type::Tuple(_) | Type::Struct(_)
+        ) || is_slice_borrow(&scrut_ty)
             || scrut_ty.is_integer()
             || scrut_ty.is_char()
             || scrut_ty.is_bool()
@@ -290,6 +292,12 @@ impl TypeChecker {
                 rest,
                 span,
             } => self.check_array_pattern(elements, rest.as_ref(), scrut_ty, *span, bindings),
+            Pattern::Tuple { elements, span } => {
+                self.check_tuple_pattern(elements, scrut_ty, *span, bindings)
+            }
+            Pattern::Struct { name, fields, span } => {
+                self.check_struct_pattern(&name.name, fields, scrut_ty, *span, bindings)
+            }
             Pattern::Literal(lit, span) => {
                 self.check_literal_pattern(lit, scrut_ty, *span);
             }
@@ -389,6 +397,111 @@ impl TypeChecker {
         }
         if let Some(ident) = rest.and_then(|r| r.binding.as_ref()) {
             bindings.push((ident.name.clone(), rest_ty, ident.span));
+        }
+    }
+
+    /// Check `(p0, p1, ...)` against a tuple of as many elements, or `()` against the unit
+    /// value.
+    fn check_tuple_pattern(
+        &mut self,
+        elements: &[Pattern],
+        scrut_ty: &Type,
+        span: Span,
+        bindings: &mut Vec<(String, Type, Span)>,
+    ) {
+        let element_tys = match scrut_ty {
+            Type::Tuple(tys) if tys.len() == elements.len() => tys.clone(),
+            Type::Void if elements.is_empty() => Vec::new(),
+            Type::Unknown => vec![Type::Unknown; elements.len()],
+            _ => {
+                let pattern_ty = if elements.is_empty() {
+                    "the unit value `()`".to_string()
+                } else {
+                    format!("a tuple of {} elements", elements.len())
+                };
+                self.record_error(TypeError::PatternTypeMismatch {
+                    pattern_ty,
+                    scrutinee_ty: scrut_ty.clone(),
+                    span,
+                });
+                vec![Type::Unknown; elements.len()]
+            }
+        };
+        for (element, element_ty) in elements.iter().zip(&element_tys) {
+            self.check_pattern(element, element_ty, bindings);
+        }
+    }
+
+    /// Check `Name { field: p, .. }` against a value of struct `Name`, or of an instance
+    /// of it when `Name` is generic. Unlisted fields match anything.
+    fn check_struct_pattern(
+        &mut self,
+        name: &str,
+        fields: &[ast_types::FieldPattern],
+        scrut_ty: &Type,
+        span: Span,
+        bindings: &mut Vec<(String, Type, Span)>,
+    ) {
+        if !self.struct_defs.contains_key(name) {
+            self.record_error(TypeError::UnknownStruct {
+                name: name.to_string(),
+                span,
+            });
+            return;
+        }
+        let struct_name = match scrut_ty {
+            Type::Struct(instance)
+                if instance == name
+                    || self
+                        .instance_parts(instance)
+                        .is_some_and(|(base, _)| base == name) =>
+            {
+                instance.clone()
+            }
+            Type::Unknown => name.to_string(),
+            _ => {
+                self.record_error(TypeError::PatternTypeMismatch {
+                    pattern_ty: format!("a `{name}`"),
+                    scrutinee_ty: scrut_ty.clone(),
+                    span,
+                });
+                // Bind the names anyway, so each use does not report again as undefined.
+                return self.check_struct_pattern(name, fields, &Type::Unknown, span, bindings);
+            }
+        };
+        let declared = self
+            .struct_defs
+            .get(&struct_name)
+            .cloned()
+            .unwrap_or_default();
+        let first_new = bindings.len();
+        for fp in fields {
+            match declared.iter().find(|(field, _)| *field == fp.field.name) {
+                Some((_, field_ty)) => {
+                    self.reject_private_field(name, &fp.field.name, fp.span);
+                    self.check_pattern(&fp.pattern, field_ty, bindings);
+                }
+                None => {
+                    self.record_error(TypeError::UnknownField {
+                        struct_name: name.to_string(),
+                        field_name: fp.field.name.clone(),
+                        span: fp.span,
+                    });
+                    self.check_pattern(&fp.pattern, &Type::Unknown, bindings);
+                }
+            }
+        }
+        // A destructor reads every field, after an owner bound out of one may have released
+        // it: the rule a field move out of a `Drop` struct already follows.
+        let struct_ty = Type::Struct(struct_name);
+        let binds_owner = bindings[first_new..]
+            .iter()
+            .any(|(_, ty, _)| self.is_type_move_tracked(ty));
+        if binds_owner && self.type_implements_trait(&struct_ty, "Drop") {
+            self.record_error(TypeError::CannotMoveOutOfDrop {
+                ty: struct_ty,
+                span,
+            });
         }
     }
 
@@ -506,8 +619,9 @@ impl TypeChecker {
             Literal::Integer(_, Some(suffix)) => &suffix_to_type(suffix) == scrut_ty,
             Literal::Char(_) => scrut_ty.is_char(),
             Literal::Boolean(_) => scrut_ty.is_bool(),
-            Literal::Float(_, _) | Literal::String(_) => {
-                if scrut_ty.is_float() || matches!(scrut_ty, Type::String) {
+            Literal::String(_) => matches!(scrut_ty, Type::String),
+            Literal::Float(_, _) => {
+                if scrut_ty.is_float() {
                     self.record_error(TypeError::UntestableLiteralPattern {
                         ty: scrut_ty.clone(),
                         span,

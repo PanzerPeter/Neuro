@@ -46,7 +46,10 @@ file it opens and drops them. Each therefore records **only what was written**, 
 `Pattern::UnqualifiedEnum { variant, payload, span }` is the pattern-side counterpart: `Some(n)`
 written without its enum, which module resolution rewrites into `Pattern::Enum` against the
 importing file's table. A payload-*less* variant (`None`) is indistinguishable from a binding at
-parse time and arrives as `Pattern::Binding`, resolved by the same table.
+parse time and arrives as `Pattern::Binding`, resolved by the same table. `Name { .. }` is a
+struct pattern when `Name` is a struct and a variant pattern otherwise, so the parser builds
+`UnqualifiedEnum` and module resolution builds `Pattern::Struct { name, fields, span }` from it.
+`Pattern::Tuple { elements, span }` is a tuple pattern, and `()` when `elements` is empty.
 
 ### What the parser desugars, and what earns a node
 Most sugar never reaches this crate: tuple / struct / array destructuring,

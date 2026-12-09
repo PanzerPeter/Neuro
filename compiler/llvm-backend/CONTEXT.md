@@ -1044,7 +1044,7 @@ identical IR.
 ## Match Lowering
 `codegen_match` (`expressions/matches.rs`) evaluates the scrutinee **once** into an alloca, then
 builds a per-arm test-block chain: each arm ORs its `HirMatchTest`s (tag compare / scalar `==` /
-range `lo<=x<=hi`, signed vs unsigned by scrutinee type) and branches to the arm body or the next
+range `lo<=x<=hi`, signed vs unsigned by scrutinee type / string bytes) and branches to the arm body or the next
 test. An arm body materializes its bindings (the whole scrutinee, or an enum payload slot decoded
 by `decode_enum_payload_field`, the inverse of the construction encoding through the same cell),
 evaluates the guard (branching
@@ -1064,7 +1064,8 @@ releases it. An arm that binds releases what its pattern left unbound once it is
 its guard (`release_arm_remainder`): when the match took the scrutinee over (it disowned a place
 whose flags all held, or the scrutinee is a fresh temporary), `release_unbound_parts` walks the
 matched alternative's test and its bindings' paths together, releasing whole each owning part no
-path enters, down enum payload slots (`payload_slot`) and array elements. An arm of several
+path enters, down enum payload slots (`payload_slot`), array elements and tuple or struct fields
+(`field_part`, positions from `held_positions`). An arm of several
 alternatives records which one matched in `match.alt.index`, which the release switches on. Any
 other shape a path enters is left as it is.
 
@@ -1072,7 +1073,10 @@ other shape a path enters is left as it is.
 into the address of that part (a GEP into the enum's payload slot or the array, a load through a
 borrow, or a fresh fat pointer for a slice's rest), so nothing copies an aggregate to test one
 field. Every failing test branches straight to `fail_bb` rather than folding into one `i1`: a
-payload of the wrong variant holds undefined bytes, and `and false, poison` is poison.
+payload of the wrong variant holds undefined bytes, and `and false, poison` is poison. A `StrEq`
+(`codegen_str_test`) compares the masked length first and only then `memcmp`s the bytes against
+the literal's `.rodata` copy, so the compare always has a constant size, which LLVM expands into
+a few wide loads.
 
 An arm's alternatives share one body. `binding_slots` makes one alloca per binding,
 `codegen_alternatives` tests each alternative and `store_bindings` fills the slots along that
@@ -1081,7 +1085,7 @@ of several alternatives records which one matched, and a failed guard switches o
 the next. An arm's drop flags are only armed past the tests, so a failed guard leaves the scrutinee
 to the arm that runs.
 
-`codegen_pattern_test`, `SavedBinding`, `bind_arm`, and `restore_bindings` are `pub(crate)` so
+`codegen_pattern_test`, `release_remainder`, `SavedBinding`, `bind_arm`, and `restore_bindings` are `pub(crate)` so
 `val_else.rs` can share them.
 
 ## val-else Lowering
@@ -1093,7 +1097,9 @@ follows a `match` (`taken_ownership`): the statement moves a place scrutinee, so
 binds something the place gives up what it holds (`mark_held_moved_for_drop`) and the binding
 takes it, and a temporary has no other owner to begin with. The binding registers in the enclosing
 scope on a hit and in the else scope on a miss; a temporary missed with no else binding is
-destroyed there whole. The else block is
+destroyed there whole. On a hit, what the bindings leave of a value the statement took over (a
+place it disowned, or a fresh temporary) is released at once by `release_remainder`, the
+single-alternative form of a match arm's release. The else block is
 terminated with `unreachable` if it still falls through; the frontend has already rejected that
 case, so this only keeps the emitted function verifier-clean.
 

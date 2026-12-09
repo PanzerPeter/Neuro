@@ -146,15 +146,27 @@ impl Parser {
                 Ok(Pattern::Binding(name))
             }
             TokenKind::LeftBracket => self.parse_array_match_pattern(),
-            // `Self::Variant`: only the qualified form, since a bare `Self` would read
+            TokenKind::LeftParen => self.parse_tuple_match_pattern(),
+            // `Self::Variant` or the struct pattern `Self { .. }`: a bare `Self` would read
             // as a binding of that name.
             TokenKind::SelfUpper => {
                 let span = token.span;
                 self.advance();
+                if self.check(&TokenKind::LeftBrace) {
+                    let (fields, end_span) = self.parse_field_patterns()?;
+                    return Ok(Pattern::Struct {
+                        name: Identifier {
+                            name: SELF_TYPE_NAME.to_string(),
+                            span,
+                        },
+                        fields,
+                        span: span.merge(end_span),
+                    });
+                }
                 if !self.check(&TokenKind::ColonColon) {
                     return Err(ParseError::UnexpectedToken {
                         found: TokenKind::SelfUpper,
-                        expected: "`::Variant` after `Self` in a pattern".to_string(),
+                        expected: "`::Variant` or `{` after `Self` in a pattern".to_string(),
                         span,
                     });
                 }
@@ -225,6 +237,41 @@ impl Parser {
         })
     }
 
+    /// Parse `(p0, p1, ...)` or `()`; the current token is the `(`. A tuple has zero or at
+    /// least two elements, and patterns have no grouping parentheses, so
+    /// `(p)` and `(p,)` are refused.
+    fn parse_tuple_match_pattern(&mut self) -> ParseResult<Pattern> {
+        let open = self.consume(TokenKind::LeftParen, "'(' to open tuple pattern")?;
+        self.skip_newlines();
+        let mut elements = Vec::new();
+        let mut trailing_comma = false;
+        while !self.check(&TokenKind::RightParen) && !self.is_at_end() {
+            elements.push(self.parse_pattern()?);
+            self.skip_newlines();
+            trailing_comma = self.check(&TokenKind::Comma);
+            if !trailing_comma {
+                break;
+            }
+            self.advance();
+            self.skip_newlines();
+        }
+        let close = self.consume(TokenKind::RightParen, "')' to close tuple pattern")?;
+        let span = open.span.merge(close.span);
+        if elements.len() == 1 {
+            let expected = if trailing_comma {
+                "a tuple pattern of zero or at least two elements; a one-element tuple does not exist"
+            } else {
+                "a tuple pattern of zero or at least two elements; patterns have no parentheses"
+            };
+            return Err(ParseError::UnexpectedToken {
+                found: TokenKind::RightParen,
+                expected: expected.to_string(),
+                span,
+            });
+        }
+        Ok(Pattern::Tuple { elements, span })
+    }
+
     /// Parse `..` or `..name`; the current token is the `..`.
     fn parse_array_pattern_rest(&mut self) -> ParseResult<ArrayPatternRest> {
         let dots = self.consume(TokenKind::DotDot, "'..' rest pattern")?;
@@ -291,33 +338,39 @@ impl Parser {
             let close = self.consume(TokenKind::RightParen, "')' to close variant pattern")?;
             (EnumPatternPayload::Tuple(subs), close.span)
         } else if self.check(&TokenKind::LeftBrace) {
-            self.advance();
-            self.skip_newlines();
-            let mut fields = Vec::new();
-            if !self.check(&TokenKind::RightBrace) {
-                loop {
-                    // Unlisted fields are ignored with or without it; `..` says so.
-                    if self.check(&TokenKind::DotDot) {
-                        self.advance();
-                        self.skip_newlines();
-                        break;
-                    }
-                    fields.push(self.parse_field_pattern()?);
-                    self.skip_newlines();
-                    if !self.check(&TokenKind::Comma) {
-                        break;
-                    }
-                    self.advance();
-                    self.skip_newlines();
-                }
-            }
-            let close =
-                self.consume(TokenKind::RightBrace, "'}' to close struct variant pattern")?;
-            (EnumPatternPayload::Struct(fields), close.span)
+            let (fields, close) = self.parse_field_patterns()?;
+            (EnumPatternPayload::Struct(fields), close)
         } else {
             (EnumPatternPayload::Unit, variant_span)
         };
         Ok(payload)
+    }
+
+    /// Parse `{ field, field: pattern, .. }`; the current token is the `{`. Returns the
+    /// fields and the closing brace's span. Unlisted fields are ignored with or without the
+    /// `..`, which only says so.
+    fn parse_field_patterns(&mut self) -> ParseResult<(Vec<FieldPattern>, Span)> {
+        self.consume(TokenKind::LeftBrace, "'{' to open a struct pattern")?;
+        self.skip_newlines();
+        let mut fields = Vec::new();
+        if !self.check(&TokenKind::RightBrace) {
+            loop {
+                if self.check(&TokenKind::DotDot) {
+                    self.advance();
+                    self.skip_newlines();
+                    break;
+                }
+                fields.push(self.parse_field_pattern()?);
+                self.skip_newlines();
+                if !self.check(&TokenKind::Comma) {
+                    break;
+                }
+                self.advance();
+                self.skip_newlines();
+            }
+        }
+        let close = self.consume(TokenKind::RightBrace, "'}' to close struct variant pattern")?;
+        Ok((fields, close.span))
     }
 
     /// Parse one `field` (shorthand → binds `field`) or `field: sub_pattern` entry of

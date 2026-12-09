@@ -10,10 +10,16 @@
 use neuro_hir::{HirExpr, HirMatchBinding, HirMatchTest, HirStmt};
 
 use crate::codegen::context::CodegenContext;
-use crate::codegen::drops::{UNBOUND_TEMPORARY, is_pure_place};
+use crate::codegen::drops::{UNBOUND_TEMPORARY, is_fresh_value, is_pure_place};
 use crate::codegen::expressions::matches::ArmOwnership;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
+
+/// The drop flags a statement cleared to take a place's value, each with what it held.
+type Disowned<'ctx> = Vec<(
+    inkwell::values::PointerValue<'ctx>,
+    inkwell::values::IntValue<'ctx>,
+)>;
 
 impl<'ctx> CodegenContext<'ctx> {
     /// Lower a `val-else` statement, leaving the builder positioned in its success
@@ -52,10 +58,30 @@ impl<'ctx> CodegenContext<'ctx> {
         )?;
 
         self.builder.position_at_end(ok_bb);
-        let ownership = self.taken_ownership(scrutinee, &scrut_sem, !bindings.is_empty())?;
+        let (ownership, disowned) =
+            self.taken_ownership(scrutinee, &scrut_sem, !bindings.is_empty())?;
         // Deliberately not restored: these bindings belong to the enclosing block and
         // must stay visible to every statement after this one.
         let _ = self.bind_arm(bindings, scrut_alloca, &scrut_sem, ownership)?;
+        // What the bindings leave of a value the statement took over is released here,
+        // as a `match` arm releases it: a place it disowned, or a temporary.
+        let owned = if !disowned.is_empty() {
+            let mut all = self.context.bool_type().const_int(1, false);
+            for (_, owned) in &disowned {
+                all = self.builder.build_and(all, *owned, "valelse.owned.all")?;
+            }
+            Some(all)
+        } else if !self.shares_on_copy(scrut_sem.referent())
+            && is_fresh_value(scrutinee)
+            && self.pool_depth == 0
+        {
+            Some(self.context.bool_type().const_int(1, false))
+        } else {
+            None
+        };
+        if let Some(owned) = owned {
+            self.release_remainder(owned, scrut_alloca, &scrut_sem, test, bindings)?;
+        }
         Ok(())
     }
 
@@ -76,7 +102,7 @@ impl<'ctx> CodegenContext<'ctx> {
             None => &[],
         };
         let temporary = !is_pure_place(scrutinee);
-        let ownership = self.taken_ownership(scrutinee, scrut_sem, else_binding.is_some())?;
+        let (ownership, _) = self.taken_ownership(scrutinee, scrut_sem, else_binding.is_some())?;
 
         self.push_drop_scope();
         let saved = self.bind_arm(bound, scrut_alloca, scrut_sem, ownership)?;
@@ -104,23 +130,22 @@ impl<'ctx> CodegenContext<'ctx> {
     /// something is bound it gives up what it holds, as a `match` scrutinee does;
     /// otherwise its scope still releases the payload once the binding has moved it on.
     /// A value whose only owners are function values is copied, and the bindings take
-    /// counts of their own.
+    /// counts of their own. Also returns the drop flags it cleared, each with what it held.
     fn taken_ownership(
         &mut self,
         scrutinee: &HirExpr,
         scrut_sem: &Type,
         binds: bool,
-    ) -> CodegenResult<ArmOwnership> {
+    ) -> CodegenResult<(ArmOwnership, Disowned<'ctx>)> {
         if !is_pure_place(scrutinee) {
-            return Ok(ArmOwnership::Arm { shares: false });
+            return Ok((ArmOwnership::Arm { shares: false }, Vec::new()));
         }
         let disowned = if binds && !self.shares_on_copy(scrut_sem.referent()) {
             self.mark_held_moved_for_drop(scrutinee)?
         } else {
             Vec::new()
         };
-        Ok(ArmOwnership::Arm {
-            shares: disowned.is_empty(),
-        })
+        let shares = disowned.is_empty();
+        Ok((ArmOwnership::Arm { shares }, disowned))
     }
 }

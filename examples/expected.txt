@@ -156,6 +156,7 @@ control_flow/loop_value.nr            0
 control_flow/map_iteration.nr         33
 control_flow/panic_assert.nr          7
 control_flow/pattern_matching.nr      209
+control_flow/product_patterns.nr      42
 control_flow/range_values.nr          30
 control_flow/unsafe_block.nr          24
 control_flow/val_else.nr              61
@@ -251,6 +252,7 @@ integration/ownership/transient_text.nr             86
 
 # --- integration/text_collections: strings, collections and iteration -------
 integration/text_collections/buffered_report.nr     40
+integration/text_collections/command_router.nr      41
 integration/text_collections/config_manifest.nr     80
 integration/text_collections/field_report.nr        63
 integration/text_collections/inventory_ledger.nr    249

@@ -166,3 +166,27 @@ fn a_while_val_head_without_equals_is_an_error() {
         "got: {message}"
     );
 }
+
+#[test]
+fn a_non_tail_if_val_with_else_ends_each_branch_in_unit() {
+    let body = first_fn_body(
+        "func f(o: Option<i32>) -> i32 {\n    if val Some(x) = o { x } else { 0 }\n    if val Some(x) = o { x } else { 0 }\n}",
+    );
+    let unit_last = |stmts: &[Stmt]| matches!(stmts.last(), Some(Stmt::Expr(Expr::Block { stmts, .. })) if stmts.is_empty());
+    let Stmt::Expr(discarded) = &body[0] else {
+        panic!("expected the first chain as a statement");
+    };
+    let (_, then, otherwise) = val_arms(discarded);
+    assert!(unit_last(then), "{then:?}");
+    let Expr::Block { stmts, .. } = otherwise else {
+        panic!("the else branch is a block");
+    };
+    assert!(unit_last(stmts), "{stmts:?}");
+
+    // The tail is the body's value and keeps its branches' values.
+    let Stmt::Expr(tail) = &body[1] else {
+        panic!("expected the tail chain as a statement");
+    };
+    let (_, then, _) = val_arms(tail);
+    assert!(!unit_last(then), "{then:?}");
+}

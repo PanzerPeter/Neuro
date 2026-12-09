@@ -721,6 +721,18 @@ impl Walker<'_> {
                 }
                 return Ok(());
             }
+            Pattern::Tuple { elements, .. } => {
+                for element in elements {
+                    self.pattern(element)?;
+                }
+                return Ok(());
+            }
+            Pattern::Struct { fields, .. } => {
+                for field in fields {
+                    self.pattern(&mut field.pattern)?;
+                }
+                return Ok(());
+            }
             Pattern::Enum { payload, .. } | Pattern::UnqualifiedEnum { payload, .. } => payload,
         };
         match payload {

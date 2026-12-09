@@ -146,6 +146,12 @@ Reads `.nr` files from disk; writes nothing.
   and parses as `Pattern::UnqualifiedEnum`, so it is unambiguous and an error when nothing
   in scope accounts for it. `None` is written exactly like a catch-all binding, so only the
   scope tells them apart, which is why pattern rewriting lives here rather than in the parser.
+  The same lookup settles `Name { .. }`: a variant makes it an enum pattern, any other
+  declaration a `Pattern::Struct` under the declaration's canonical name, which the checker
+  refuses when it is not a struct. `geo::Pt { .. }` parses as a variant `Pt` of an enum `geo`;
+  `module_struct` reads it as a struct pattern when `geo` is a module path declaring the type
+  `Pt`, the reading a qualified struct literal gets. A struct pattern's name is a type name site
+  like any other.
 - **A trait's default methods are supplied across modules here.** The parser injects them
   within one file's top level; a trait and an impl in different modules, or inside blocks,
   meet only once names are canonical, so `defaults.rs` copies each default body into every

@@ -319,6 +319,10 @@ impl Renamer {
                     }
                 }
             }
+            Pattern::Tuple { elements, .. } => elements.iter_mut().for_each(|p| self.pattern(p)),
+            Pattern::Struct { fields, .. } => {
+                fields.iter_mut().for_each(|f| self.pattern(&mut f.pattern));
+            }
             Pattern::Array { elements, rest, .. } => {
                 elements.iter_mut().for_each(|p| self.pattern(p));
                 if let Some(ast_types::ArrayPatternRest {

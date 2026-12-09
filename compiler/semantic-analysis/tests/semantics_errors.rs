@@ -261,13 +261,13 @@ fn error_unknown_type_name() {
 
 #[test]
 fn error_unmatchable_scrutinee_reports_once() {
-    // A `string` scrutinee is rejected up front. The literal patterns must not
-    // then be re-checked against it: doing so produced a second, nonsensical
-    // "this pattern matches a `string` but the value has type string".
+    // A float scrutinee is rejected up front. The literal patterns must not then be
+    // re-checked against it: doing so produced a second, nonsensical pattern mismatch
+    // against a type already refused.
     let source = r#"func test() -> i32 {
-        val s: string = "a"
+        val s: f64 = 1.5
         return match s {
-            "a" => 1,
+            1 => 1,
             _ => 0,
         }
     }"#;

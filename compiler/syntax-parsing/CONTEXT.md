@@ -116,8 +116,10 @@ no types.
 - **Destructuring binds**: `parse_stmt_into` detects `val`/`mut` followed by a tuple `(`, array
   `[`, or struct `Name {` pattern and routes to `parse_destructure_bind`, which binds the RHS to
   a `__destructure_N` temp and expands one projection per leaf through a parse-local
-  `DestructurePattern` (supporting `_` wildcards and nesting). Struct shorthand fields become
-  `FieldAccess` binds; array elements become `Index` binds. A trailing rest expands to
+  `DestructurePattern` (supporting `_` wildcards and nesting). A struct field is a shorthand
+  binding or `field: pattern`, and a closing `..` is accepted; each becomes a `FieldAccess`
+  projection. Array elements become `Index` binds. A head the destructuring grammar refuses
+  (`P { x: 0, y }`, a literal inside) is read again as a `val-else` before its error is reported. A trailing rest expands to
   `Expr::ArrayRest { exact: false }`, and a rest-less array pattern adds a discarded
   `ArrayRest { exact: true }` as an arity assertion.
 - **Struct literal shorthand and functional update**: a field with no `: value` desugars to
@@ -147,7 +149,12 @@ no types.
   the chain the `_` arm (or the `else` of the plain `if` before it), nested through `nested()`
   so a long chain hits the depth limit instead of the stack. A chain with no final `else` is
   unit, as an `if` is: each branch whose last statement is a value gets an empty-block tail, or
-  the `match` arms would have to agree. `while val P = e { B }` becomes
+  the `match` arms would have to agree. A chain with an `else` that is not its block's tail is a
+  statement whose value is unused, so `parse_block` gives each of its branches the same tail,
+  through `else if val` links and the plain `if` chains around them (`discard_if_val_value`):
+  its branches may then differ in type, as a plain `if` statement's may. The parser keeps the
+  spans of the `match`es it built for `if val` (`if_val_matches`) to tell them from a `match`
+  the user wrote, whose arms still agree. `while val P = e { B }` becomes
   `while (true) { match e { P => { B }, _ => break } }`: a `while` so `break` still carries no
   value, and `(true)` because the bare literal is what `prefer_loop_over_while_true` flags.
 
@@ -447,12 +454,17 @@ written and resolves nothing: matching a label to a parameter needs the callee, 
   `OneElementTuple`: there is no one-element tuple, so the value is written as itself.
 - **Match.** `parse_match_expr` parses the scrutinee with struct literals suppressed, then arms of
   the form `pattern ('|' pattern)* ('if' guard)? '=>' body`. `parse_pattern` reads
-  wildcard / binding / `name @ pattern` / literal / range / array / `E::V` variant patterns with
-  `(tuple)` or `{ named, .. }` payloads; `parse_array_match_pattern` keeps a rest last, as the
+  wildcard / binding / `name @ pattern` / literal (a plain string included) / range / array /
+  tuple / `E::V` variant patterns with `(tuple)` or `{ named, .. }` payloads. A tuple pattern
+  has zero (`()`, the unit value) or at least two elements: `(p)` and `(p,)` are refused, since
+  patterns have no grouping parentheses; `parse_array_match_pattern` keeps a rest last, as the
   destructuring form does, and `|` stays at the arm, so it never nests. A leading `-` on a numeric literal and the `..` / `..=` range forms are handled in
   `parse_pattern_literal`. A bare identifier followed by `(` or `{` becomes
-  `Pattern::UnqualifiedEnum`, sharing the payload parser with the qualified form; a bare `None`
-  stays `Pattern::Binding`, since nothing at parse time tells the two apart.
+  `Pattern::UnqualifiedEnum`, sharing the payload parser with the qualified form; module
+  resolution turns `Name { .. }` into a struct pattern when `Name` is not a variant.
+  `Self { .. }` is a `Pattern::Struct` from the start, its name renamed with every other
+  `Self`. A bare
+  `None` stays `Pattern::Binding`, since nothing at parse time tells the two apart.
 - **String interpolation.** `parser/interpolation.rs` turns the lexer's text/hole chunks into
   `Expr::InterpString`: each hole's raw source is re-lexed, its token spans shifted onto absolute
   file coordinates, and parsed by a nested `Parser` at `Precedence::Lowest`, so a hole may hold a

@@ -212,10 +212,11 @@ something, the value a `move` closure takes over. The value's `ty` is the ordina
 
 **Match arms are fully resolved, so backends need no pattern logic.** `HirExprKind::Match
 { scrutinee, arms }` carries `HirMatchArm { tests, bindings, guard, body }`.
-`HirMatchTest::{Wildcard, Never, Tag, IntEq, IntRange, SliceLen}` are the leaf tests (an exclusive
+`HirMatchTest::{Wildcard, Never, Tag, IntEq, IntRange, SliceLen, StrEq}` are the leaf tests (an exclusive
 `a..b` is pre-normalized to `a..=b-1`). `All` is a conjunction a backend must stop at the first
 failure of, and `Part { step, test }` applies a test to the part of the value one
-`HirPatternStep::{EnumPayload, Element, Rest, Deref}` reaches. `tests` holds the arm's
+`HirPatternStep::{EnumPayload, Element, Rest, Deref, Field}` reaches (`Field` is a tuple's or
+struct's field by declaration index). `tests` holds the arm's
 alternatives. `HirMatchBinding { name, ty, paths }` has one path of steps per alternative, an empty
 path being the whole scrutinee, so an arm's names and types are stated once and the alternatives
 cannot disagree. No exhaustiveness reasoning reaches a backend.

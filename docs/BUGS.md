@@ -319,36 +319,6 @@ above.
 `build_expression`, so fusion has nothing to do; or leave `linalg-fuse-elementwise-ops` out of the
 pipeline for checked bodies, which costs a buffer per operation but stays linear.
 
-## BUG-163: a `()` pattern does not parse
-
-- **Status**: open, confirmed
-- **Area**: `syntax-parsing` (patterns)
-- **Severity**: minor. Valid source is refused, and `_` is a workaround
-
-**Minimal repro**
-
-```neuro
-func run() -> Result<(), i32> { Ok(()) }
-
-func main() -> i32 {
-    match run() {
-        Ok(()) => 0,
-        Err(code) => code
-    }
-}
-```
-
-Expected: exit code 0. Observed: `unexpected token LeftParen, expected a literal or variant
-pattern` at the inner `(`. `()` is the unit type's one value, so a pattern spelled `()` that
-matches it is the natural reading. The pattern rules have no tuple pattern and no parenthesized
-pattern in a `match`, so the form needs a rule in the specification before it needs code.
-
-**Workaround**: write `Ok(_)`.
-
-**Fix sketch**: state `()` as a pattern that matches the unit value, then parse it as one (no
-literal stands for `()` today, so it needs a pattern form of its own in the AST, the checker and
-both lowerings), and let exhaustiveness count it as covering `()`.
-
 ## BUG-159: a trailing comma on one line is accepted in some lists and refused in others
 
 - **Status**: open, confirmed

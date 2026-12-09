@@ -136,8 +136,9 @@ impl BodyEmitter<'_> {
             HirMatchTest::Tag { .. } | HirMatchTest::All(_) | HirMatchTest::Part { .. } => {
                 return Err(Refused::new(span, "a `match` on an enum"));
             }
-            HirMatchTest::SliceLen { .. } => {
-                return Err(Refused::new(span, "a `match` on a slice"));
+            // `match_value` refuses a non-scalar scrutinee before any test is read.
+            HirMatchTest::SliceLen { .. } | HirMatchTest::StrEq { .. } => {
+                return Err(Refused::new(span, "a `match` on a non-scalar"));
             }
         })
     }

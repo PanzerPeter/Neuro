@@ -60,7 +60,17 @@ impl Parser {
         out: &mut Vec<Stmt>,
     ) -> ParseResult<()> {
         let opening = self.current;
-        let pattern = self.parse_top_pattern()?;
+        // A refutable head (`val P { x: 0, y } = p else ...`) is outside the destructuring
+        // grammar: read it again as a `val-else` before reporting the first reading's error.
+        let pattern = match self.parse_top_pattern() {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.current = opening;
+                let stmt = self.parse_val_else(start_span).map_err(|_| error)?;
+                out.push(stmt);
+                return Ok(());
+            }
+        };
         self.skip_newlines();
         self.consume(TokenKind::Equal, "'=' in destructuring binding")?;
         self.skip_newlines();
@@ -151,9 +161,10 @@ impl Parser {
         Ok(DestructurePattern::Tuple(subs))
     }
 
-    /// Parse a struct pattern `Name { field, field, ... }`. Each field is a
-    /// shorthand binding: `Point { x, y }` binds `x` and `y` to the matching fields.
-    /// The cursor sits on the type-name identifier.
+    /// Parse a struct pattern `Name { field, field: pattern, .. }`. A shorthand field
+    /// binds its own name; `field: pattern` matches the field against a sub-pattern, and a
+    /// closing `..` says unlisted fields are skipped, as they are without it. The cursor
+    /// sits on the type-name identifier.
     pub(super) fn parse_struct_pattern(&mut self) -> ParseResult<DestructurePattern> {
         let name_token = self.consume(TokenKind::Identifier(String::new()), "struct type name")?;
         if !matches!(name_token.kind, TokenKind::Identifier(_)) {
@@ -165,23 +176,28 @@ impl Parser {
         }
         self.consume(TokenKind::LeftBrace, "'{' to open struct pattern")?;
         let mut fields = Vec::new();
+        let mut skips_rest = false;
         loop {
             self.skip_newlines();
             if self.check(&TokenKind::RightBrace) {
                 break;
             }
-            let field = self.consume(TokenKind::Identifier(String::new()), "struct field name")?;
-            let TokenKind::Identifier(field_name) = field.kind else {
-                return Err(ParseError::UnexpectedToken {
-                    found: field.kind,
-                    expected: "struct field name".to_string(),
-                    span: field.span,
-                });
+            if self.check(&TokenKind::DotDot) {
+                self.advance();
+                self.skip_newlines();
+                skips_rest = true;
+                break;
+            }
+            let field = self.consume_identifier("struct field name")?;
+            self.skip_newlines();
+            let pattern = if self.check(&TokenKind::Colon) {
+                self.advance();
+                self.skip_newlines();
+                self.parse_pattern_element()?
+            } else {
+                DestructurePattern::Bind(field.clone())
             };
-            fields.push(Identifier {
-                name: field_name,
-                span: field.span,
-            });
+            fields.push((field, pattern));
             self.skip_newlines();
             if !self.check(&TokenKind::Comma) {
                 break;
@@ -189,7 +205,7 @@ impl Parser {
             self.advance();
         }
         let close = self.consume(TokenKind::RightBrace, "'}' to close struct pattern")?;
-        if fields.is_empty() {
+        if fields.is_empty() && !skips_rest {
             return Err(ParseError::UnexpectedToken {
                 found: TokenKind::RightBrace,
                 expected: "at least one field in a struct pattern `Name { field, ... }`"
@@ -343,19 +359,13 @@ impl Parser {
                 }
             }
             DestructurePattern::Struct { fields } => {
-                for field in fields {
+                for (field, sub) in fields {
                     let access_field = Expr::FieldAccess {
                         object: Box::new(access.clone()),
                         field: field.clone(),
                         span,
                     };
-                    out.push(Stmt::VarDecl {
-                        name: field.clone(),
-                        ty: None,
-                        init: Some(access_field),
-                        mutable,
-                        span,
-                    });
+                    self.expand_pattern(sub, access_field, mutable, span, out);
                 }
             }
             DestructurePattern::Array(elems) => {

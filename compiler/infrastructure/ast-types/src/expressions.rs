@@ -410,6 +410,17 @@ pub enum Pattern {
         rest: Option<ArrayPatternRest>,
         span: Span,
     },
+    /// A tuple pattern `(0, b)`, or `()` for the unit value when `elements` is empty.
+    Tuple { elements: Vec<Pattern>, span: Span },
+    /// A struct pattern `Point { x: 0, y }`. The parser cannot tell `Name { .. }` from a
+    /// variant pattern, so it arrives as [`Pattern::UnqualifiedEnum`], and module
+    /// resolution rewrites it to this when `name` is a declaration rather than a variant.
+    /// Unlisted fields match anything.
+    Struct {
+        name: Identifier,
+        fields: Vec<FieldPattern>,
+        span: Span,
+    },
 }
 
 /// The trailing `..` / `..name` of an array pattern.
@@ -433,7 +444,8 @@ pub enum EnumPatternPayload {
     Struct(Vec<FieldPattern>),
 }
 
-/// One `field: sub_pattern` (or shorthand `field`) entry of a struct-variant pattern.
+/// One `field: sub_pattern` (or shorthand `field`) entry of a struct or struct-variant
+/// pattern.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldPattern {
     pub field: Identifier,
@@ -453,6 +465,8 @@ impl Pattern {
             Pattern::UnqualifiedEnum { span, .. } => *span,
             Pattern::At { span, .. } => *span,
             Pattern::Array { span, .. } => *span,
+            Pattern::Tuple { span, .. } => *span,
+            Pattern::Struct { span, .. } => *span,
         }
     }
 
@@ -478,6 +492,16 @@ impl Pattern {
                 }
                 if let Some(ident) = rest.as_ref().and_then(|r| r.binding.as_ref()) {
                     names.push(ident.name.clone());
+                }
+            }
+            Pattern::Tuple { elements, .. } => {
+                for element in elements {
+                    element.collect_binding_names(names);
+                }
+            }
+            Pattern::Struct { fields, .. } => {
+                for field in fields {
+                    field.pattern.collect_binding_names(names);
                 }
             }
             Pattern::Enum { payload, .. } | Pattern::UnqualifiedEnum { payload, .. } => {

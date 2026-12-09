@@ -560,12 +560,12 @@ fn diagnostics_name_what_a_pattern_leaves_out() {
             "array pattern binds 1 element(s) but the array has 2",
         ),
         (
-            "func f(o: Option<string>) -> i32 { match o { Some(\"x\") => 1, _ => 0 } }",
-            "a pattern cannot test a string value",
+            "func f(o: Option<f64>) -> i32 { match o { Some(1.5) => 1, _ => 0 } }",
+            "a pattern cannot test a f64 value",
         ),
         (
-            "func f(p: (i32, i32)) -> i32 { match p { _ => 1 } }",
-            "cannot match on a value of type (i32, i32)",
+            "func f(p: (i32, bool)) -> i32 { match p { (0, _) => 1, (_, true) => 2 } }",
+            "no arm matches `(_, false)`",
         ),
     ];
     for (i, (body, want)) in cases.iter().enumerate() {

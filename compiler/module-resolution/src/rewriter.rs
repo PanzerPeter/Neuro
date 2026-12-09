@@ -309,22 +309,93 @@ impl Resolver<'_> {
                 payload,
                 span,
             } => {
-                let Some(Binding::Variant(owner, name)) = self.lookup(&variant.name) else {
-                    return Err(ModuleError::UnimportedVariant {
-                        variant: variant.name.clone(),
-                        from: self.graph.display(self.from).to_string(),
-                    });
+                let (owner, name) = match (self.lookup(&variant.name), &*payload) {
+                    (Some(Binding::Variant(owner, name)), _) => (owner, name),
+                    // `Point { x, .. }` names a declaration, not a variant: a struct
+                    // pattern. The checker refuses a name that is not a struct.
+                    (Some(Binding::Item(item)), EnumPatternPayload::Struct(fields)) => {
+                        *pattern = Pattern::Struct {
+                            name: Identifier {
+                                name: item,
+                                span: variant.span,
+                            },
+                            fields: fields.clone(),
+                            span: *span,
+                        };
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(ModuleError::UnimportedVariant {
+                            variant: variant.name.clone(),
+                            from: self.graph.display(self.from).to_string(),
+                        });
+                    }
                 };
                 *pattern = enum_pattern(owner, name, payload.clone(), *span);
                 Ok(())
             }
+            Pattern::Enum {
+                enum_name,
+                variant,
+                payload: EnumPatternPayload::Struct(fields),
+                span,
+            } => match self.module_struct(enum_name, variant)? {
+                Some(canonical) => {
+                    *pattern = Pattern::Struct {
+                        name: Identifier {
+                            name: canonical,
+                            span: variant.span,
+                        },
+                        fields: fields.clone(),
+                        span: *span,
+                    };
+                    Ok(())
+                }
+                None => self.site(Site::TypeName(enum_name)),
+            },
             Pattern::Enum { enum_name, .. } => self.site(Site::TypeName(enum_name)),
             Pattern::Wildcard(_)
             | Pattern::Literal(_, _)
             | Pattern::Range { .. }
             | Pattern::At { .. }
-            | Pattern::Array { .. } => Ok(()),
+            | Pattern::Array { .. }
+            | Pattern::Tuple { .. } => Ok(()),
+            Pattern::Struct { name, .. } => self.site(Site::TypeName(name)),
         }
+    }
+}
+
+impl Resolver<'_> {
+    /// The canonical name of the struct `module::Name` names, when `path` is a module path
+    /// and `name` a type it declares: `geo::Point { x, .. }` parses as the variant `Point` of
+    /// an enum `geo`, the same reading a qualified struct literal gets until its qualifier is
+    /// known to be a module.
+    fn module_struct(
+        &self,
+        path: &Identifier,
+        name: &Identifier,
+    ) -> Result<Option<String>, ModuleError> {
+        let segments = split_segments(&path.name);
+        let start = match self.lookup(&segments[0]) {
+            Some(Binding::Module(module)) => Some(module),
+            None => self.graph.resolve_head(self.from, None, &segments[0]),
+            Some(_) => None,
+        };
+        let Some(mut module) = start else {
+            return Ok(None);
+        };
+        for segment in &segments[1..] {
+            match self.graph.resolve_child(module, segment) {
+                Some(child) => module = child,
+                None => return Ok(None),
+            }
+        }
+        if !self.graph.declares_type(module, &name.name) {
+            return Ok(None);
+        }
+        self.graph.check_block_reachable(self.from, module)?;
+        self.graph.check_visible(self.from, module, &name.name)?;
+        Ok(Some(self.graph.canonical_through(module, &name.name)))
     }
 }
 

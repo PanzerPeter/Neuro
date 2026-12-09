@@ -228,9 +228,16 @@ fn rename_self_in_pattern(pattern: &mut Pattern, resolved: &HashMap<String, Type
         }
         Pattern::UnqualifiedEnum { payload, .. } => payload,
         Pattern::At { pattern, .. } => return rename_self_in_pattern(pattern, resolved),
-        Pattern::Array { elements, .. } => {
+        Pattern::Array { elements, .. } | Pattern::Tuple { elements, .. } => {
             for element in elements {
                 rename_self_in_pattern(element, resolved);
+            }
+            return;
+        }
+        Pattern::Struct { name, fields, .. } => {
+            rename_self(name, resolved);
+            for field in fields {
+                rename_self_in_pattern(&mut field.pattern, resolved);
             }
             return;
         }

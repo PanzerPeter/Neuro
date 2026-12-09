@@ -124,6 +124,7 @@ mod operators;
 mod option_result;
 mod option_result_methods;
 mod panic_runtime;
+mod pattern_completion;
 mod pattern_matching;
 mod pipeline_operator;
 mod place_expressions;

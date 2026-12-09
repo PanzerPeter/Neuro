@@ -504,6 +504,8 @@ pub enum HirMatchTest {
     IntRange { lo: i64, hi: i64 },
     /// A slice has exactly `len` elements, or at least that many when not `exact`.
     SliceLen { len: u64, exact: bool },
+    /// A `string` holds exactly the bytes of `value`.
+    StrEq { value: String },
     /// Every test holds. Backends stop at the first failure: a later test reads a part
     /// an earlier one proved exists, and any other variant's payload bytes are undefined.
     All(Vec<HirMatchTest>),
@@ -550,6 +552,8 @@ pub enum HirPatternStep {
     Rest { start: u64, ty: HirType },
     /// The referent of a borrow.
     Deref { ty: HirType },
+    /// Field `index`, in declaration order, of a tuple or struct value.
+    Field { index: usize, ty: HirType },
 }
 
 /// One axis of a tensor index, resolved against the receiver's shape.

@@ -26,6 +26,9 @@ enum Cover {
         index: usize,
         fields: Vec<Cover>,
     },
+    /// A tuple or struct pattern: the one constructor of its type, a cover per field in
+    /// declaration order.
+    Product(Vec<Cover>),
     /// An array pattern: `prefix` elements, then anything when `open`.
     Seq {
         prefix: Vec<Cover>,
@@ -94,7 +97,7 @@ impl TypeChecker {
                 }
             }
             Type::Bool => "not all `bool` values are handled".to_string(),
-            Type::Array { .. } | Type::Reference { .. } => {
+            Type::Array { .. } | Type::Reference { .. } | Type::Tuple(_) | Type::Struct(_) => {
                 format!("no arm matches `{witness}`")
             }
             // Integers and `char` have too many values to enumerate; they require a
@@ -116,6 +119,36 @@ impl TypeChecker {
             Pattern::Enum {
                 variant, payload, ..
             } => self.variant_cover(&variant.name, payload, ty),
+            // `()` is the unit type's one value.
+            Pattern::Tuple { elements, .. } if elements.is_empty() => Cover::Any,
+            Pattern::Tuple { elements, .. } => {
+                let Type::Tuple(tys) = ty.referent() else {
+                    return Cover::Opaque;
+                };
+                Cover::Product(
+                    elements
+                        .iter()
+                        .zip(tys)
+                        .map(|(element, element_ty)| self.cover_of(element, element_ty))
+                        .collect(),
+                )
+            }
+            Pattern::Struct { fields, .. } => {
+                let Some(declared) = self.product_fields(ty) else {
+                    return Cover::Opaque;
+                };
+                Cover::Product(
+                    declared
+                        .iter()
+                        .map(|(field_name, field_ty)| {
+                            fields
+                                .iter()
+                                .find(|fp| fp.field.name == *field_name)
+                                .map_or(Cover::Any, |fp| self.cover_of(&fp.pattern, field_ty))
+                        })
+                        .collect(),
+                )
+            }
             Pattern::Array { elements, rest, .. } => {
                 let Some(element) = sequence_element(ty) else {
                     return Cover::Opaque;
@@ -125,6 +158,21 @@ impl TypeChecker {
                     open: rest.is_some(),
                 }
             }
+        }
+    }
+
+    /// The fields of the tuple or struct `ty` in declaration order: a tuple's are named by
+    /// position.
+    fn product_fields(&self, ty: &Type) -> Option<Vec<(String, Type)>> {
+        match ty.referent() {
+            Type::Tuple(tys) => Some(
+                tys.iter()
+                    .enumerate()
+                    .map(|(i, ty)| (i.to_string(), ty.clone()))
+                    .collect(),
+            ),
+            Type::Struct(name) => self.struct_defs.get(name).cloned(),
+            _ => None,
         }
     }
 
@@ -186,6 +234,10 @@ impl<'c> Search<'c> {
                 self.seq_witness(rows, element, fixed, rest)
             }
             Type::Slice(element) => self.seq_witness(rows, element, None, rest),
+            Type::Tuple(_) | Type::Struct(_) => match checker.product_fields(head) {
+                Some(fields) => self.product_witness(rows, head.referent(), &fields, rest),
+                None => self.default_witness(rows, rest, "_".to_string()),
+            },
             _ => self.default_witness(rows, rest, "_".to_string()),
         }
     }
@@ -252,6 +304,52 @@ impl<'c> Search<'c> {
             }
         }
         None
+    }
+
+    /// A tuple or struct has one constructor, so its column splits into its fields.
+    fn product_witness<'p>(
+        &mut self,
+        rows: &[Row<'p>],
+        ty: &Type,
+        fields: &[(String, Type)],
+        rest: &[Type],
+    ) -> Option<Vec<String>> {
+        let specialized: Vec<Row<'p>> = rows
+            .iter()
+            .filter_map(|row| match row[0] {
+                Cover::Product(covers) => {
+                    Some(covers.iter().chain(row[1..].iter().copied()).collect())
+                }
+                Cover::Any => {
+                    let wild = std::iter::repeat_n(&ANY, fields.len());
+                    Some(wild.chain(row[1..].iter().copied()).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        let tys: Vec<Type> = fields
+            .iter()
+            .map(|(_, ty)| ty.clone())
+            .chain(rest.iter().cloned())
+            .collect();
+        let mut witness = self.witness(&specialized, &tys)?;
+        let tail = witness.split_off(fields.len());
+        let head = match ty {
+            Type::Struct(name) => {
+                let base = self
+                    .checker
+                    .instance_parts(name)
+                    .map_or_else(|| name.clone(), |(base, _)| base);
+                let named: Vec<String> = fields
+                    .iter()
+                    .zip(&witness)
+                    .map(|((field, _), value)| format!("{field}: {value}"))
+                    .collect();
+                format!("{base} {{ {} }}", named.join(", "))
+            }
+            _ => format!("({})", witness.join(", ")),
+        };
+        Some(std::iter::once(head).chain(tail).collect())
     }
 
     fn bool_witness<'p>(&mut self, rows: &[Row<'p>], rest: &[Type]) -> Option<Vec<String>> {

@@ -56,6 +56,9 @@ pub(crate) struct Parser {
     pub(super) lifetime_scope: Vec<String>,
     /// How many lifetimes have been named in type position so far, `'_` left out.
     pub(super) named_lifetimes: usize,
+    /// The spans of the `match` expressions `if val` chains parsed to. A block reads it to
+    /// find a chain whose value its position discards: see [`Parser::parse_block`].
+    pub(super) if_val_matches: std::collections::HashSet<Span>,
 }
 
 impl Parser {
@@ -69,6 +72,7 @@ impl Parser {
             destructure_counter: 0,
             lifetime_scope: Vec::new(),
             named_lifetimes: 0,
+            if_val_matches: std::collections::HashSet::new(),
         }
     }
 

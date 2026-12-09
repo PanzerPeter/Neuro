@@ -1644,7 +1644,7 @@ pub enum TypeError {
     NonExhaustiveMatch { reason: String, span: Span },
 
     #[error(
-        "cannot match on a value of type {ty}: `match` supports enums, integers, `char`, `bool`, arrays and borrowed slices"
+        "cannot match on a value of type {ty}: `match` supports enums, integers, `char`, `bool`, `string`, tuples, structs, arrays and borrowed slices"
     )]
     UnsupportedMatchScrutinee { ty: Type, span: Span },
 

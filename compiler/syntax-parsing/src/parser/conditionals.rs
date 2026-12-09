@@ -184,6 +184,7 @@ impl Parser {
             otherwise,
             start_span.merge(end_span),
         );
+        self.if_val_matches.insert(matched.span());
         Ok(IfChain {
             shape: IfShape::Match(matched),
             has_else,
@@ -239,6 +240,43 @@ impl Parser {
         self.skip_newlines();
         let scrutinee = self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?;
         Ok((pattern, scrutinee))
+    }
+
+    /// Make the `if val` chains in `stmt`, a statement whose value is unused, unit: a
+    /// chain written there may have branches of different types, as a plain `if`
+    /// statement may. Each branch of such a chain ends in `{}`, and a chain ending
+    /// a branch of one is a statement too, so it is visited in turn. A `match` the user
+    /// wrote keeps its rule that the arms agree.
+    pub(super) fn discard_if_val_value(&self, stmt: &mut Stmt) {
+        match stmt {
+            Stmt::If {
+                then_block,
+                else_if_blocks,
+                else_block,
+                ..
+            } => {
+                let branches = std::iter::once(then_block)
+                    .chain(else_if_blocks.iter_mut().map(|(_, block)| block))
+                    .chain(else_block.iter_mut());
+                for block in branches {
+                    if let Some(last) = block.last_mut() {
+                        self.discard_if_val_value(last);
+                    }
+                }
+            }
+            Stmt::Expr(Expr::Match { arms, span, .. }) if self.if_val_matches.contains(span) => {
+                for arm in arms {
+                    let Expr::Block { stmts, span } = arm.body.as_mut() else {
+                        continue;
+                    };
+                    if let Some(last) = stmts.last_mut() {
+                        self.discard_if_val_value(last);
+                    }
+                    unit_tail(stmts, *span);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A statement `if` skips every newline after a block. An expression `if` skips them
