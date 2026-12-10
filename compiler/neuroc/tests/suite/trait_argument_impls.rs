@@ -103,13 +103,16 @@ func main() -> i32 {
     val b = a + W { v: 2, t: false }
     val c = a + 5
     val d = W { v: 3, t: 1.5 } + 1
-    return b.v * 100 + c.v + d.v * 1000
+    if b.v != 3 { return 1 }
+    if c.v != 11 { return 2 }
+    if d.v != 5 { return 3 }
+    return 0
 }
 "#;
     let exit = test
         .compile_and_run("trait_args_generic.nr", source)
         .expect("compile/run failed");
-    assert_eq!(exit, 5311 % 256);
+    assert_eq!(exit, 0);
 }
 
 #[test]

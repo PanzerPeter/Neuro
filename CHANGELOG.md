@@ -11,6 +11,13 @@ means.
 
 ## [Unreleased]
 
+## [5.75.3] - 2026-12-10
+
+### Fixed
+
+- The generic-impl operator test no longer depends on 8-bit exit-code truncation, which made it
+  fail on Windows where the full 32-bit code comes back.
+
 ## [5.75.2] - 2026-12-10
 
 ### Changed
