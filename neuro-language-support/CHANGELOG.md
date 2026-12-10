@@ -1,0 +1,25 @@
+# Changelog
+
+Changes to the Neuro Language Support extension. Grammar updates that follow a language change are
+listed in the [Neuro changelog](https://github.com/PanzerPeter/Neuro/blob/main/CHANGELOG.md).
+
+## 1.4.0
+
+### Added
+
+- Diagnostics from `neuroc check` when a `.nr` file is opened or saved, in the editor and the
+  Problems panel. Errors in imported modules appear in those files, and a use-after-move error
+  links to where the value was moved.
+- Outline, breadcrumbs and Go to Symbol for functions, structs, enums, traits, impl blocks, type
+  aliases, constants and inline modules.
+- Completion for keywords, types, traits, builtins, prelude constants and attribute names.
+- Snippets for common declarations and control flow.
+- Commands to run, test and check the active file, with a Run lens above `main`, a Run tests lens
+  above the first `@test`, and buttons in the editor title bar.
+- A `$neuroc` problem matcher for user tasks.
+- Settings: `neuro.compilerPath`, `neuro.checkOnSave`, `neuro.runArgs`, `neuro.testArgs`.
+- A file icon for `.nr` files and a Marketplace icon.
+
+### Changed
+
+- The README is written for the Marketplace page, with links that work outside the repository.

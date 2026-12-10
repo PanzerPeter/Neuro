@@ -1,0 +1,193 @@
+{
+  "main": {
+    "prefix": "main",
+    "description": "Program entry point; its return value is the exit code",
+    "body": [
+      "func main() -> i32 {",
+      "\t$0",
+      "\treturn 0",
+      "}"
+    ]
+  },
+  "func": {
+    "prefix": "func",
+    "description": "Function",
+    "body": [
+      "func ${1:name}(${2:x}: ${3:i32}) -> ${4:i32} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "method": {
+    "prefix": "fself",
+    "description": "Method borrowing self",
+    "body": [
+      "func ${1:name}(&${2|self,mut self|}) -> ${3:i32} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "struct": {
+    "prefix": "struct",
+    "description": "Struct",
+    "body": [
+      "struct ${1:Name} {",
+      "\t${2:field}: ${3:i32},",
+      "}"
+    ]
+  },
+  "enum": {
+    "prefix": "enum",
+    "description": "Enum",
+    "body": [
+      "enum ${1:Name} {",
+      "\t${2:First},",
+      "\t${3:Second}(${4:i32}),",
+      "}"
+    ]
+  },
+  "trait": {
+    "prefix": "trait",
+    "description": "Trait",
+    "body": [
+      "trait ${1:Name} {",
+      "\tfunc ${2:method}(&self) -> ${3:i32}",
+      "}"
+    ]
+  },
+  "impl": {
+    "prefix": "impl",
+    "description": "Inherent impl block",
+    "body": [
+      "impl ${1:Type} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "impl for": {
+    "prefix": "implfor",
+    "description": "Trait impl block",
+    "body": [
+      "impl ${1:Trait} for ${2:Type} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "if": {
+    "prefix": "if",
+    "description": "if block",
+    "body": [
+      "if ${1:condition} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "if else": {
+    "prefix": "ifelse",
+    "description": "if / else block",
+    "body": [
+      "if ${1:condition} {",
+      "\t$2",
+      "} else {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "for range": {
+    "prefix": "for",
+    "description": "Loop over a range",
+    "body": [
+      "for ${1:i} in ${2:0}..${3:n} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "for in": {
+    "prefix": "forin",
+    "description": "Loop over a collection",
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "while": {
+    "prefix": "while",
+    "description": "while loop",
+    "body": [
+      "while ${1:condition} {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "loop": {
+    "prefix": "loop",
+    "description": "Infinite loop",
+    "body": [
+      "loop {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "match": {
+    "prefix": "match",
+    "description": "match expression",
+    "body": [
+      "match ${1:value} {",
+      "\t${2:pattern} => ${3:result},",
+      "\t_ => ${0:other}",
+      "}"
+    ]
+  },
+  "match Option": {
+    "prefix": "matchopt",
+    "description": "match on an Option",
+    "body": [
+      "match ${1:value} {",
+      "\tSome(${2:x}) => ${3:x},",
+      "\tNone => ${0:default}",
+      "}"
+    ]
+  },
+  "match Result": {
+    "prefix": "matchres",
+    "description": "match on a Result",
+    "body": [
+      "match ${1:value} {",
+      "\tOk(${2:x}) => ${3:x},",
+      "\tErr(${4:e}) => ${0:fallback}",
+      "}"
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "description": "Test function, run by `neuroc test`",
+    "body": [
+      "@test",
+      "func ${1:name}() {",
+      "\tassert(${0:condition})",
+      "}"
+    ]
+  },
+  "derive": {
+    "prefix": "derive",
+    "description": "Derive attribute",
+    "body": [
+      "@derive(${1:Copy, Clone})"
+    ]
+  },
+  "import": {
+    "prefix": "import",
+    "description": "Import names from a module",
+    "body": [
+      "import ${1:module}::{${0:Name}}"
+    ]
+  },
+  "println": {
+    "prefix": "println",
+    "description": "Print a line, with `{expr}` interpolation",
+    "body": [
+      "println(\"${1:{${2:value}}}\")"
+    ]
+  }
+}

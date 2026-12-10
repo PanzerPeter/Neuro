@@ -1,20 +1,57 @@
 {
   "name": "neuro-language-support",
   "displayName": "Neuro Language Support",
-  "description": "Syntax highlighting and editor configuration for the Neuro programming language.",
-  "version": "1.3.9",
-  "publisher": "PanzerPeter",
+  "description": "Neuro for VS Code: syntax highlighting, compiler diagnostics, outline, completion, snippets, and run/test commands for .nr files.",
+  "version": "1.4.0",
+  "publisher": "NeuroLang",
   "license": "SEE LICENSE IN LICENSE",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#101211",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/PanzerPeter/Neuro"
+    "url": "https://github.com/PanzerPeter/Neuro",
+    "directory": "neuro-language-support"
   },
+  "bugs": {
+    "url": "https://github.com/PanzerPeter/Neuro/issues"
+  },
+  "homepage": "https://github.com/PanzerPeter/Neuro/tree/main/neuro-language-support#readme",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Snippets",
+    "Linters",
+    "Machine Learning"
   ],
+  "keywords": [
+    "neuro",
+    "nr",
+    "neuroc",
+    "tensor",
+    "gpu",
+    "machine learning",
+    "llvm",
+    "mlir",
+    "compiler"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:neuro"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace the extension does not start the compiler: no diagnostics on save and no run or test commands. Highlighting, snippets, outline and completion still work.",
+      "restrictedConfigurations": [
+        "neuro.compilerPath"
+      ]
+    }
+  },
   "contributes": {
     "languages": [
       {
@@ -26,7 +63,11 @@
         "extensions": [
           ".nr"
         ],
-        "configuration": "./language-configuration.json"
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file-light.svg",
+          "dark": "./images/file-dark.svg"
+        }
       }
     ],
     "grammars": [
@@ -35,19 +76,152 @@
         "scopeName": "source.neuro",
         "path": "./syntaxes/neuro.tmLanguage.json"
       }
+    ],
+    "snippets": [
+      {
+        "language": "neuro",
+        "path": "./snippets/neuro.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "neuro.runFile",
+        "title": "Run File",
+        "category": "Neuro",
+        "icon": "$(play)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "neuro.testFile",
+        "title": "Run Tests in File",
+        "category": "Neuro",
+        "icon": "$(beaker)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "neuro.checkFile",
+        "title": "Check File",
+        "category": "Neuro",
+        "icon": "$(check)",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "neuro.runFile",
+          "when": "resourceLangId == neuro",
+          "group": "navigation@1"
+        },
+        {
+          "command": "neuro.testFile",
+          "when": "resourceLangId == neuro",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "neuro.runFile",
+          "when": "editorLangId == neuro"
+        },
+        {
+          "command": "neuro.testFile",
+          "when": "editorLangId == neuro"
+        },
+        {
+          "command": "neuro.checkFile",
+          "when": "editorLangId == neuro"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "neuro.runFile",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId == neuro && !inDebugMode"
+      }
+    ],
+    "configuration": {
+      "title": "Neuro",
+      "properties": {
+        "neuro.compilerPath": {
+          "type": "string",
+          "default": "neuroc",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `neuroc` compiler. The default finds it on `PATH`."
+        },
+        "neuro.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run `neuroc check` when a `.nr` file is opened or saved and show its errors and warnings in the Problems panel."
+        },
+        "neuro.runArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra options for **Neuro: Run File**, placed before the file name, for example `[\"-O2\", \"--target-cpu\", \"native\"]`."
+        },
+        "neuro.testArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra options for **Neuro: Run Tests in File**, placed before the file name."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "neuro",
+        "required": [
+          "command",
+          "file"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "run",
+              "test",
+              "check",
+              "compile"
+            ],
+            "description": "The neuroc subcommand."
+          },
+          "file": {
+            "type": "string",
+            "description": "The .nr file to pass to neuroc."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "neuroc",
+        "owner": "neuro",
+        "source": "neuroc",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^(error|warning)(?:\\[[\\w-]+\\])?: (.*)$",
+            "severity": 1,
+            "message": 2
+          },
+          {
+            "regexp": "^\\s*--> (.+):(\\d+):(\\d+)$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      }
     ]
-  },
-  "keywords": [
-    "neuro",
-    "nr",
-    "language",
-    "syntax",
-    "highlighting",
-    "llvm",
-    "compiler"
-  ],
-  "bugs": {
-    "url": "https://github.com/PanzerPeter/Neuro/issues"
-  },
-  "homepage": "https://github.com/PanzerPeter/Neuro"
+  }
 }

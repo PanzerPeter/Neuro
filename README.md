@@ -334,7 +334,7 @@ MLIR GPU dialects to NVIDIA or AMD kernels. Stage by stage:
 | [Language reference](docs/README.md#language-reference) | One page per feature area, from types to modules |
 | [CLI guide](docs/guides/cli-usage.md) | Commands, flags, environment variables, interop |
 | [Compiler internals](docs/README.md#compiler-architecture) | Pipeline and one page per slice |
-| [Editor support](docs/guides/editor-support.md) | Syntax highlighting for `.nr` files |
+| [Editor support](docs/guides/editor-support.md) | VS Code extension: highlighting, diagnostics, outline, completion, run and test |
 | [DESIGN.md](DESIGN.md) | Why the language is shaped this way, and its non-goals |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
 

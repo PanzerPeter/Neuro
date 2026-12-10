@@ -11,6 +11,18 @@ means.
 
 ## [Unreleased]
 
+## [5.75.1] - 2026-12-10
+
+### Added
+
+- The VS Code extension shows `neuroc check` errors and warnings when a `.nr` file is opened or saved, including errors in imported modules and the "moved here" note of a use-after-move. It also fills the Outline view and Go to Symbol, completes keywords, types, builtins and attribute names, adds snippets, and runs or tests the active file from a lens, the title bar or `Ctrl+F5`. Settings `neuro.compilerPath`, `neuro.checkOnSave`, `neuro.runArgs` and `neuro.testArgs` control it, and a `$neuroc` problem matcher serves user tasks. The extension starts no compiler in an untrusted workspace. Its keyword and type completion is read from the grammar, so it cannot drift from the highlighting.
+
+### Changed
+
+- The extension README is written for the Marketplace page, with links that work outside the repository, and the extension has its own changelog, icon and `.nr` file icon.
+
+The VS Code extension is 1.4.0.
+
 ## [5.75.0] - 2026-12-10
 
 ### Added
