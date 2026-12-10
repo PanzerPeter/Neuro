@@ -13,7 +13,7 @@ The two backends split the work by kind. Every loop over a tensor's elements is 
 
 ## Architecture
 
-- **Dependencies**: `neuro-hir` (the HIR it lowers), `ast-types`, `shared-types`, `melior`, `mlir-sys`, `inkwell`, `thiserror`. It depends on no feature slice. `syntax-parsing` and `hir-lowering` are dev-dependencies, used by the `@kernel` tests to build HIR from source.
+- **Dependencies**: `neuro-hir` (the HIR it lowers), `ast-types`, `shared-types`, `melior`, `mlir-sys`, `inkwell`, `thiserror`, `tempfile` (the directory the embedded device math libraries are written to). It depends on no feature slice. `syntax-parsing` and `hir-lowering` are dev-dependencies, used by the `@kernel` tests to build HIR from source.
 - **Public API**: `lower_program`, `translate_to_llvm_ir`, `lower_for_link`, `lower_for_gpu`, `GpuTarget`, `Overflow`, `LinkableBodies`, `Guard`, `GuardKind`, `KernelRefusal`, `MlirError`
 - **Reached from `neuroc`** through `lower_for_link`, which every compile calls, and `lower_for_gpu`, which runs for a program with GPU code.
 
@@ -22,7 +22,7 @@ The two backends split the work by kind. Every loop over a tensor's elements is 
 ```rust
 pub fn lower_program(program: &HirProgram) -> Result<String, MlirError>;
 pub fn translate_to_llvm_ir(program: &HirProgram) -> Result<String, MlirError>;
-pub fn lower_for_link(program: &HirProgram, overflow: Overflow) -> Result<LinkableBodies, MlirError>;
+pub fn lower_for_link(program: &HirProgram, overflow: Overflow, vector_bytes: u64) -> Result<LinkableBodies, MlirError>;
 pub fn lower_for_gpu(program: &HirProgram, target: &GpuTarget, overflow: Overflow) -> Result<LinkableBodies, MlirError>;
 ```
 
@@ -46,7 +46,7 @@ Every build compiles this crate, so every build needs MLIR 23 in the same prefix
 ### Lowering rules
 
 - Free functions, `impl` methods and lifted closures become `func.func` *declarations* (empty region, private visibility, external symbols). A closure's captured-environment pointer is an implicit first parameter, as in the LLVM backend's calling convention. A method receiver lowers to a pointer parameter. Structs, enums, constants and traits carry no callable surface and are skipped.
-- HIR scalars map to MLIR scalars: `i8` to `i64`, `i1` for `bool`, `i32` for `char`, and `f16`, `bf16`, `f32`, `f64`.
+- HIR scalars map to MLIR scalars: `i8` to `i64`, `i1` for `bool`, `i32` for `char`, and `f16`, `bf16`, `f32`, `f64`. An FP8 element (`f8e4m3`, `f8e5m2`) is its byte pattern in an `i8`, which `tensor_fp8.rs` decodes and encodes.
 - A tensor maps to a ranked MLIR tensor: `Tensor<f32, [2, 3]>` is `tensor<2x3xf32>`, and a dynamic `?` axis becomes MLIR's dynamic-size sentinel. The element must map to an MLIR integer or float. An aggregate element is `MlirError::UnsupportedType`.
 - A function value maps to `!llvm.struct<(ptr, ptr)>`, the same function and environment pair the LLVM backend uses. Every other aggregate, reference or string type (tuples, enums, the standard collections, and references to them) maps to an opaque `!llvm.ptr`. A reference to a tensor is the tensor itself. A newtype maps to its inner type.
 - `void` is the empty result list in return position. Anywhere else it is `MlirError::UnsupportedType`. The unsized types (`dyn Trait`, `[T]`) reach a value position only behind the reference that already maps to a pointer.
@@ -100,7 +100,11 @@ Every one of these lowers for the host and for a GPU alike, except where noted.
 
 - **Reductions** (`.sum()`, `.mean()`, `.max()`, `.min()`): a seed and a fold, one result element per parallel point folding its run in order. Runs longer than the language's 4096 reduction lanes are folded lane by lane first, as [GPU kernels](#gpu-kernels) describes. A half-precision run is widened to `f32`, folded there, and rounded back once.
 - **Sorts** (`.sort()`, `.argsort()`, `.topk()`): on the host, each run in turn, by LSD radix (a byte a pass) for an integer run of 256 or more and by a sequential bottom-up merge otherwise; a run of dynamic length makes that choice at run time. On a GPU, a stable bottom-up merge sort, one parallel `linalg.generic` per doubling of the block width, each point placed by a binary search. Any stable sort under one comparator gives the same order, so the algorithm is never observable.
-- **Elementwise math**: the `math` dialect op of each function's name, which the CPU pipeline turns into the same LLVM intrinsics the LLVM backend calls on a scalar.
+- **Elementwise math**: the `math` dialect op of each function's name. On the host the calls reach the LLVM backend's host math library, the one a scalar call uses, so an element has the scalar's bits. A half-precision operand is widened to `f32` and the result rounded back once.
+- **Masks** (comparisons, `&` `|` `^` `~` on `bool` tensors, `.select`, `.is_nan()`): one `linalg.generic` each, with the operators' broadcasting. A float comparison is ordered, so NaN compares false. `.any()`, `.all()` and `.count()` fold the whole mask in row-major order.
+- **Positions** (`.argmax()`, `.argmin()`): one `linalg.generic` that keeps the best element and its position. A tie keeps the first position, and NaN never wins over a number.
+- **Casts** (`.cast::<U>()`): one `linalg.generic` converting each element as `as` converts a scalar, float to integer saturating with NaN as 0. FP8 decodes exactly to `f32` and encodes with one rounding to nearest even.
+- **Joins** (`Tensor::concat`, `Tensor::stack`): one `linalg.generic` with no inputs that reads the part holding each element. `.split_at` arrives as two slices.
 - **Slices and permutations**: a gather reading the source at each result position, and an input map.
 - **`.gather`**: one `linalg.generic` with no inputs whose body reads an index, checks it against the gathered axis through the status word, and reads the object only when it lies inside.
 - **`einsum`**: the matrix product's contracting shape, adding in its letters' order.
@@ -190,7 +194,7 @@ The [LLVM backend](llvm-backend.md#mlir-bodies) emits each call to such a functi
 
 The parallel loops are tiled with a bounds guard rather than a clamped extent, so blocks cover the grid and each block runs a tile of threads. The tiles fit each function's rank. For ranks 1 to 3 the innermost axis goes on thread x, 32 wide, so a warp reads contiguous memory, with 256 threads a block (`256`, `8 × 32`, `1 × 8 × 32`). Rank 4 and up, and a tensor whose outer axis is too long for grid y or z (which hold 65,535 blocks), keep a 16 × 16 tile over the first two axes, with the outermost axis on grid x. Functions that need different tilings lower as separate modules.
 
-A matrix product is two kernels, the zero fill and the contraction, whose threads each compute a block of the result ([the contraction schedule](#the-contraction-schedule)). A reduction (`.sum()`, `.mean()`, `.max()`, `.min()`) is a seed and a fold, plus a division for a mean. One thread per result element folds its run in order, which is the LLVM backend's order, so the device and host answers match exactly. A run longer than the language's 4096 reduction lanes first folds into a partials tensor, one thread per lane and per result element, each looping over its lane's run positions. The seed and fold then reduce the lanes, in the lane order every backend shares. That puts a whole-tensor `.sum()` on thousands of threads.
+A matrix product is two kernels, the zero fill and the contraction, whose threads each compute a block of the result ([the contraction schedule](#the-contraction-schedule)). A float reduction (`.sum()`, `.mean()`, `.max()`, `.min()`) folds in the language's lane order, the same on every side, so the device and host answers match bit for bit. A run of up to 4096 elements is written as 32 lane partials, one thread per lane and result element, which a second kernel combines by halving. A longer run first folds into 4096 lane partials, one thread per lane with the lane axis innermost so a warp reads contiguous memory, and those partials are then the run the 32 lanes fold. That puts a whole-tensor `.sum()` on thousands of threads. An integer reduction folds left to right, which is exact in any order.
 
 An `@` over `f16` or `bf16` operands on an NVIDIA chip from sm_80, or over FP8 operands from sm_89, runs on tensor cores instead (`tensor_mma.rs`). The body calls a hand-written kernel: blocks of 128 threads, each computing a 64 × 64 tile with `mma.sync`, staging both operands in shared memory and accumulating in `f32` registers. The language lets such a product add one step's products in whatever order the hardware uses, so its last bits may differ from the host's; on integer-valued data the two match exactly. The chip comes from `--gpu-arch`. The default, sm_60, has no tensor cores, so a default build keeps the `f32` loop. An FP8 kernel needs PTX 8.4, so below sm_100 the target is attached with `features=+ptx84`.
 
@@ -224,6 +228,7 @@ The same per-thread lowering runs the outlined operations that `linalg` cannot e
 | `LlvmVerificationFailed` | `translated LLVM module failed verification: {detail}` | the translated module is not valid LLVM IR |
 | `ModuleVerificationFailed` | `MLIR module failed verification` | the MLIR module is not valid |
 | `InvalidGpuChip` | ``unknown GPU chip `{chip}`: expected a processor LLVM 23 knows, such as `sm_80` or `gfx90a` `` | a `--gpu-arch` value LLVM does not know |
+| `DeviceLibrariesUnwritten` | `the GPU device math libraries could not be written to a temporary directory: {detail}` | the embedded libdevice or ocml bitcode could not be written out for `gpu-module-to-binary` |
 | `GpuSerializationFailed` | `GPU kernels could not be serialized; an AMD target needs ROCm installed ...` | an AMD build without ROCm's `ld.lld` |
 | `GpuBodiesNotLowered` | ``no GPU kernel for `@gpu` {names}: the GPU path lowers straight-line tensor code ...`` | a `@gpu` body outside the GPU subset, with each function's span |
 | `KernelBodiesNotLowered` | ``no GPU kernel for `@kernel` {names}`` | a `@kernel` body with a construct the kernel lowering lacks |

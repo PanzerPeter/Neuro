@@ -3,7 +3,7 @@
 Semantic analysis type-checks the merged AST and enforces the language's static rules: scopes, mutability, moves and borrows, generics and trait bounds, and the signature rules of the attributes that change how a function compiles (`@grad`, `@gpu`, `@kernel`). It runs after [argument binding](argument-binding.md) and before [HIR lowering](hir-lowering.md), and it reports almost every error a user sees.
 
 **Crate**: `compiler/semantic-analysis`
-**Entry point**: `pub fn type_check(items: &[Item]) -> Result<Vec<Warning>, Vec<TypeError>>`
+**Entry points**: `type_check(items)` for a single program, and `type_check_program(items, enclosing)`, which the driver calls: it also takes the module each inline block is written in, so a block may read the private items and fields of the modules around it.
 
 ## Overview
 
@@ -12,7 +12,7 @@ The checker validates types but does not annotate the tree. A successful run ret
 ## Architecture
 
 - **Dependencies**: `ast-types` (read-only traversal), `shared-types` (`Span`, `FormatSpec`), `thiserror`. `syntax-parsing` is a dev-dependency for the integration tests only.
-- **Public API**: `type_check`, and the `Type`, `TypeError`, `Warning` and `WarningCode` types it returns. Everything else is `pub(crate)`.
+- **Public API**: `type_check`, `type_check_program`, and the `Type`, `TypeError`, `Warning` and `WarningCode` types it returns. Everything else is `pub(crate)`.
 - **Internals**:
   - [`symbol_table.rs`](../../../compiler/semantic-analysis/src/symbol_table.rs): the scope stack. Each binding records its type, mutability and move state.
   - [`types.rs`](../../../compiler/semantic-analysis/src/types.rs): the semantic `Type`. The enum is the reference for the current set. A monomorphized generic is a distinct nominal type named after its arguments (for example `Pair<i32, f64>`), which never reaches a backend.

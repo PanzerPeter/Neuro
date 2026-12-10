@@ -494,3 +494,23 @@ fn regression_val_else_over_mismatched_scrutinee_left_bindings_undefined() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn error_binding_poisoned_by_an_earlier_error_is_not_reported_again_in_interpolation() {
+    // `z` is `Unknown` after its initializer failed; the hole reading it must not add an
+    // error naming `<error>`. The undefined name in the other hole still reports.
+    let source = r#"func test() -> i32 {
+        val z = undefined_a
+        println("{z} {undefined_b}")
+        return 0
+    }"#;
+    let items = syntax_parsing::parse(source).unwrap();
+    let errors = type_check(&items).unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|e| matches!(e, TypeError::UndefinedVariable { .. })),
+        "{errors:?}"
+    );
+}

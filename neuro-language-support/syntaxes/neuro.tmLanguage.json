@@ -559,9 +559,9 @@
       "match": "\\b\\p{Lu}[\\p{Lu}\\p{N}_]+\\b"
     },
     "namespaces": {
-      "comment": "A module path segment before `::` (`geo::Point`, `shapes::Shape::Circle`). Every module is a namespace, so this applies outside `import` too. A method turbofish (`s.parse::<i64>()`) is excluded by the lookbehind on `.`. Capitalised segments fall through to `#pascal_types`, which scopes them as types.",
+      "comment": "A module path segment before `::` (`geo::Point`, `shapes::Shape::Circle`). Every module is a namespace, so this applies outside `import` too. A turbofish (`s.parse::<i64>()`, `zeros::<f32, [2]>()`) is not a path: the lookbehind on `.` and the lookahead on `<` leave it to the call rules. Capitalised segments fall through to `#pascal_types`, which scopes them as types.",
       "name": "entity.name.namespace.neuro",
-      "match": "(?<!\\.)\\b[_\\p{Ll}][\\p{L}\\p{N}_]*(?=\\s*::)"
+      "match": "(?<!\\.)\\b[_\\p{Ll}][\\p{L}\\p{N}_]*(?=\\s*::(?!\\s*<))"
     },
     "pascal_types": {
       "comment": "Any remaining capitalised name reads as a type. This is what colours user types at every *use* site; declaration sites are handled above.",
@@ -733,9 +733,9 @@
           }
         },
         {
-          "comment": "A method turbofish `s.parse::<i64>()`. `#namespaces` skips a segment after `.`, so the method name lands here.",
+          "comment": "A turbofish call, method (`s.parse::<i64>()`) or free (`zeros::<f32, [2]>()`). `#namespaces` skips a segment followed by `::<`, so the name lands here.",
           "name": "entity.name.function.call.neuro",
-          "match": "(?<=\\.)[_\\p{L}][\\p{L}\\p{N}_]*(?=\\s*::\\s*<)"
+          "match": "\\b[_\\p{L}][\\p{L}\\p{N}_]*(?=\\s*::\\s*<)"
         }
       ]
     }

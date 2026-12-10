@@ -219,6 +219,8 @@ A `pool { }` block allocates from a bump arena, `__neuro_arena_base` and `__neur
 
 Key equality, order and hash are supplied for integers, `bool` and `string` (FNV-1a for strings, SplitMix64 for integers). Struct keys use their `{Struct}__eq`, `__lt` and `__hash` methods, or the derived versions.
 
+`Rng` is Philox 4x32-10, emitted inline at each draw from [`tensor_rng.rs`](../../../compiler/llvm-backend/src/codegen/expressions/tensor_rng.rs), with no module-wide state. A draw is a pure function of the generator's seed, stream and position, so a random fill gives element `i` the block at `position + i` and its loop carries no state. `.uniform()` and an `f64` fill at the same position give the same bits.
+
 String `slice` and `char_slice` compute a borrowed fat pointer, with bounds and UTF-8 boundary checks. `char_at` is the only byte-indexed string read, and the prelude's codepoint iterator is its one caller.
 
 ### MLIR bodies

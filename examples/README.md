@@ -139,6 +139,7 @@ the full description.
 ### Tensors
 
 - [`tensors/batched_heads.nr`](integration/tensors/batched_heads.nr): Two attention heads as one batch: `einsum` with `...` over a shape parameter, the same scores as `q @ k.t()` on a borrowed batch, batched `@` with a projection shared across heads, and a gradient that sums both heads.
+- [`tensors/causal_mask.nr`](integration/tensors/causal_mask.nr): Causal attention weights: a triangle mask and `.select` in a function generic over the float type and length, a row softmax with `keep:` reductions, `.argmax` and a counted mask, matched with tuple, struct and string patterns.
 - [`tensors/classifier_metrics.nr`](integration/tensors/classifier_metrics.nr): Evaluating a classifier over `?B` batches: `.argmax` predictions, hits counted through `.cast::<i32>()`, and a stable softmax from `.max` and `.sum` with `keep: true`.
 - [`tensors/dynamic_batches.nr`](integration/tensors/dynamic_batches.nr): Batches of several sizes scored by one body: `?B` bound at a call, an annotation, a constructor, a struct literal and a `std::safetensors` read, with a `Float`-generic reduction, `@`, `.topk`, slicing and `.as_shape` narrowing back to a static shape.
 - [`tensors/head_split.nr`](integration/tensors/head_split.nr): Attention scores written once over every size: a sized struct's generic methods split a projection into `D / H`-wide heads, a batched `@`, an `einsum` over the symbolic head width, and two head counts as two checked instances.

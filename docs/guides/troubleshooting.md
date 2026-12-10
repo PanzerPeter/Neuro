@@ -298,6 +298,17 @@ bash: ./program: Permission denied
 
 **Solution**: `chmod +x ./program`.
 
+### Program Built for Another CPU (x86-64)
+
+**Symptoms**:
+```text
+panic: this program was built for the `x86-64-v3` CPU, and this CPU lacks a feature it uses: rebuild it with `--target-cpu native`, or `generic` to run anywhere
+```
+
+**Cause**: on x86-64, `neuroc` builds for `x86-64-v3` (AVX2 and FMA) unless told otherwise, and the binary checks the CPU before `main`. An older CPU, or a virtual machine that hides those features, fails the check.
+
+**Solution**: rebuild with `--target-cpu generic` for a binary that runs on every x86-64 CPU, or `--target-cpu native` on the machine that runs it. Results do not change, only speed. See [Choosing a CPU](cli-usage.md#choosing-a-cpu).
+
 ### Panics and Aborts
 
 **Symptoms**: the program prints a located message and aborts. A compiled program exits with status `134` (`SIGABRT`). Under `neuroc run` the status is `1`.

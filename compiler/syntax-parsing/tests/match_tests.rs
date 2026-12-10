@@ -189,3 +189,42 @@ fn a_one_element_tuple_pattern_is_refused() {
     assert!(parse_expr("match t { (x) => x }").is_err());
     assert!(parse_expr("match t { (x,) => x }").is_err());
 }
+
+#[test]
+fn an_or_inside_a_pattern_names_the_arm_rule() {
+    for src in [
+        "match o { Some(1 | 2) => 0 }",
+        "match t { (1 | 2, b) => 0 }",
+        "match a { [1 | 2, ..] => 0 }",
+        "match p { P { x: 1 | 2 } => 0 }",
+    ] {
+        let err = parse_expr(src).expect_err("`|` belongs to the arm");
+        let text = err.to_string();
+        assert!(
+            text.contains("alternatives join whole arm patterns"),
+            "{src}: {text}"
+        );
+        let span = err.span().expect("the error carries a span");
+        assert_eq!(&src[span.start..span.end], "|", "{src}");
+    }
+    // At arm level, and right of `@`, `|` still separates alternatives.
+    assert!(parse_expr("match o { Some(1) | Some(2) => 0, n @ 3 | n @ 4 => n }").is_ok());
+}
+
+#[test]
+fn a_rest_closes_a_struct_pattern() {
+    for src in [
+        "match p { P { .., x } => 0 }",
+        "match p { Shape::R { .. x } => 0 }",
+    ] {
+        let err = parse_expr(src).expect_err("a `..` must come last");
+        let text = err.to_string();
+        assert!(
+            text.contains("the rest closes a struct pattern"),
+            "{src}: {text}"
+        );
+        let span = err.span().expect("the error carries a span");
+        assert_eq!(&src[span.start..span.end], "x", "{src}");
+    }
+    assert!(parse_expr("match p { P { x, .., } => x }").is_ok());
+}

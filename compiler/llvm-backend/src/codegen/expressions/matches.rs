@@ -99,8 +99,9 @@ impl<'ctx> CodegenContext<'ctx> {
         // A binding an arm takes by value carries whatever the scrutinee held out of it.
         // Which position leaves depends on the tag, which is not knowable here, so every
         // owner the scrutinee holds is disowned at once: a part of the variant the taken
-        // arm did not bind leaks rather than being released twice. An arm that binds
-        // nothing takes nothing, so it hands the scrutinee its flags back.
+        // arm did not bind leaks rather than being released twice. An arm whose bindings
+        // own nothing takes nothing, as the checker rules (the scrutinee stays usable
+        // after it), so it hands the scrutinee its flags back.
         //
         // A scrutinee whose only owners are function values is copied, not moved, since
         // the language lets it be read again: it keeps its counts, and a binding takes
@@ -108,7 +109,7 @@ impl<'ctx> CodegenContext<'ctx> {
         // through a borrow.
         let copies = self.shares_on_copy(scrut_sem.referent());
         let mut disowned = Vec::new();
-        if !copies && arms.iter().any(|arm| !arm.bindings.is_empty()) {
+        if !copies && arms.iter().any(|arm| self.arm_takes_scrutinee(arm)) {
             disowned = self.mark_held_moved_for_drop(scrutinee)?;
         }
         let shares = is_pure_place(scrutinee) && disowned.is_empty();
@@ -174,7 +175,7 @@ impl<'ctx> CodegenContext<'ctx> {
             });
 
             self.builder.position_at_end(body_bb);
-            if arm.bindings.is_empty() {
+            if !self.arm_takes_scrutinee(arm) {
                 for (flag_ptr, owned) in &disowned {
                     self.builder.build_store(*flag_ptr, *owned)?;
                 }
@@ -519,7 +520,11 @@ impl<'ctx> CodegenContext<'ctx> {
         if bound.iter().any(|path| path.is_empty()) {
             return Ok(());
         }
-        if bound.is_empty() {
+        // The checker refuses a binding that takes an owner out of a struct with its own
+        // `Drop`, so a path into one only copied `Copy` fields into their slots: the whole
+        // value, destructor included, is still the remainder's to release.
+        let user_drop = matches!(sem, Type::Struct(name) if self.drop_types.contains(name));
+        if bound.is_empty() || user_drop {
             if self.holds_owner(sem) {
                 self.emit_captured_drop(place, sem)?;
             }
@@ -789,7 +794,7 @@ impl<'ctx> CodegenContext<'ctx> {
         }
         // Taken: what the arm's bindings left of the value is released here, after the
         // guard, since a failing one hands the whole value to the next arm.
-        if let Some(remainder) = remainder.filter(|_| !arm.bindings.is_empty()) {
+        if let Some(remainder) = remainder.filter(|_| self.arm_takes_scrutinee(arm)) {
             self.release_arm_remainder(arm, &remainder)?;
         }
 
@@ -883,6 +888,14 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Put stored bindings in the name maps and hand what they took to `ownership`,
     /// returning what each name meant before.
+    /// Whether the arm takes the scrutinee over: some binding holds an owner. A binding
+    /// of only `Copy` parts reads them and leaves the scrutinee to its owner.
+    fn arm_takes_scrutinee(&self, arm: &HirMatchArm) -> bool {
+        arm.bindings
+            .iter()
+            .any(|binding| self.holds_owner(&Type::from_hir(&binding.ty)))
+    }
+
     fn register_bindings(
         &mut self,
         bindings: &[HirMatchBinding],

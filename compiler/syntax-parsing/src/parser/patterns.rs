@@ -195,6 +195,21 @@ impl Parser {
         }
     }
 
+    /// A pattern inside a payload, tuple, array or field. `|` joins whole arm patterns only,
+    /// so one here gets a diagnostic that says where it belongs instead of a missing `)`.
+    fn parse_nested_pattern(&mut self) -> ParseResult<Pattern> {
+        let pattern = self.parse_pattern()?;
+        self.skip_newlines();
+        if let Some(token) = self.peek().filter(|t| t.kind == TokenKind::Pipe) {
+            return Err(ParseError::UnexpectedToken {
+                found: TokenKind::Pipe,
+                expected: "no `|` inside a pattern: alternatives join whole arm patterns, so write `Some(1) | Some(2)`, not `Some(1 | 2)`".to_string(),
+                span: token.span,
+            });
+        }
+        Ok(pattern)
+    }
+
     /// Parse `[p0, p1, ..rest]`; the current token is the `[`. As in a destructuring
     /// `val`, a rest closes the pattern.
     fn parse_array_match_pattern(&mut self) -> ParseResult<Pattern> {
@@ -212,7 +227,7 @@ impl Parser {
                 }
                 break;
             }
-            elements.push(self.parse_pattern()?);
+            elements.push(self.parse_nested_pattern()?);
             self.skip_newlines();
             if !self.check(&TokenKind::Comma) {
                 break;
@@ -246,7 +261,7 @@ impl Parser {
         let mut elements = Vec::new();
         let mut trailing_comma = false;
         while !self.check(&TokenKind::RightParen) && !self.is_at_end() {
-            elements.push(self.parse_pattern()?);
+            elements.push(self.parse_nested_pattern()?);
             self.skip_newlines();
             trailing_comma = self.check(&TokenKind::Comma);
             if !trailing_comma {
@@ -326,7 +341,7 @@ impl Parser {
             let mut subs = Vec::new();
             if !self.check(&TokenKind::RightParen) {
                 loop {
-                    subs.push(self.parse_pattern()?);
+                    subs.push(self.parse_nested_pattern()?);
                     self.skip_newlines();
                     if !self.check(&TokenKind::Comma) {
                         break;
@@ -358,6 +373,18 @@ impl Parser {
                 if self.check(&TokenKind::DotDot) {
                     self.advance();
                     self.skip_newlines();
+                    if self.check(&TokenKind::Comma) {
+                        self.advance();
+                        self.skip_newlines();
+                    }
+                    if let Some(token) = self.peek().filter(|t| t.kind != TokenKind::RightBrace) {
+                        return Err(ParseError::UnexpectedToken {
+                            found: token.kind.clone(),
+                            expected: "'}' after `..`: the rest closes a struct pattern"
+                                .to_string(),
+                            span: token.span,
+                        });
+                    }
                     break;
                 }
                 fields.push(self.parse_field_pattern()?);
@@ -369,18 +396,18 @@ impl Parser {
                 self.skip_newlines();
             }
         }
-        let close = self.consume(TokenKind::RightBrace, "'}' to close struct variant pattern")?;
+        let close = self.consume(TokenKind::RightBrace, "'}' to close struct pattern")?;
         Ok((fields, close.span))
     }
 
     /// Parse one `field` (shorthand → binds `field`) or `field: sub_pattern` entry of
     /// a struct-variant pattern.
     fn parse_field_pattern(&mut self) -> ParseResult<FieldPattern> {
-        let field = self.consume_identifier("field name in struct variant pattern")?;
+        let field = self.consume_identifier("field name in struct pattern")?;
         let (pattern, span) = if self.check(&TokenKind::Colon) {
             self.advance();
             self.skip_newlines();
-            let pat = self.parse_pattern()?;
+            let pat = self.parse_nested_pattern()?;
             let span = field.span.merge(pat.span());
             (pat, span)
         } else {

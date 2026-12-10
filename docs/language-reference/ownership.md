@@ -1,6 +1,6 @@
 # Ownership and Borrowing
 
-Neuro has no garbage collector and no reference counting. Each non-`Copy` value has one owner, a move hands it to a new owner, and a borrow lends it without taking it, which is how the compiler knows when each value is released. Read this page when a program fails with a `use of moved value`, `cannot borrow` or `cannot move out` error, or before writing a function that takes or returns a reference. For what is released and when, see the [memory model](memory-model.md).
+Neuro has no garbage collector and no reference counting: each non-`Copy` value has one owner, a move hands it to a new owner, and a borrow lends it without taking it, which is how the compiler knows when each value is released. Read this page when a program fails with a `use of moved value`, `cannot borrow` or `cannot move out` error, or before writing a function that takes or returns a reference. For what is released and when, see the [memory model](memory-model.md).
 
 ## Moves
 

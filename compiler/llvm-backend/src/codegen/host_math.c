@@ -112,9 +112,6 @@ INLINE double fast_two_sum(double a, double b, double *lo) {
 #define LN2_LO 0x1.a39ef35793c76p-33
 #define INV_LN2 0x1.71547652b82fep0
 
-// ---------------------------------------------------------------------------------------
-// exp
-
 // e^r - 1 - r for |r| <= 0.35, over r^2: the Taylor series to r^13, below 2^-57 relative.
 INLINE double expm1_tail(double r) {
     double q = 0x1.6124613a86d09p-33;
@@ -185,9 +182,6 @@ INLINE double exp_short(double x) {
 
 float __neuro_exp_f32(float x) { return (float)exp_short(x); }
 
-// ---------------------------------------------------------------------------------------
-// log
-
 // x = 2^k m with m in [sqrt(2)/2, sqrt(2)), for a positive normal double. Returns m - 1,
 // which is exact.
 INLINE double log_reduce(double x, int64_t *k) {
@@ -248,9 +242,6 @@ float __neuro_log_f32(float x) {
     // Every `f32`, a subnormal included, is a normal `f64`.
     return (float)log_special(x, log_wide(x));
 }
-
-// ---------------------------------------------------------------------------------------
-// sin, cos
 
 // The bits of 2/pi, most significant first, after two words of zeros: bit i of 2/pi (the
 // 2^-i place) is bit 127 + i of the stream.
@@ -657,9 +648,6 @@ INLINE float sin_cos_f32(float x, int64_t cosine) {
 float __neuro_sin_f32(float x) { return sin_cos_f32(x, 0); }
 float __neuro_cos_f32(float x) { return sin_cos_f32(x, 1); }
 
-// ---------------------------------------------------------------------------------------
-// tanh
-
 double __neuro_tanh_f64(double x) {
     // tanh|x| = u / (u + 2) with u = e^(2|x|) - 1. Past 22 it rounds to 1.
     double a = abs64(x);
@@ -717,9 +705,6 @@ float __neuro_tanh_f32(float x) {
     float y = (float)(u / (u + 2.0));
     return __builtin_copysignf(y, x);
 }
-
-// ---------------------------------------------------------------------------------------
-// erf
 
 // fdlibm's erf. Below 1.25, erf(x) = A + B P(t) / Q(t), one rational in each of two ranges;
 // from there to 6, 1 - erfc(x) with erfc(x) = e^(-x^2 - 0.5625 + R(1/x^2) / S(1/x^2)) / x;
@@ -820,9 +805,6 @@ float __neuro_erf_f32(float x) {
     double y = sel(a >= 1.0, copysign64(1.0 - q, xd), xd * p);
     return (float)y;
 }
-
-// ---------------------------------------------------------------------------------------
-// pow
 
 // Whether y is an integer, and whether an odd one. Every double from 2^52 on is an integer.
 INLINE void integer_parity(double y, int *integer, int *odd) {

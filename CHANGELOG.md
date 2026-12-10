@@ -11,6 +11,26 @@ means.
 
 ## [Unreleased]
 
+## [5.74.1] - 2026-12-10
+
+### Fixed
+
+- A `match` or `if val` whose bindings take only `Copy` parts of an owned scrutinee released the scrutinee's owning parts in the arm, though the checker leaves the scrutinee usable after it. A later read of the value was a use after free, and its scope end a double free. An arm now takes the scrutinee over only when a binding owns something, the rule the checker applies.
+- A pattern that reaches into a struct with its own `Drop` and reads only `Copy` fields skipped that struct's destructor, in `match`, `if val` and `val-else` alike. The value is now released whole, destructor first.
+- A generic bound or an `impl Trait` parameter naming a trait that is not declared was ignored, so the parameter accepted any type. It is now `unknown trait`, reported once.
+- An interpolation hole reading a binding an earlier error left untyped no longer reports a second error.
+- A `|` inside a payload, tuple, array or field pattern now says that alternatives join whole arm patterns, and a `..` followed by more fields says that the rest closes a struct pattern. Both used to report a missing delimiter.
+- The editor grammar scoped the function of a free turbofish call (`zeros::<f32, [2]>()`) as a namespace.
+
+### Added
+
+- `examples/integration/tensors/causal_mask.nr`: triangle masks and `.select` in generic code, combined with `keep:` reductions, `.argmax` and tuple, struct and string patterns.
+- BUG-182 to BUG-185 in `docs/BUGS.md`, from the 5D audit.
+
+### Changed
+
+- Docs: the troubleshooting guide covers a binary built for a CPU it runs without, and the CLI guide quotes the start-up check's full message. The component pages for `mlir-backend`, `llvm-backend`, `hir-lowering` and `semantic-analysis` match their contracts again: GPU reductions follow the lane order, host elementwise math comes from the embedded library, `Rng` is described, and the entry points and diagnostics are complete.
+
 ## [5.74.0] - 2026-12-09
 
 ### Added

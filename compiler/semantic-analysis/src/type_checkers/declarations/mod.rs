@@ -12,7 +12,11 @@ mod newtypes;
 mod structs;
 pub(crate) mod traits;
 
-use super::derivable::{CLONE_TRAIT, COPY_TRAIT, DEBUG_TRAIT, HASHABLE_TRAIT, PARTIAL_EQ_TRAIT};
+use super::derivable::{
+    CLONE_TRAIT, COMPARABLE_TRAIT, COPY_TRAIT, DEBUG_TRAIT, HASHABLE_TRAIT, PARTIAL_EQ_TRAIT,
+};
+use super::numeric_bounds::is_numeric_family;
+use super::operator_traits::is_operator_trait;
 use super::{BoundInfo, GenericScope, TypeChecker};
 use crate::errors::TypeError;
 use crate::extents::Atom;
@@ -363,6 +367,29 @@ impl TypeChecker {
     pub(crate) fn resolve_bounds(&mut self, bounds: &[ast_types::TraitBound]) -> Vec<BoundInfo> {
         let mut resolved = Vec::new();
         for bound in bounds {
+            // A bound naming no trait would otherwise be skipped at every call as unknown,
+            // so the parameter would accept any type. Before the traits are registered the
+            // name cannot be judged yet.
+            let name = &bound.trait_name.name;
+            if self.traits_registered
+                && !self.traits.contains_key(name)
+                && !is_operator_trait(name)
+                && !is_numeric_family(name)
+                && !DERIVABLE_TRAITS.contains(&name.as_str())
+                && name != DROP_TRAIT
+                && name != COMPARABLE_TRAIT
+            {
+                // A signature's bounds resolve once for the signature and again for the
+                // body, so the second pass finds its error already recorded.
+                let error = TypeError::UnknownTrait {
+                    trait_name: name.clone(),
+                    span: bound.trait_name.span,
+                };
+                if !self.errors.contains(&error) {
+                    self.record_error(error);
+                }
+                continue;
+            }
             let declared = self
                 .traits
                 .contains_key(&bound.trait_name.name)

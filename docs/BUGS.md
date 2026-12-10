@@ -5,6 +5,135 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-185: three diagnostics cascade from an earlier error or misname their rule
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (borrow-target check, method lookup on a bounded parameter,
+  the `DynamicNameNotAllowed` message in `errors.rs`)
+- **Severity**: minor. Each program is rightly refused; the extra or misleading error costs the
+  reader time
+
+**Minimal repro**
+
+```neuro
+func total(a: &impl Shape) -> f64 { a.area() }
+
+func main() -> i32 {
+    val x = &mut nope
+    0
+}
+```
+
+Expected: `unknown trait 'Shape'` and `undefined variable 'nope'`, one error each. Observed: a
+third error, `type '__impl0' has no method 'area'`, which names a compiler-made parameter, and a
+fourth, "cannot borrow this expression: `&` requires a place", reported before the undefined
+variable. With a method named `step` the cascade is the range stride error instead.
+
+A third shape misleads on its own: a `?B` in a `@gpu`, `@grad` or `@kernel` signature (refused
+by design) is told that a dynamic name may be written "at the top of a parameter's ... tensor
+type ... in a return type", which are the positions it was written in.
+
+**Workaround**: read the first error only.
+
+**Fix sketch**: skip the place check when the operand's type is already the error type; type a
+parameter whose only bound is unknown as the error type so its method calls stay silent; add
+"outside `@grad`, `@gpu` and `@kernel` signatures" to the dynamic-name message.
+
+## BUG-184: `Vec::new::<T>()` ignores its type argument
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (the standard `Vec` constructor call; the `Vec::<...>::` hint)
+- **Severity**: minor. A well-typed program fails to compile, and the compiler's own hint leads
+  to it
+
+**Minimal repro**
+
+```neuro
+func main() -> i32 {
+    mut v = Vec::new::<bool>()
+    v.push(true)
+    v.len() as i32
+}
+```
+
+Expected: exit code 1. The turbofish after the function name lists a generic type's parameters
+first, and `Vec::<bool>::new()` is refused with a hint to write exactly this form. Observed:
+"cannot infer the element type of `Vec::new()`; annotate the binding".
+
+**Workaround**: annotate the binding, `mut v: Vec<bool> = Vec::new()`.
+
+**Fix sketch**: bind the element type from the call's turbofish before falling back to the
+binding's annotation, as an associated function of a user generic type does.
+
+## BUG-183: a destructuring `val` that binds only `Copy` parts moves the whole value
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (destructuring `val` and `val-else` move tracking);
+  `llvm-backend` (`taken_ownership` in `codegen/val_else.rs`)
+- **Severity**: minor. A well-typed program fails to compile
+
+**Minimal repro**
+
+```neuro
+struct Rec { name: string, n: i32 }
+
+func main() -> i32 {
+    val r = Rec { name: "ab" + "", n: 2 }
+    val Rec { n, .. } = r
+    println(r.name)
+    n
+}
+```
+
+Expected: `ab` and exit code 2. Destructuring is a sequence of ordinary binds, and reading the
+`Copy` field `n` moves nothing, as the same pattern in a `match` or `if val` leaves `r` usable.
+Observed: `use of moved value 'r'`.
+
+**Workaround**: read the field instead, `val n = r.n`.
+
+**Fix sketch**: in the checker, move the value only when a binding owns something, as `match`
+does; in the backend, pass that same predicate to `taken_ownership` in place of "binds anything".
+The two halves must land together, or the statement releases a value its owner still holds.
+
+## BUG-182: a `@gpu` function with a dynamic-extent result is an internal compiler error
+
+- **Status**: open, confirmed
+- **Area**: `hir-lowering` (`items/mod.rs`, `result_extents` of a user function); `llvm-backend`
+  (`codegen/external_bodies.rs`); `mlir-backend` (`launches_every_op` in `gpu.rs` admits it)
+- **Severity**: moderate. Valid source stops with an internal error instead of compiling or
+  giving a diagnostic
+
+**Minimal repro**
+
+```neuro
+@gpu
+func twice(a: &Tensor<f32, [?, 3]>) -> Tensor<f32, [?, 3]> {
+    a * 2.0f32
+}
+
+func main() -> i32 {
+    val x = Tensor::<f32, [?, 3]>::ones(dims: [5u64]).to(Device::GPU(0))
+    val y = twice(&x).to(Device::CPU)
+    println("{y[4, 2]}")
+    return 0
+}
+```
+
+Expected: `2.0`, as the same function without `@gpu` prints. Observed: "internal compiler
+error: `twice` sizes its result from fewer extents than its dynamic axes need", with or
+without `fallback: true`.
+
+**Root cause**: `hir-lowering` fills a function's result extents only for outlined tensor
+operations, so a user `@gpu` function gets none. The GPU path admits the dynamic result, and the
+LLVM wrapper cannot size its out-parameter.
+
+**Workaround**: give the function a static shape, or drop `@gpu` and move the operand to the
+device (a device tensor's operations run on its GPU).
+
+**Fix sketch**: compute the result extents of a `@gpu` function from its tail expression as an
+outlined operation's are; where they cannot be computed, refuse the function with a located
+diagnostic.
+
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed

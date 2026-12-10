@@ -72,7 +72,7 @@ func scale<R, C>(m: &mut Tensor<f32, [R, C]>, k: f32) {
     }
 }
 
-func biggest<T: Numeric + PartialOrd>(v: &Tensor<T, [?N]>, floor: T) -> T {
+func biggest<T: Numeric>(v: &Tensor<T, [?N]>, floor: T) -> T {
     mut best = floor
     for x in v {
         if *x > best {

@@ -36,7 +36,7 @@ caches.
   named `__neuro_gpu_<function>` so a host body and a device body link side by side, but each symbol
   launches its `linalg` ops as GPU kernels for `GpuTarget::Nvidia { chip }` (`nvvm`, PTX) or
   `GpuTarget::Amd { chip }` (`rocdl`, a code object). A `@gpu` body that would not reach
-  `lower_for_link`, or that has a rank-0 tensor, or returns a tensor with a run-time extent, is
+  `lower_for_link`, or that has a rank-0 tensor (`launches_every_op`), is
   `GpuBodiesNotLowered` with every such function's name and span: running it on the host is what
   `@gpu` forbids. Every buffer a symbol is handed must be device memory, and it allocates a buffer
   between two kernels through `_mlir_memref_to_llvm_alloc` / `_mlir_memref_to_llvm_free`, which

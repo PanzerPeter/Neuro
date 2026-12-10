@@ -93,11 +93,13 @@ Operands are passed as written, so ownership does not change. A read-only operan
 
 ## Diagnostics
 
-`LoweringError` is an internal error, with one exception. `NotDifferentiable` is the only variant with a user-facing location:
+`LoweringError` is an internal error, with two exceptions that carry a user-facing location. `NotDifferentiable` is the derivative transform's refusal:
 
 ```text
 error: cannot differentiate <construct>, reached from `@grad` function '<f>'; ...
 ```
+
+`InstanceCheck` is a shape rule a generic body can check only at a concrete instance (a reshape that changes the element count, a reduction over no elements). It is reported where the extents came from, with a note at the operation and the instance it failed in. `InstanceChecks` collects several of them.
 
 Any other `LoweringError` reaches the user as `HIR lowering error: <message>`, and means a check the type checker should have made did not happen.
 

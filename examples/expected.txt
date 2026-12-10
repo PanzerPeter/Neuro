@@ -221,6 +221,7 @@ integration/gpu/mixed_precision.nr                  3  gpu
 
 # --- integration/tensors: tensor surface beyond the feature examples --------
 integration/tensors/batched_heads.nr                80
+integration/tensors/causal_mask.nr                  9
 integration/tensors/classifier_metrics.nr           10
 integration/tensors/dynamic_batches.nr              53
 integration/tensors/fp8_linear.nr                   6

@@ -80,7 +80,7 @@ neuroc compile --target-cpu native model.nr     # this machine, AVX-512 where it
 neuroc compile --target-cpu generic model.nr    # any x86-64 CPU
 ```
 
-The choice changes speed but not results: tensor loops use the target's vector registers, but each result element is computed in the same order on every target. An x86-64 binary built for more than the baseline checks the CPU at start, and on one that lacks a feature it was built for it stops before `main` with ``panic: this program was built for the `x86-64-v3` CPU, and this CPU lacks a feature it uses`` instead of crashing on an illegal instruction.
+The choice changes speed but not results: tensor loops use the target's vector registers, but each result element is computed in the same order on every target. An x86-64 binary built for more than the baseline checks the CPU at start, and on one that lacks a feature it was built for it stops before `main` with ``panic: this program was built for the `x86-64-v3` CPU, and this CPU lacks a feature it uses: rebuild it with `--target-cpu native`, or `generic` to run anywhere`` instead of crashing on an illegal instruction.
 
 #### Emitting an object file
 

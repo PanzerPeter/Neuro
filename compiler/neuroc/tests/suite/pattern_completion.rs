@@ -392,3 +392,70 @@ fn a_parenthesized_or_one_element_pattern_is_refused() {
         "a one-element tuple does not exist",
     );
 }
+
+#[test]
+fn regression_a_match_binding_only_copy_parts_leaves_the_scrutinee_owned() {
+    // Binding only `Copy` parts takes nothing, so the checker lets the scrutinee be used
+    // again. The backend used to disown it anyway and release its unbound owners in the
+    // arm, so the later read was a use after free and the scope end a double free.
+    let source = r#"
+enum E { A(string, i32), B }
+struct Rec { name: string, n: i32 }
+
+func main() -> i32 {
+    val e = E::A("ab" + "", 2)
+    val k = match e { E::A(_, n) => n, E::B => 0 }
+    val from_enum = match e { E::A(s, _) => s.len(), E::B => 0 }
+
+    val t = ("cd" + "e", 3)
+    val m = match t { (_, n) => n }
+
+    val r = Rec { name: "fghi" + "", n: 4 }
+    val p = match r { Rec { n, .. } => n }
+    mut q = 0
+    if val Rec { n, .. } = r { q = n }
+
+    // 2 + 3 + 4 + 4, then the three strings read after their matches: 2 + 3 + 4.
+    (k + m + p + q) * 10 + (from_enum as i32) + (t.0.len() as i32) + (r.name.len() as i32)
+}
+"#;
+    assert_eq!(
+        CompileTest::new().run_leak_checked("copy_only_match.nr", source),
+        130 + 2 + 3 + 4
+    );
+}
+
+#[test]
+fn regression_a_pattern_reading_copy_fields_of_a_drop_struct_runs_its_destructor() {
+    // A path into a struct with its own `Drop` can only read `Copy` fields, so whoever
+    // releases the rest of the value releases that struct whole, destructor first.
+    let source = r#"
+struct Probe { id: i32 }
+impl Drop for Probe { func drop(&mut self) { println("drop {self.id}") } }
+struct Pair { a: Probe, b: Probe }
+
+func through_a_field(p: Pair) -> i32 { match p { Pair { b: Probe { id }, .. } => id } }
+func through_a_payload(o: Option<Probe>) -> i32 { match o { Some(Probe { id }) => id, None => 0 } }
+func through_val_else(o: Option<Probe>) -> i32 {
+    val Some(Probe { id }) = o else { return 0 }
+    id
+}
+func through_if_val(p: Pair) -> i32 { if val Pair { b: Probe { id }, .. } = p { id } else { -5 } }
+func through_a_temporary() -> i32 {
+    match (Pair { a: Probe { id: 7 }, b: Probe { id: 8 } }) { Pair { b: Probe { id }, .. } => id }
+}
+
+func main() -> i32 {
+    println("{through_a_field(Pair { a: Probe { id: 3 }, b: Probe { id: 4 } })}")
+    println("{through_a_payload(Some(Probe { id: 11 }))}")
+    println("{through_val_else(Some(Probe { id: 12 }))}")
+    println("{through_if_val(Pair { a: Probe { id: 1 }, b: Probe { id: 2 } })}")
+    println("{through_a_temporary()}")
+    0
+}
+"#;
+    assert_eq!(
+        crate::compile_harness::stdout_of("drop_struct_copy_paths.nr", source),
+        "drop 3\ndrop 4\n4\ndrop 11\n11\ndrop 12\n12\ndrop 1\ndrop 2\n2\ndrop 7\ndrop 8\n8\n"
+    );
+}

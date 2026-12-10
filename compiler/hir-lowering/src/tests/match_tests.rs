@@ -225,3 +225,53 @@ func main() -> i32 { 0 }
         [HirPatternStep::Rest { start: 1, .. }]
     ));
 }
+
+#[test]
+fn tuple_and_string_patterns_test_each_field_in_declaration_order() {
+    use neuro_hir::{HirMatchTest, HirPatternStep};
+
+    let program = lower(
+        r#"
+func pick(t: (string, i32, ())) -> i32 {
+    match t {
+        ("hi", n, _) => n,
+        (_, _, ()) => 0
+    }
+}
+func main() -> i32 { 0 }
+"#,
+    );
+    let body = function_body(&program, "pick");
+    let HirStmt::Expr(m) = &body[0] else {
+        panic!("pick body should be a match expression statement");
+    };
+    let HirExprKind::Match { arms, .. } = &m.kind else {
+        panic!("expected a match expression");
+    };
+    let HirMatchTest::Part { step, test } = &arms[0].tests[0] else {
+        panic!(
+            "a tuple pattern with one test reads one field: {:?}",
+            arms[0].tests[0]
+        );
+    };
+    assert!(matches!(
+        step,
+        HirPatternStep::Field {
+            index: 0,
+            ty: HirType::String
+        }
+    ));
+    assert!(matches!(test.as_ref(), HirMatchTest::StrEq { value } if value == "hi"));
+    let [path] = arms[0].bindings[0].paths.as_slice() else {
+        panic!("one alternative");
+    };
+    assert!(matches!(
+        path.as_slice(),
+        [HirPatternStep::Field {
+            index: 1,
+            ty: HirType::I32
+        }]
+    ));
+    // `()` is a wildcard, so the second arm tests nothing.
+    assert!(matches!(arms[1].tests[0], HirMatchTest::Wildcard));
+}

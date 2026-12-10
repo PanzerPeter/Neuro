@@ -376,3 +376,23 @@ func main() -> i32 {
         .expect("compilation failed");
     assert_eq!(exit, 4 + 4 + 4 + 30 + 9 + 9 + 3 + 2 + 4);
 }
+
+#[test]
+fn regression_a_bound_naming_no_trait_is_an_error() {
+    // An undeclared bound used to be skipped as uncheckable at every call, so the
+    // parameter took any type: `T: Shape` with no `trait Shape` accepted `takes(3)`.
+    let cases = [
+        "func takes<T: Shape>(a: T) -> i32 { 1 }\nfunc main() -> i32 { takes(3) }\n",
+        "func takes(a: impl Shape) -> i32 { 1 }\nfunc main() -> i32 { takes(3) }\n",
+        "func takes(a: &impl Shape) -> i32 { 1 }\nfunc main() -> i32 { takes(&3) }\n",
+    ];
+    for (i, source) in cases.iter().enumerate() {
+        let err = crate::compile_harness::rejected(&format!("unknown_bound_{i}.nr"), source);
+        assert_eq!(
+            err.matches("unknown trait 'Shape': no `trait Shape` is declared")
+                .count(),
+            1,
+            "case {i}: {err}"
+        );
+    }
+}
