@@ -362,7 +362,7 @@ target/release/neuroc compile program.nr
 
 **Symptoms**: `.nr` files show no syntax highlighting.
 
-**Solution**: open the Extensions view, check that **Neuro Language Support** is installed and enabled, then run `Developer: Reload Window`. See [Editor Support](editor-support.md#vs-code). An editor that was already open does not pick up a new grammar on its own.
+**Solution**: open the Extensions view, check that **Neuro Language Toolkit** (publisher `NeuroLang`) is installed and enabled, then run `Developer: Reload Window`. See [Editor Support](editor-support.md#vs-code). An editor that was already open does not pick up a new grammar on its own.
 
 ### Git Shows Every File as Modified (Windows)
 

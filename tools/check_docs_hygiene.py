@@ -33,7 +33,7 @@ TEXT_SUFFIXES = {".md", ".rs", ".nr", ".toml", ".yml", ".yaml", ".json", ".py", 
 EXEMPT = {
     "CHANGELOG.md",
     "LICENSE",
-    "neuro-language-support/LICENSE",
+    "neuro-language-toolkit/LICENSE",
     "tools/check_docs_hygiene.py",
 }
 
@@ -121,10 +121,10 @@ def main() -> int:
                     f"{where}: internal spec section marker; describe the feature in plain terms"
                 )
 
-    extension_license = ROOT / "neuro-language-support" / "LICENSE"
+    extension_license = ROOT / "neuro-language-toolkit" / "LICENSE"
     if extension_license.read_bytes() != (ROOT / "LICENSE").read_bytes():
         problems.append(
-            "neuro-language-support/LICENSE: differs from the root LICENSE; copy it over"
+            "neuro-language-toolkit/LICENSE: differs from the root LICENSE; copy it over"
         )
 
     if problems:

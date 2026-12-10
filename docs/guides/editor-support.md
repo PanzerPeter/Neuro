@@ -1,16 +1,16 @@
 # Editor Support
 
-The VS Code extension for `.nr` files ships in the repository under [`neuro-language-support/`](../../neuro-language-support/). Its [README](../../neuro-language-support/README.md) lists what it does, its commands and its settings. There is no Language Server yet; it is on the [Quick Roadmap](../../README.md#quick-roadmap).
+The VS Code extension for `.nr` files ships in the repository under [`neuro-language-toolkit/`](../../neuro-language-toolkit/). Its [README](../../neuro-language-toolkit/README.md) lists what it does, its commands and its settings. There is no Language Server yet; it is on the [Quick Roadmap](../../README.md#quick-roadmap).
 
 ## VS Code
 
-The extension highlights `.nr` files, shows `neuroc check` errors and warnings on save, fills the Outline view, completes keywords, types and attribute names, ships snippets, and runs or tests the active file. Comment, bracket and auto-closing behavior come from `language-configuration.json`. Diagnostics and the run and test commands need `neuroc` on `PATH` or in the `neuro.compilerPath` setting. The extension is listed in the Extensions view as **Neuro Language Support** (publisher `PanzerPeter`). No build or packaging step is needed: open the Extensions view, search for `Neuro Language Support`, and make sure it is installed and enabled.
+The extension highlights `.nr` files, shows `neuroc check` errors and warnings on save, fills the Outline view, completes keywords, types and attribute names, ships snippets, and runs or tests the active file. Comment, bracket and auto-closing behavior come from `language-configuration.json`. Diagnostics and the run and test commands need `neuroc` on `PATH` or in the `neuro.compilerPath` setting. The extension is listed in the Extensions view as **Neuro Language Toolkit** (publisher `NeuroLang`, id `NeuroLang.neuro-language-toolkit`). No build or packaging step is needed: open the Extensions view, search for `NeuroLang.neuro-language-toolkit`, and make sure it is installed and enabled.
 
 Run `Developer: Reload Window` after a grammar change. Editors that are already open do not pick up a new grammar on their own.
 
 ## Working on the grammar
 
-The grammar is `neuro-language-support/syntaxes/neuro.tmLanguage.json`, and it has no structural link to the lexer. `compiler/lexical-analysis/tests/tmlanguage_sync.rs` is that link. It checks three things:
+The grammar is `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json`, and it has no structural link to the lexer. `compiler/lexical-analysis/tests/tmlanguage_sync.rs` is that link. It checks three things:
 
 - every keyword the lexer tokenizes appears in the grammar;
 - the grammar's `#keywords` rule lists only words the lexer tokenizes;
@@ -20,13 +20,13 @@ Run it with `cargo test -p lexical-analysis --test tmlanguage_sync`. The test do
 
 ## Working on the extension
 
-`neuro-language-support/extension.js` is plain CommonJS with no dependencies, so there is no build step: open the folder in VS Code and press `F5` to start an Extension Development Host. It has three parts:
+`neuro-language-toolkit/extension.js` is plain CommonJS with no dependencies, so there is no build step: open the folder in VS Code and press `F5` to start an Extension Development Host. It has three parts:
 
 - diagnostics, which run `neuroc check` and read its rendered output (`error:` or `warning[...]:`, then ` --> file:line:col`, then the caret line) back into editor diagnostics. A change to that layout in `compiler/neuroc/src/diagnostics.rs` must be matched in `parseDiagnostics`;
 - the outline, a line scanner over declarations and braces that skips strings, chars and nested block comments;
 - completion, which reads its keyword, type and builtin lists from the grammar, so it follows the grammar without edits. Attribute names are a list of their own that mirrors `IMPLEMENTED_ATTRIBUTES` in `semantic-analysis`.
 
-Run `node --test neuro-language-support/test/extension.test.js` after changing the diagnostics parser or the outline. It needs only Node. Package with `npx @vscode/vsce package` from the extension folder.
+Run `node --test neuro-language-toolkit/test/extension.test.js` after changing the diagnostics parser or the outline. It needs only Node. Package with `npx @vscode/vsce package` from the extension folder.
 
 ## Other editors
 

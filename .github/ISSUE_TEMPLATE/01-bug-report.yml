@@ -67,7 +67,7 @@ body:
         - LLVM backend (bad codegen, wrong runtime behaviour)
         - Linking or the produced binary
         - neuroc CLI (flags, paths, project config)
-        - Editor support (neuro-language-support)
+        - Editor support (neuro-language-toolkit)
     validations:
       required: true
 

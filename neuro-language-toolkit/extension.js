@@ -60,7 +60,7 @@ function compilerPath() {
 async function withActiveFile(action) {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== LANGUAGE) {
-        vscode.window.showWarningMessage('Open a Neuro (.nr) file first.');
+        vscode.window.showWarningMessage('Open a Neuro Language Toolkit file first.');
         return;
     }
     const doc = editor.document;

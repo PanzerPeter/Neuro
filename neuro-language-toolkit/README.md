@@ -1,4 +1,4 @@
-# Neuro Language Support
+# Neuro for VS Code
 
 Editor support for [Neuro](https://github.com/PanzerPeter/Neuro), a compiled language for
 machine learning with tensors, automatic differentiation and GPU kernels in its type system.
@@ -70,7 +70,7 @@ There is no language server yet; it is planned in the
 ## Contributing and issues
 
 The extension is developed in the
-[`neuro-language-support/`](https://github.com/PanzerPeter/Neuro/tree/main/neuro-language-support)
+[`neuro-language-toolkit/`](https://github.com/PanzerPeter/Neuro/tree/main/neuro-language-toolkit)
 folder of the Neuro repository. The
 [editor support guide](https://github.com/PanzerPeter/Neuro/blob/main/docs/guides/editor-support.md)
 explains how to work on the grammar and the extension. Report problems on the

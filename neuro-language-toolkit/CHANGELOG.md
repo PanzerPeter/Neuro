@@ -1,7 +1,14 @@
 # Changelog
 
-Changes to the Neuro Language Support extension. Grammar updates that follow a language change are
+Changes to the Neuro VS Code extension. Grammar updates that follow a language change are
 listed in the [Neuro changelog](https://github.com/PanzerPeter/Neuro/blob/main/CHANGELOG.md).
+
+## 2.0.0
+
+### Changed
+
+- Renamed to `neuro-language-toolkit`, shown as **Neuro Language Toolkit**. The extension id is now
+  `NeuroLang.neuro-language-toolkit`, so uninstall `NeuroLang.neuro-language-support` before installing.
 
 ## 1.4.0
 

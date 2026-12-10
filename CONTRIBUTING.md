@@ -146,7 +146,7 @@ python tools/check_docs_hygiene.py
 ### Keep the Editor Grammar in Step with the Lexer
 
 Nothing links `TokenKind` to the editor grammar, so any lexer change must also update
-`neuro-language-support/syntaxes/neuro.tmLanguage.json` by hand in the same commit.
+`neuro-language-toolkit/syntaxes/neuro.tmLanguage.json` by hand in the same commit.
 `cargo test -p lexical-analysis --test tmlanguage_sync` catches a missing keyword, an invented one,
 and a declaration rule ordered behind the keyword rule.
 

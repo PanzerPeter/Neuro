@@ -11,6 +11,13 @@ means.
 
 ## [Unreleased]
 
+## [5.75.2] - 2026-12-10
+
+### Changed
+
+- The VS Code extension moved from `neuro-language-support/` to `neuro-language-toolkit/` and is listed as
+  **Neuro Language Toolkit** (id `NeuroLang.neuro-language-toolkit`). Uninstall the old `neuro-language-support` extension first.
+
 ## [5.75.1] - 2026-12-10
 
 ### Added

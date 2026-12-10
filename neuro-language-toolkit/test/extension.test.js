@@ -2,7 +2,7 @@
 // `neuroc check` output back into diagnostics, and the outline scanner. Runs on plain
 // Node with a stand-in for the `vscode` module:
 //
-//   node --test neuro-language-support/test/extension.test.js
+//   node --test neuro-language-toolkit/test/extension.test.js
 
 'use strict';
 

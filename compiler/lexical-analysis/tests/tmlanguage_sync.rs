@@ -1,6 +1,6 @@
 //! Keeps the editor's TextMate grammar in sync with the lexer.
 //!
-//! `neuro-language-support/syntaxes/neuro.tmLanguage.json` is a hand-written regex
+//! `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json` is a hand-written regex
 //! grammar with no structural link to `TokenKind`: nothing else in the workspace
 //! fails when a keyword is added to the lexer and not to the grammar. These tests are
 //! that link.
@@ -44,7 +44,7 @@ fn read(relative: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-const GRAMMAR_PATH: &str = "neuro-language-support/syntaxes/neuro.tmLanguage.json";
+const GRAMMAR_PATH: &str = "neuro-language-toolkit/syntaxes/neuro.tmLanguage.json";
 const TOKENS_PATH: &str = "compiler/lexical-analysis/src/tokens/mod.rs";
 const PRELUDE_PATH: &str = "compiler/neuroc/std/prelude.nr";
 const OPERATOR_TRAITS_PATH: &str =

@@ -29,7 +29,7 @@
 
 If this touches the lexer, one more:
 
-- [ ] `neuro-language-support/syntaxes/neuro.tmLanguage.json` updated by hand, and `cargo test -p lexical-analysis --test tmlanguage_sync` passes
+- [ ] `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json` updated by hand, and `cargo test -p lexical-analysis --test tmlanguage_sync` passes
 
 <!-- Unsigned commits will not be merged, and signing off accepts the relicensing
      terms in the LICENSE. Amend with

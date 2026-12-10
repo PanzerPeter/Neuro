@@ -134,7 +134,7 @@ itself, spanning the opening delimiter to EOF. A comment body is scanned as raw 
 `//` already swallows a quote to end of line.
 
 ### Editor grammar sync
-`neuro-language-support/syntaxes/neuro.tmLanguage.json` re-describes this lexer as TextMate
+`neuro-language-toolkit/syntaxes/neuro.tmLanguage.json` re-describes this lexer as TextMate
 regexes for editor highlighting. **Nothing in the build links the two**, so
 `tests/tmlanguage_sync.rs` is the link. It asserts three properties, each standing for a bug
 class the grammar has shipped:

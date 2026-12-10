@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Print the TextMate scopes the editor grammar assigns to a Neuro source file.
 //
-// The grammar in `neuro-language-support/syntaxes/neuro.tmLanguage.json` is a pile of
+// The grammar in `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json` is a pile of
 // regexes whose behaviour cannot be read off the file: TextMate resolves two rules
 // matching at the same offset by their position in the `patterns` array, so a rule can
 // be dead without looking wrong. This runs the same tokenizer VS Code runs and shows
@@ -47,7 +47,7 @@ try {
 }
 
 const GRAMMAR = process.env.NEURO_GRAMMAR
-  ?? path.join(HERE, '..', 'neuro-language-support/syntaxes/neuro.tmLanguage.json');
+  ?? path.join(HERE, '..', 'neuro-language-toolkit/syntaxes/neuro.tmLanguage.json');
 
 const target = process.argv[2];
 if (!target) {

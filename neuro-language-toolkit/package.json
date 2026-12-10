@@ -1,8 +1,8 @@
 {
-  "name": "neuro-language-support",
-  "displayName": "Neuro Language Support",
+  "name": "neuro-language-toolkit",
+  "displayName": "Neuro Language Toolkit",
   "description": "Neuro for VS Code: syntax highlighting, compiler diagnostics, outline, completion, snippets, and run/test commands for .nr files.",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "publisher": "NeuroLang",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "images/icon.png",
@@ -13,12 +13,12 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/PanzerPeter/Neuro",
-    "directory": "neuro-language-support"
+    "directory": "neuro-language-toolkit"
   },
   "bugs": {
     "url": "https://github.com/PanzerPeter/Neuro/issues"
   },
-  "homepage": "https://github.com/PanzerPeter/Neuro/tree/main/neuro-language-support#readme",
+  "homepage": "https://github.com/PanzerPeter/Neuro/tree/main/neuro-language-toolkit#readme",
   "engines": {
     "vscode": "^1.85.0"
   },
