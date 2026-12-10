@@ -33,7 +33,7 @@ use inkwell::values::*;
 use neuro_hir::{HirExpr, HirExprKind, HirType};
 
 use crate::codegen::context::{BuiltinMethod, CodegenContext, DropTarget, resolve_builtin_method};
-use crate::codegen::drops::builds_its_own_buffer;
+use crate::codegen::drops::{builds_its_own_buffer, is_pure_place};
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
@@ -598,11 +598,17 @@ impl<'ctx> CodegenContext<'ctx> {
                     .ok_or_else(|| CodegenError::UndefinedVariable(name.clone()))?;
                 Ok((*ptr).into())
             }
-            // A `&Tensor` is the address of a cell holding the handle, and a tensor inside
-            // a field, an element or a referent has no cell of its own. A fresh one holding
-            // the same handle serves: whoever borrows it reads and writes the buffer the
-            // place owns, never the cell.
+            // A `&Tensor` is the address of a cell holding the handle. A tensor place (a
+            // field, an element, a newtype's `.0`) is its own cell, so a borrow returned
+            // out of a `&self` method still points at the caller's value. Any other tensor
+            // gets a fresh cell holding the same handle: whoever borrows it reads and
+            // writes the buffer, never the cell.
             _ if matches!(Type::from_hir(&operand.ty), Type::Tensor { .. }) => {
+                if is_pure_place(operand)
+                    && let Some(ptr) = self.held_place_ptr(operand)?
+                {
+                    return Ok(ptr.into());
+                }
                 let handle = self.codegen_expr(operand)?;
                 let cell = self.entry_alloca(handle.get_type(), "borrow.cell")?;
                 self.builder.build_store(cell, handle)?;

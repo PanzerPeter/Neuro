@@ -174,7 +174,7 @@ impl<'ctx> CodegenContext<'ctx> {
             .ok_or_else(|| CodegenError::InternalError("thunk lost its self parameter".into()))?
             .into_pointer_value();
 
-        // A `&mut self` receiver, and a `&self` one on a struct or enum, is already
+        // A `&mut self` receiver, and a `&self` one on a struct, enum or newtype, is already
         // pointer-passed; every other receiver is by value.
         let self_arg: BasicMetadataValueEnum<'ctx> =
             if matches!(method.self_param, Some(HirSelfParam::RefMut))

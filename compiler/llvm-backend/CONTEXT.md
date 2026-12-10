@@ -558,13 +558,14 @@ declared name equals an instance's, and LLVM prints such a symbol quoted (`@"ide
   mangled name in `consuming_self_methods` has its receiver `mark_moved_for_drop`-ed at the call
   site and registered in the callee's own drop scope, so a consumed `Drop` receiver is destroyed
   once, by the callee.
-- `&mut self`, and `&self` on a struct or enum, take the receiver **by pointer**: `codegen_method`
+- `&mut self`, and `&self` on a struct, enum or newtype, take the receiver **by pointer**: `codegen_method`
   emits `param[0]` as `ptr` and binds `self` directly to it (no copy) with the recorded type still
   the struct, so `self.field` reads and writes go through to the caller's storage and a reference
   into `self` outlives the call. It also seeds `type_env["self"]` so a `self.field = …` write
   resolves the struct. `shared_pointer_self` names the `&self` methods; `shared_self_address`
   lends a place where it stands, passes a borrow as it is, and spills anything else to a slot the
-  statement owns (`hold_unbound_temporary`). A `&self` on a newtype stays by value; a fresh tensor
+  statement owns (`hold_unbound_temporary`). A newtype's `&self` is recognized by the impl's
+  `self_type`, since its signature names only the erased inner type. A fresh tensor
   newtype receiver (`Row(...).m()`, `mk().m()`) is held in a cell to the statement's end
   (`DropTarget::TensorBuffer`), since its buffer has no other owner. `value_self`
   names every method whose receiver is passed by value, since a newtype over a tensor makes that
@@ -901,10 +902,11 @@ library into a module that declares any of its symbols, internal and `alwaysinli
 each at the library's symbol and refuses an overload it has no form of (a vector), then links the
 library into the body before its `-O2` run, so the calls inline before the loops vectorize.
 
-`codegen_reference` lends a tensor that is no binding (a field, an element, a referent) through a
-fresh cell holding its handle: a `&Tensor` is the address of a cell holding the handle, and
-whoever borrows it reads and writes the buffer the place owns, never the cell. That is how an
-outlined operation borrows `layer.w`.
+A `&Tensor` is the address of a cell holding the handle. `codegen_reference` lends a tensor place
+(a field, an element, a newtype's `.0`) through the slot `held_place_ptr` finds, which already holds
+the handle, so a reference a `&self` method returns into `self` still points at the caller's value.
+That is how an outlined operation borrows `layer.w`. Any other tensor operand gets a fresh cell
+holding its handle; whoever borrows it reads and writes the buffer, never the cell.
 
 ## DLPack Representation
 A tensor value *is* the exchange structure DLPack 1.1 defines, so the pointer a Neuro

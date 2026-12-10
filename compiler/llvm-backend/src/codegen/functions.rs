@@ -27,11 +27,12 @@ pub(crate) fn program_symbol(name: &str) -> String {
     }
 }
 
-/// Whether `method` takes a `&self` receiver of `self_ty` by address. A newtype over a
-/// scalar stays by value, since `Type::from_hir` erased it to a type with no place to lend.
-fn self_shared_by_pointer(method: &HirMethod, self_ty: Option<&Type>) -> bool {
+/// Whether `method`, in an impl for `impl_ty`, takes a `&self` receiver of `self_ty` by
+/// address. A newtype qualifies too, although `Type::from_hir` erased it to its inner type.
+fn self_shared_by_pointer(method: &HirMethod, self_ty: Option<&Type>, impl_ty: &HirType) -> bool {
     matches!(method.self_param, Some(HirSelfParam::Ref))
-        && matches!(self_ty, Some(Type::Struct(_) | Type::Enum(_)))
+        && (matches!(self_ty, Some(Type::Struct(_) | Type::Enum(_)))
+            || matches!(impl_ty, HirType::Newtype { .. }))
 }
 
 impl<'ctx> CodegenContext<'ctx> {
@@ -161,7 +162,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// A consuming `self` method takes the value, and owns what it was handed. A `&mut
     /// self` method takes the receiver's storage address (detected by its first LLVM
     /// parameter being a pointer), so field writes in the body propagate back to the
-    /// caller. A `&self` method on a struct or enum takes an address too, so a reference
+    /// caller. A `&self` method on a struct, enum or newtype takes an address too, so a reference
     /// into `self` points at the caller's value and not at a dead frame.
     pub(crate) fn codegen_method_call(
         &mut self,
@@ -291,12 +292,20 @@ impl<'ctx> CodegenContext<'ctx> {
         {
             return Ok(ptr);
         }
+        // A tensor newtype's value is itself a pointer (its handle), not its place.
+        let tensor_value = !borrowed && matches!(Type::from_hir(&receiver.ty), Type::Tensor { .. });
         match self.codegen_expr(receiver)? {
-            BasicValueEnum::PointerValue(ptr) => Ok(ptr),
+            BasicValueEnum::PointerValue(ptr) if !tensor_value => Ok(ptr),
             value => {
                 let slot = self.entry_alloca(value.get_type(), "self.tmp")?;
                 self.builder.build_store(slot, value)?;
                 self.hold_unbound_temporary(receiver, slot)?;
+                // A tensor newtype built for the call owns a buffer nothing else does, so
+                // the statement releases it: a reference the method returns into it may
+                // be read until then.
+                if tensor_value && builds_its_own_buffer(receiver) && self.pool_depth == 0 {
+                    self.hold_to_statement_end(slot, DropTarget::TensorBuffer)?;
+                }
                 Ok(slot)
             }
         }
@@ -315,7 +324,7 @@ impl<'ctx> CodegenContext<'ctx> {
     ) -> CodegenResult<()> {
         let struct_name = impl_def.type_name.clone();
         for method in &impl_def.methods {
-            self.declare_method(method, &struct_name, func_types)?;
+            self.declare_method(method, &struct_name, &impl_def.self_type, func_types)?;
         }
         Ok(())
     }
@@ -346,6 +355,7 @@ impl<'ctx> CodegenContext<'ctx> {
         &mut self,
         method: &HirMethod,
         struct_name: &str,
+        impl_ty: &HirType,
         func_types: &HashMap<String, Type>,
     ) -> CodegenResult<()> {
         let mangled = format!("{}__{}", struct_name, method.name);
@@ -366,7 +376,7 @@ impl<'ctx> CodegenContext<'ctx> {
         // A borrowed receiver is passed by pointer, so the body's field writes reach the
         // caller's value and a reference into it outlives the call; every other parameter
         // is by value.
-        let shared_by_pointer = self_shared_by_pointer(method, param_types.first());
+        let shared_by_pointer = self_shared_by_pointer(method, param_types.first(), impl_ty);
         if shared_by_pointer {
             let _ = self.shared_pointer_self.insert(mangled.clone());
         }
@@ -431,7 +441,7 @@ impl<'ctx> CodegenContext<'ctx> {
         };
 
         let self_by_pointer = matches!(method.self_param, Some(HirSelfParam::RefMut))
-            || self_shared_by_pointer(method, param_types.first());
+            || self.shared_pointer_self.contains(&mangled);
 
         let function = *self
             .functions

@@ -359,3 +359,54 @@ func main() -> i32 {
     // Per round 1 + 3 + 4 + 6 + 1 + 2 + 3.
     assert_eq!(exit, 60);
 }
+
+/// BUG-187: a reference into `self` returned by a newtype's `&self` method, or by a struct's
+/// `&self` method through a tensor field, points at the caller's value, not at the callee's
+/// dead copy. Each form below reads it back at `-O 2`, where the dead frame showed.
+#[test]
+fn regression_reference_into_self_outlives_the_call() {
+    let source = r#"
+newtype Row = Tensor<f32, [3]>
+newtype Id = i64
+struct Pair { t: Tensor<f32, [3]> }
+
+impl Row {
+    func first(&self) -> &Tensor<f32, [3]> { &self.0 }
+}
+impl Id {
+    func inner(&self) -> &i64 { &self.0 }
+}
+impl Pair {
+    func tensor(&self) -> &Tensor<f32, [3]> { &self.t }
+}
+
+func total(t: &Tensor<f32, [3]>) -> i32 { t.sum() as i32 }
+func via(r: &Row) -> i32 { r.first().sum() as i32 }
+func pick<T>(x: T) -> T { x }
+
+func main() -> i32 {
+    val r = Row([1.0, 2.0, 3.0])
+    val id = Id(7)
+    val p = Pair { t: [2.0, 2.0, 2.0] }
+    val bound = r.first()
+    val f = |q: &Row| q.first().sum() as i32
+    mut n = r.first().sum() as i32
+    n += bound.sum() as i32
+    n += total(r.first())
+    n += via(&r)
+    n += if n > 0 { pick(r.first()).sum() as i32 } else { 0 }
+    n += f(&r)
+    n += Row([1.0, 1.0, 1.0]).first().sum() as i32
+    n += *id.inner() as i32
+    n += total(p.tensor())
+    n
+}
+"#;
+    // Six reads of `r` at 6 each, then 3 + 7 + 6.
+    let expected = 6 * 6 + 3 + 7 + 6;
+    let exe = crate::compile_harness::compile_tagged(source, "bug187_self_reference", "2");
+    let status = std::process::Command::new(&exe).status().expect("run");
+    assert_eq!(status.code(), Some(expected));
+    let test = crate::compile_harness::CompileTest::new();
+    assert_eq!(test.run_leak_checked("bug187.nr", source), expected);
+}

@@ -11,6 +11,12 @@ means.
 
 ## [Unreleased]
 
+## [5.74.4] - 2026-12-10
+
+### Fixed
+
+- BUG-187: a reference into `self` returned by a newtype's `&self` method (`func first(&self) -> &Tensor<f32, [3]> { &self.0 }`) now points at the caller's value. A newtype's `&self` receiver is passed by address, like a struct's, and a borrow of a tensor field or a newtype's tensor is lent through the place's own slot. The same read through a struct's tensor field (`&self.t`) dangled too and is fixed with it. Both used to return garbage at `-O 2`.
+
 ## [5.74.3] - 2026-12-10
 
 ### Removed

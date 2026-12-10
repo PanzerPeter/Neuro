@@ -5,43 +5,6 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-187: a reference into `self` returned by a newtype's `&self` method dangles
-
-- **Status**: open, confirmed
-- **Area**: `llvm-backend` (`self_shared_by_pointer` in `codegen/functions.rs`)
-- **Severity**: major. Valid source compiles and reads freed stack memory: a silent wrong answer
-  at `-O 2`
-
-**Minimal repro**
-
-```neuro
-newtype Row = Tensor<f32, [3]>
-
-impl Row {
-    func first(&self) -> &Tensor<f32, [3]> { &self.0 }
-}
-
-func main() -> i32 {
-    val r = Row([1.0, 2.0, 3.0])
-    r.first().sum() as i32
-}
-```
-
-Expected: exit code 6. Observed: 6 at `-O 0`, a garbage value at `-O 2`.
-
-**Root cause**: a `&self` method on a struct or an enum takes its receiver by address, so a
-reference into `self` points at the caller's value. A newtype's `&self` receiver is passed by
-value instead, because the backend erases a newtype to its inner type and only `Struct` and `Enum`
-qualify. `&self.0` is then the address of the callee's own copy, dead once it returns.
-
-**Workaround**: return the value (`self.0.clone()`), or read through a free function that takes
-`&Row`.
-
-**Fix sketch**: pass every newtype's `&self` by address, as a struct's is: the declaration, the
-method call (a fresh tensor receiver needs a cell holding its handle, released at the statement's
-end), the path call (`Row::first(&r)`) and the operator and trait dispatch sites that call such a
-method.
-
 ## BUG-182: a `@gpu` function with a dynamic-extent result is an internal compiler error
 
 - **Status**: open, confirmed
