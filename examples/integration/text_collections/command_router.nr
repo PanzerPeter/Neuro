@@ -77,5 +77,7 @@ func main() -> i32 {
         total += v
     }
     println("ran {ran} steps, {failures} failed, top total {total}")
-    total
+    // An exit code above 255 is cut to its low byte on Linux and macOS and kept whole on
+    // Windows, so the code is taken modulo 256 to read the same everywhere.
+    total % 256
 }

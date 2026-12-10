@@ -205,7 +205,7 @@ impl Parser {
         let val_span = self.previous_span(start_span);
         let (pattern, scrutinee) = self.parse_val_head("'=' after a `while val` pattern")?;
         self.skip_newlines();
-        let mut body = self.parse_block()?;
+        let mut body = self.parse_unit_block()?;
         let end_span = self.previous_span(start_span);
         unit_tail(&mut body, end_span);
         let span = start_span.merge(end_span);

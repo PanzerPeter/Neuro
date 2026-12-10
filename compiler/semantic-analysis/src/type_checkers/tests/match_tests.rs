@@ -314,7 +314,7 @@ fn a_match_too_wide_to_verify_is_an_error_not_a_hang() {
     rows.push(vec!["false"; WIDTH].join(", "));
     let arms: Vec<String> = rows.iter().map(|r| format!("W::V({r}) => 1,")).collect();
     let body = format!(
-        "enum W {{ V({fields}) }}\nfunc f(w: W) -> i32 {{ match w {{ {} }} }}",
+        "enum W {{ V({fields}) }}\nfunc f(w: W) -> i32 {{ match w {{\n{}\n}} }}",
         arms.join("\n")
     );
     assert_eq!(

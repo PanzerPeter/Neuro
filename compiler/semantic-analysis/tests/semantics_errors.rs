@@ -514,3 +514,45 @@ fn error_binding_poisoned_by_an_earlier_error_is_not_reported_again_in_interpola
         "{errors:?}"
     );
 }
+
+/// BUG-185: an unknown bound and an undefined borrow operand are each reported once. A call
+/// on the parameter whose only bound is unknown, and the borrow of the undefined name, used
+/// to add an error each; `step` used to add the range stride error.
+#[test]
+fn regression_unknown_bound_and_undefined_borrow_report_once() {
+    let source = r#"func total(a: &impl Shape) -> f64 { a.area() }
+func walk<T: Missing>(t: T) -> i32 { t.step(2) }
+
+func main() -> i32 {
+    val x = &mut nope
+    0
+}"#;
+    let items = syntax_parsing::parse(source).unwrap();
+    let errors = type_check(&items).unwrap_err();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(matches!(errors[0], TypeError::UnknownTrait { .. }));
+    assert!(matches!(errors[1], TypeError::UnknownTrait { .. }));
+    assert!(matches!(errors[2], TypeError::UndefinedVariable { .. }));
+}
+
+/// BUG-185: a dynamic name in a `@gpu` signature is refused with a message that says the
+/// listed positions exclude such signatures; it used to list the very positions it was in.
+#[test]
+fn regression_dynamic_name_in_gpu_signature_says_why() {
+    let source = r#"@gpu
+func twice(a: &Tensor<f32, [?B, 3]>) -> Tensor<f32, [?B, 3]> {
+    a * 2.0f32
+}"#;
+    let items = syntax_parsing::parse(source).unwrap();
+    let errors = type_check(&items).unwrap_err();
+    let refused = errors
+        .iter()
+        .find(|e| matches!(e, TypeError::DynamicNameNotAllowed { .. }))
+        .expect("dynamic name refused");
+    assert!(
+        refused
+            .to_string()
+            .contains("outside `@grad`, `@gpu` and `@kernel` signatures"),
+        "{refused}"
+    );
+}

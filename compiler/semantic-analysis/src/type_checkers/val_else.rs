@@ -73,8 +73,15 @@ impl TypeChecker {
             self.record_error(TypeError::ValElseMustDiverge { span });
         }
 
-        // Binding the scrutinee moves it, exactly as an ordinary `val` does.
-        self.record_move(value);
+        // A binding that owns something moves the scrutinee, as an ordinary `val` does. One
+        // that takes only `Copy` parts leaves it usable, as the same pattern in a `match`
+        // arm does.
+        if bindings
+            .iter()
+            .any(|(_, ty, _)| self.is_type_move_tracked(ty))
+        {
+            self.record_move(value);
+        }
         // A binding is a part of the scrutinee, so it holds what the scrutinee borrows.
         let mut declared = std::collections::HashSet::new();
         for (name, ty, binding_span) in bindings {

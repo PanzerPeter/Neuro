@@ -1052,7 +1052,8 @@ compiler bug, not a diagnostic.
   function exactly as the checker does; `.0` on a newtype-typed object lowers to `NewtypeAccess`.
   No `HirItem` is emitted: the backends erase the wrapper.
 - **Collections** (`collections.rs`): `lower_collection_new` lowers `Vec::new()` and its siblings
-  to `HirExprKind::CollectionNew` typed from the annotated target (`Vec::with_capacity(n)`, matched
+  to `HirExprKind::CollectionNew` typed from a turbofish on the function (`Vec::new::<T>()`) or
+  else the annotated target (`Vec::with_capacity(n)`, matched
   by `is_collection_ctor`, carries its lowered `n` as `capacity`), and `lower_collection_method`
   re-derives each method's argument and result types, instantiating `Option<T>` through the
   ordinary generic-enum path so backends see a real `HirItem::Enum`: `get` / `get_mut` yield

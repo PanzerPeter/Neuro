@@ -36,6 +36,7 @@ mod collection_elements;
 mod collection_string_ownership;
 mod collections;
 mod combinations_5d;
+mod combinations_5e;
 mod comparison_chains;
 mod compose_operator;
 mod compound_assignment;

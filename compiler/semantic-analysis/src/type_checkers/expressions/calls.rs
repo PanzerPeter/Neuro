@@ -465,6 +465,15 @@ impl TypeChecker {
                             }
                             None => {}
                         }
+                        // Every bound written on the parameter named an unknown trait,
+                        // which is reported where it is written: what the parameter
+                        // offers is unknown, so its calls are checked no further.
+                        if self.generic_bounds.get(param).is_some_and(Vec::is_empty) {
+                            for arg in args {
+                                let _ = self.check_expr(arg, None);
+                            }
+                            return Some(Type::Unknown);
+                        }
                         // `PartialEq` and `Comparable` are operator lang-items, not declared
                         // traits, so their methods are typed here.
                         let this = Type::Generic(param.clone());
@@ -699,6 +708,7 @@ impl TypeChecker {
                     return Some(self.check_collection_new(
                         kind,
                         with_capacity,
+                        type_args,
                         args,
                         expected,
                         *path_span,

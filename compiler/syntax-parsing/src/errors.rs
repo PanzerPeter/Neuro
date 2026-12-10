@@ -65,6 +65,11 @@ pub enum ParseError {
     OneElementTuple { span: Span },
 
     #[error(
+        "a trailing comma belongs to a list that spans lines: remove this one, or put the closing delimiter on a line of its own"
+    )]
+    OneLineTrailingComma { span: Span },
+
+    #[error(
         "binding '{name}' has no initializer; a `val` or `mut` is initialized where it is declared: write `= value`"
     )]
     MissingInitializer { name: String, span: Span },
@@ -171,6 +176,7 @@ impl ParseError {
             | ParseError::LifetimeAfterTypeArgument { span }
             | ParseError::UnquotedLoopLabel { span, .. }
             | ParseError::OneElementTuple { span }
+            | ParseError::OneLineTrailingComma { span }
             | ParseError::MissingInitializer { span, .. }
             | ParseError::ExportNotAllowed { span, .. }
             | ParseError::MisplacedNoPrelude { span }

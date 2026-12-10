@@ -157,7 +157,7 @@ fn a_struct_destructure_is_still_a_destructure() {
     let body = first_fn_body(
         r#"
         func test() {
-            val Point { x, y } = p
+            val Point { x, y } = p()
         }
     "#,
     );

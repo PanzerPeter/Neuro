@@ -46,6 +46,8 @@ pub(crate) fn is_fresh_value(expr: &HirExpr) -> bool {
         // A block's tail is moved out to its reader.
         | HirExprKind::Block { .. }
         | HirExprKind::Unsafe { .. } => true,
+        // A newtype is its inner value, fresh when that value is.
+        HirExprKind::NewtypeConstruct { value, .. } => is_fresh_value(value),
         HirExprKind::FieldAccess { object, .. }
         | HirExprKind::TupleIndex { object, .. }
         | HirExprKind::NewtypeAccess { object } => is_fresh_value(object),

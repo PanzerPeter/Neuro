@@ -112,3 +112,40 @@ func main() -> i32 {
         .expect("compile/run failed");
     assert_eq!(exit, 44);
 }
+
+/// BUG-183: a destructuring `val` (and a `val-else`) whose bindings take only `Copy` parts
+/// moves nothing, as the same pattern in a `match` arm does, so the value stays usable. It
+/// used to move the whole value. A binding that owns something still takes its part, and
+/// each owner is released once.
+#[test]
+fn regression_destructure_of_copy_parts_leaves_the_value_usable() {
+    let test = crate::compile_harness::CompileTest::new();
+    let exit = test.run_leak_checked(
+        "destructure_copy_parts.nr",
+        r#"
+struct Rec { name: string, n: i32 }
+struct Pair { left: Rec, k: i32 }
+
+func main() -> i32 {
+    mut t = 0
+    for i in 0..10 {
+        val r = Rec { name: "ab" + "", n: 2 }
+        val Rec { n, .. } = r
+        val Rec { name: "ab", n: m } = r else { return 99 }
+        t += r.name.len() as i32 + n + m
+        val p = Pair { left: Rec { name: "xyz" + "", n: 1 }, k: 4 }
+        val Pair { left: Rec { n: q, .. }, k } = p
+        val Pair { left: Rec { name, .. }, .. } = p
+        t += q + k + name.len() as i32
+        val tup = ("cd" + "", 5)
+        val (_, five) = tup
+        val (s, _) = tup
+        t += five + s.len() as i32
+    }
+    t / 10
+}
+"#,
+    );
+    // 2 + 2 + 2, then 1 + 4 + 3, then 5 + 2.
+    assert_eq!(exit, 21);
+}

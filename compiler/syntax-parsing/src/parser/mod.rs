@@ -260,6 +260,24 @@ impl Parser {
     /// `close` follows, which makes that comma a trailing one. A trailing comma is
     /// accepted only when the closing delimiter sits on a later line: `f(a, b,)` on one
     /// line stays an error, reported by whatever parses the next element.
+    /// Refuse a comma that its list's closing `)`, `]` or `}` follows on the same line. A
+    /// trailing comma belongs to a list that spans lines. The parameter, argument and array
+    /// loops refuse one as they read it, so a program that parsed has its remaining lists
+    /// (fields, variants, tuples, patterns, arms, imports) checked here, by one rule.
+    pub(super) fn refuse_one_line_trailing_comma(&self) -> ParseResult<()> {
+        for pair in self.tokens.windows(2) {
+            if pair[0].kind == TokenKind::Comma
+                && matches!(
+                    pair[1].kind,
+                    TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace
+                )
+            {
+                return Err(ParseError::OneLineTrailingComma { span: pair[0].span });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn trailing_comma_before(&mut self, close: &TokenKind) -> bool {
         let line_ended = self.check(&TokenKind::Newline);
         self.skip_newlines();

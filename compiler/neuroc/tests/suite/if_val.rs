@@ -228,3 +228,53 @@ func main() -> i32 {
         "diagnostic should name the missing `=`; got: {message}"
     );
 }
+
+/// An `if val` chain that ends a loop body or the body of a function returning nothing is a
+/// statement whose value nothing reads, so its branches may differ in type, as a plain `if`
+/// there may. Only a chain before the tail used to get the rule.
+#[test]
+fn regression_tail_if_val_of_a_unit_body_may_mix_branch_types() {
+    crate::compile_harness::assert_exit(
+        "tail_if_val_unit_body.nr",
+        r#"
+func side(o: Option<i32>) {
+    if val Some(v) = o { println("{v}") } else { "none" }
+}
+
+trait Show {
+    func show(&self, o: Option<i32>) {
+        if val Some(v) = o { println("{v}") } else { 0 }
+    }
+}
+
+struct S {}
+impl Show for S {}
+
+func main() -> i32 {
+    side(Some(4))
+    S {}.show(Some(5))
+    mut out = 0
+    for i in 0..5 {
+        val p = (i, i * i)
+        if val (2, sq) = p { out += sq } else { "ignored" }
+    }
+    mut n = 0
+    while n < 3 {
+        n += 1
+        if val 2 = n { out += 1 } else { "x" }
+    }
+    mut q: Vec<i32> = Vec::new()
+    q.push(1)
+    while val Some(x) = q.pop() {
+        if val 1 = x { out += 10 } else { false }
+    }
+    out += loop {
+        if val 5 = out { break 1 } else { "y" }
+        break 0
+    }
+    out
+}
+"#,
+        15,
+    );
+}

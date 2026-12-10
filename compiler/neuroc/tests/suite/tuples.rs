@@ -178,15 +178,25 @@ func main() -> i32 {
     );
 }
 
+/// A trailing comma belongs to a tuple that spans lines; on one line it is refused, as in
+/// every other list.
 #[test]
 fn trailing_comma_after_two_elements_is_still_a_tuple() {
     let test = CompileTest::new();
     let source = r#"
 func main() -> i32 {
-    val t = (3, 4,)
+    val t = (
+        3,
+        4,
+    )
     t.0 + t.1
 }
 "#;
+    let one_line = crate::compile_harness::rejected(
+        "tuple_trailing_one_line.nr",
+        "func main() -> i32 {\n    val t = (3, 4,)\n    t.0 + t.1\n}\n",
+    );
+    assert!(one_line.contains("trailing comma"), "{one_line}");
     let exit = test
         .compile_and_run("tuple_trailing.nr", source)
         .expect("compile/run failed");

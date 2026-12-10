@@ -72,7 +72,7 @@ fn an_exclusive_range_ending_past_i64_max_keeps_its_bits() {
     // `2^63` truncates to `i64::MIN`; the inclusive end one below it is `i64::MAX`, the
     // same bits a `u64` scrutinee compares against `2^63 - 1`.
     let program = lower(
-        "func classify(x: u64) -> i32 { return match x { 0..9223372036854775808 => 1, _ => 2, } }
+        "func classify(x: u64) -> i32 { return match x { 0..9223372036854775808 => 1, _ => 2 } }
          func main() -> i32 { classify(5) }",
     );
     let HirStmt::Return { value: Some(m), .. } = &function_body(&program, "classify")[0] else {

@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
-use super::context::CodegenContext;
-use super::drops::is_pure_place;
+use super::context::{CodegenContext, DropTarget};
+use super::drops::{builds_its_own_buffer, is_pure_place};
 
 /// The implicit method receiver's binding name. `self` is a keyword, so nothing else
 /// in a body can be bound under it.
@@ -256,6 +256,18 @@ impl<'ctx> CodegenContext<'ctx> {
         // address was addressed in place, or held to the statement's end when it was built.
         if !self_by_pointer && !self.consuming_self_methods.contains(mangled_name) {
             self.drop_unbound_temporary(receiver, self_arg)?;
+            // A tensor newtype built for the call hands over a buffer nothing else owns,
+            // as a borrowed fresh tensor does, so the statement releases it: a reference
+            // the method returns into it may be read until then.
+            if let (Type::Tensor { .. }, BasicValueEnum::PointerValue(handle)) =
+                (Type::from_hir(&receiver.ty), self_arg)
+                && builds_its_own_buffer(receiver)
+                && self.pool_depth == 0
+            {
+                let cell = self.entry_alloca(handle.get_type(), "self.cell")?;
+                self.builder.build_store(cell, handle)?;
+                self.hold_to_statement_end(cell, DropTarget::TensorBuffer)?;
+            }
         }
 
         Ok(call_result.try_as_basic_value().basic())

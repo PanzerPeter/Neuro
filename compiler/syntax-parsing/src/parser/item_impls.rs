@@ -254,7 +254,10 @@ impl Parser {
         let default_body = if matches!(self.peek_next_nonnewline_kind(), Some(TokenKind::LeftBrace))
         {
             self.skip_newlines();
-            Some(self.parse_block()?)
+            Some(match return_type {
+                None => self.parse_unit_block()?,
+                Some(_) => self.parse_block()?,
+            })
         } else {
             None
         };

@@ -11,6 +11,30 @@ means.
 
 ## [Unreleased]
 
+## [5.74.2] - 2026-12-10
+
+### Fixed
+
+- BUG-183: a destructuring `val` or a `val-else` whose bindings take only `Copy` parts no longer moves the value, so it stays usable, as after the same pattern in a `match`. A destructuring `val` of a place now projects each binding from the place, so a binding that takes an owned part moves that part only.
+- BUG-184: `Vec::new::<T>()`, `HashMap::new::<K, V>()` and `Vec::with_capacity::<T>(n)` take their element types from the turbofish, as the hint for `Vec::<T>::new()` says. They used to ask for an annotation.
+- BUG-185: a call on a parameter whose only bound names an unknown trait, and a borrow of an undefined name, no longer add an error to the one already reported. The message for a dynamic name in a `@grad`, `@gpu` or `@kernel` signature now says those signatures are excluded.
+- BUG-168: a `match` on a scrutinee that never produces a value (`match panic("x") { ... }`) is one error naming the divergence. A payload binding used to take the generic enum's own parameter, and its use reported `T`.
+- BUG-179: a newtype built in place or returned by a call, and only borrowed or used as a `&self` receiver, is released at the end of its statement. A tensor newtype in each of those positions, and a string newtype receiver, leaked.
+- An `if val ... else` chain that ends a loop body or the body of a function returning nothing may have branches of different types, as a plain `if` there may. Only a chain before the tail got the rule.
+- `examples/integration/text_collections/command_router.nr` exited with 297 on Windows, where an exit code is not cut to its low byte. It now returns its total modulo 256.
+
+### Changed
+
+- BUG-159: a trailing comma before a closing `)`, `]` or `}` on the same line is refused in every list, with an error that names the rule. Struct fields, struct literals, enum variants, tuples, tuple and struct patterns, `match` arms and import lists accepted it; a list that spans lines still takes one. Programs that wrote one on a single line stop compiling.
+
+### Added
+
+- BUG-187 in `docs/BUGS.md`: a reference into `self` returned by a newtype's `&self` method dangles.
+
+### Tests
+
+- The 5E combination sweep (`combinations_5e.rs`): tuple, struct and string patterns, `field: pattern` destructuring, the `()` pattern and `if val` statements met with traits and bounds, generics, imports, late definitions, closures, `break` values, held borrows and fresh owners, plus `Rng` and the shortest float text, each at `-O 0` and `-O 2` and under AddressSanitizer.
+
 ## [5.74.1] - 2026-12-10
 
 ### Fixed

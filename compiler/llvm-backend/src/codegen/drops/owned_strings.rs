@@ -28,6 +28,8 @@ pub(crate) const STRING_OWNER_BIT: u64 = 1 << 63;
 pub(crate) fn builds_its_own_buffer(expr: &HirExpr) -> bool {
     match expr.kind {
         HirExprKind::TensorIndex { .. } => return matches!(expr.ty, HirType::Tensor { .. }),
+        // A newtype is its inner value, so it hands back the buffer that value built.
+        HirExprKind::NewtypeConstruct { ref value, .. } => return builds_its_own_buffer(value),
         // Reading a tensor out of a temporary (`make().b`) moves it out and releases
         // the rest, so the reader is its last owner.
         HirExprKind::FieldAccess { .. }

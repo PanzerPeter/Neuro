@@ -470,3 +470,28 @@ fn test_lex_error_inside_an_interpolation_hole_points_at_the_file() {
     let at = source.find('\u{20ac}').expect("source holds the character");
     assert_eq!(err.span().map(|s| s.start), Some(at), "{err}");
 }
+
+/// BUG-159: a trailing comma before a closing delimiter on the same line is refused in every
+/// list, as it is in parameter, argument and array lists. Struct fields, struct literals, enum
+/// variants, tuples, patterns, `match` arms and imports used to take it. Across lines it is fine.
+#[test]
+fn regression_one_line_trailing_comma_is_refused_in_every_list() {
+    for source in [
+        "struct C { a: i32, b: i32, }",
+        "enum E { A, B, }",
+        "func f() -> i32 { val c = C { a: 1, b: 2, }\n 0 }",
+        "func f() -> i32 { val (x, y,) = (1, 2)\n x }",
+        "func f() -> (i32, i32) { (1, 2,) }",
+        "func f(t: (i32, i32)) -> i32 { match t { (a, _,) => a } }",
+        "func f(x: i32) -> i32 { match x { 1 => 2, _ => 3, } }",
+        "import m::{a, b,}",
+    ] {
+        let err = syntax_parsing::parse(source).expect_err(source);
+        assert!(
+            matches!(err, syntax_parsing::ParseError::OneLineTrailingComma { .. }),
+            "{source}: {err:?}"
+        );
+    }
+    let spanning = "struct C {\n    a: i32,\n    b: i32,\n}\nfunc f() -> i32 {\n    val c = C {\n        a: 1,\n        b: 2,\n    }\n    match c.a {\n        1 => 2,\n        _ => 3,\n    }\n}";
+    assert!(syntax_parsing::parse(spanning).is_ok());
+}

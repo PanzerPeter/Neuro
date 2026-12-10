@@ -87,6 +87,20 @@ impl Parser {
         }
         self.current = after_init;
 
+        // A place is projected directly, so each binding moves only the part it takes, as
+        // the same pattern in a `match` arm does: one that takes a `Copy` part leaves the
+        // value usable. The temporary stays for any other expression, which must be
+        // evaluated once, and for a pattern that rebinds the place's own name, which a
+        // later projection would read instead.
+        if let Some(root) = place_root(&init) {
+            let mut names = Vec::new();
+            pattern.binding_names(&mut names);
+            if !names.contains(&root) {
+                self.expand_pattern(&pattern, init, mutable, start_span, out);
+                return Ok(());
+            }
+        }
+
         let tmp = Identifier {
             name: format!("__destructure_{}", self.next_destructure_id()),
             span: start_span,
@@ -416,6 +430,39 @@ impl Parser {
                         exact: true,
                         span,
                     }));
+                }
+            }
+        }
+    }
+}
+
+/// The binding a place expression reads (`p`, `p.inner`, `p.0`), or `None` for any other
+/// expression.
+fn place_root(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Identifier(ident) => Some(ident.name.clone()),
+        Expr::FieldAccess { object, .. } | Expr::TupleIndex { object, .. } => place_root(object),
+        _ => None,
+    }
+}
+
+impl DestructurePattern {
+    /// Push every name the pattern binds, rest bindings included.
+    fn binding_names(&self, out: &mut Vec<String>) {
+        match self {
+            DestructurePattern::Wildcard => {}
+            DestructurePattern::Bind(name) => out.push(name.name.clone()),
+            DestructurePattern::Tuple(subs) => subs.iter().for_each(|sub| sub.binding_names(out)),
+            DestructurePattern::Struct { fields } => {
+                fields.iter().for_each(|(_, sub)| sub.binding_names(out));
+            }
+            DestructurePattern::Array(elems) => {
+                for elem in elems {
+                    match elem {
+                        ArrayPatternElem::Pattern(sub) => sub.binding_names(out),
+                        ArrayPatternElem::Rest(Some(name)) => out.push(name.name.clone()),
+                        ArrayPatternElem::Rest(None) => {}
+                    }
                 }
             }
         }

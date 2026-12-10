@@ -58,8 +58,11 @@ impl<'ctx> CodegenContext<'ctx> {
         )?;
 
         self.builder.position_at_end(ok_bb);
-        let (ownership, disowned) =
-            self.taken_ownership(scrutinee, &scrut_sem, !bindings.is_empty())?;
+        // Only a binding that owns something takes the value over, the checker's rule.
+        let binds_owner = bindings
+            .iter()
+            .any(|binding| self.holds_owner(&Type::from_hir(&binding.ty)));
+        let (ownership, disowned) = self.taken_ownership(scrutinee, &scrut_sem, binds_owner)?;
         // Deliberately not restored: these bindings belong to the enclosing block and
         // must stay visible to every statement after this one.
         let _ = self.bind_arm(bindings, scrut_alloca, &scrut_sem, ownership)?;
@@ -127,7 +130,7 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Who owns what the bindings on the current path take out of the scrutinee. A
     /// temporary has no other owner left. A place is moved by the statement, so when
-    /// something is bound it gives up what it holds, as a `match` scrutinee does;
+    /// a binding owns something it gives up what it holds, as a `match` scrutinee does;
     /// otherwise its scope still releases the payload once the binding has moved it on.
     /// A value whose only owners are function values is copied, and the bindings take
     /// counts of their own. Also returns the drop flags it cleared, each with what it held.

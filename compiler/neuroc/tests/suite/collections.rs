@@ -507,3 +507,29 @@ func main() -> i32 {{
         );
     }
 }
+
+/// BUG-184: the turbofish after `new` names the element types, as the compiler's own hint
+/// for `Vec::<T>::new()` says; it used to be ignored and the call asked for an annotation.
+#[test]
+fn regression_collection_new_turbofish_names_the_element_types() {
+    crate::compile_harness::assert_exit(
+        "vec_new_turbofish.nr",
+        r#"
+func main() -> i32 {
+    mut v = Vec::new::<bool>()
+    v.push(true)
+    mut m = HashMap::new::<string, i32>()
+    m.insert("a" + "", 4)
+    mut c = Vec::with_capacity::<u8>(2)
+    c.push(3)
+    v.len() as i32 + m.len() as i32 + c[0] as i32
+}
+"#,
+        5,
+    );
+    let error = crate::compile_harness::rejected(
+        "vec_new_turbofish_count.nr",
+        "func main() -> i32 {\n    val m = HashMap::new::<i32>()\n    0\n}\n",
+    );
+    assert!(error.contains("HashMap"), "{error}");
+}

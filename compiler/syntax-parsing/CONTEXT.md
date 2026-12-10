@@ -118,7 +118,9 @@ no types.
   a `__destructure_N` temp and expands one projection per leaf through a parse-local
   `DestructurePattern` (supporting `_` wildcards and nesting). A struct field is a shorthand
   binding or `field: pattern`, and a closing `..` is accepted; each becomes a `FieldAccess`
-  projection. Array elements become `Index` binds. A head the destructuring grammar refuses
+  projection. A place right-hand side (`p`, `p.f`, `p.0`) gets no temp: each leaf projects from the place
+  itself, so a leaf moves only its own part and one that takes a `Copy` part leaves the value
+  usable, as a `match` arm does. A pattern that rebinds the place's root name keeps the temp. Array elements become `Index` binds. A head the destructuring grammar refuses
   (`P { x: 0, y }`, a literal inside) is read again as a `val-else` before its error is reported. A trailing rest expands to
   `Expr::ArrayRest { exact: false }`, and a rest-less array pattern adds a discarded
   `ArrayRest { exact: true }` as an arity assertion.
@@ -152,7 +154,9 @@ no types.
   the `match` arms would have to agree. A chain with an `else` that is not its block's tail is a
   statement whose value is unused, so `parse_block` gives each of its branches the same tail,
   through `else if val` links and the plain `if` chains around them (`discard_if_val_value`):
-  its branches may then differ in type, as a plain `if` statement's may. The parser keeps the
+  its branches may then differ in type, as a plain `if` statement's may. A block nothing reads
+  (a loop body, the body of a function or method with no return type) is read by
+  `parse_unit_block`, which gives its tail chain the same treatment. The parser keeps the
   spans of the `match`es it built for `if val` (`if_val_matches`) to tell them from a `match`
   the user wrote, whose arms still agree. `while val P = e { B }` becomes
   `while (true) { match e { P => { B }, _ => break } }`: a `while` so `break` still carries no
@@ -197,12 +201,14 @@ the tuple-index parse, so it needs no expression grammar of its own.
   `(2 + 3)` parsed as `f()(2 + 3)`, and a following `[1, 2]` as an index, both of which
   type-checked with a callable on the left. A leading `.` still continues, since it cannot start a
   statement.
-- **A trailing comma needs a line break before the closing delimiter.** Parameter lists, generic
+- **A trailing comma needs a line break before the closing delimiter.** `parse_program` ends with
+  `refuse_one_line_trailing_comma`, a scan of the token stream for a comma that `)`, `]` or `}`
+  directly follows (`OneLineTrailingComma`), so every list keeps the rule whatever loop parsed it.
+  Parameter lists, generic
   parameter lists, closure parameters, call arguments and array literals ask
   `trailing_comma_before(close)` after each `,`: it accepts the comma as the list's last token
   only when a newline separated it from the delimiter, so `f(a, b,)` on one line is still an
-  error. The struct, enum, tuple, pattern and import loops do not use it and accept the comma
-  on one line as well (BUG-159).
+  error, reported by whatever parses the next element.
 - **`@` (matmul) sits at `Precedence::Product`** with `*` `/` `%`: Appendix B row 4, as in PEP
   465, so a mix groups left to right (`a * b @ c` is `(a * b) @ c`), and looser than `as` so
   `a @ b as f32` casts the right operand. It is an ordinary left-associative infix in `is_binary_op` /

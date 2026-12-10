@@ -177,7 +177,7 @@ impl Parser {
     /// expression position (labels are a statement-loop concern).
     pub(super) fn parse_loop_expr(&mut self, start_span: Span) -> ParseResult<Expr> {
         self.skip_newlines();
-        let body = self.parse_block()?;
+        let body = self.parse_unit_block()?;
         let end_span = self.previous_span(start_span);
         Ok(Expr::Loop {
             label: None,
@@ -197,7 +197,7 @@ impl Parser {
         self.skip_newlines();
         self.consume(TokenKind::Loop, "'loop'")?;
         self.skip_newlines();
-        let body = self.parse_block()?;
+        let body = self.parse_unit_block()?;
 
         let end_span = self.previous_span(start_span);
         Ok(Expr::Loop {

@@ -564,7 +564,9 @@ declared name equals an instance's, and LLVM prints such a symbol quoted (`@"ide
   into `self` outlives the call. It also seeds `type_env["self"]` so a `self.field = …` write
   resolves the struct. `shared_pointer_self` names the `&self` methods; `shared_self_address`
   lends a place where it stands, passes a borrow as it is, and spills anything else to a slot the
-  statement owns (`hold_unbound_temporary`). A `&self` on a newtype stays by value. `value_self`
+  statement owns (`hold_unbound_temporary`). A `&self` on a newtype stays by value; a fresh tensor
+  newtype receiver (`Row(...).m()`, `mk().m()`) is held in a cell to the statement's end
+  (`DropTarget::TensorBuffer`), since its buffer has no other owner. `value_self`
   names every method whose receiver is passed by value, since a newtype over a tensor makes that
   value a pointer and the LLVM parameter type cannot say which it is. A call by path (`M::get(&m)`,
   or `M::get` used as a function) passes a borrow, which `codegen_call` loads through for a
@@ -772,7 +774,9 @@ than assuming the prelude's declaration order.
 - **Newtypes**. Transparent at runtime: `Type::from_hir` erases `HirType::Newtype { inner, .. }`
   to `from_hir(inner)`, so codegen never sees a newtype. `NewtypeConstruct` and `NewtypeAccess`
   both codegen their inner expression unchanged. No backend `Type` variant, type mapping, or item
-  handling. As a place, `x.0` is `x` itself: the place and drop walks (`held_place_ptr`,
+  handling. A construction is fresh when its inner value is (`is_fresh_value`,
+  `builds_its_own_buffer`), so a newtype built in place and only borrowed is released by its
+  statement. As a place, `x.0` is `x` itself: the place and drop walks (`held_place_ptr`,
   `moved_place`, `place_shape`, `is_fresh_value`, `reads_through_collection_slot`) pass through
   `NewtypeAccess` without adding a path segment, so a read, a `&mut` receiver and a move through
   `.0` reach the newtype's own storage and flags.
@@ -1093,8 +1097,8 @@ to the arm that runs.
 the branch, and the else block runs in its own drop scope with its binding saved and restored. The
 success block's bindings are materialized by `bind_arm` and deliberately **not** restored: they
 belong to the enclosing block, which is the whole difference from a match arm. Their ownership
-follows a `match` (`taken_ownership`): the statement moves a place scrutinee, so on the path that
-binds something the place gives up what it holds (`mark_held_moved_for_drop`) and the binding
+follows a `match` (`taken_ownership`): the statement moves a place scrutinee, so on the path whose
+bindings own something (`holds_owner`, the checker's rule) the place gives up what it holds (`mark_held_moved_for_drop`) and the binding
 takes it, and a temporary has no other owner to begin with. The binding registers in the enclosing
 scope on a hit and in the else scope on a miss; a temporary missed with no else binding is
 destroyed there whole. On a hit, what the bindings leave of a value the statement took over (a

@@ -45,6 +45,14 @@ impl TypeChecker {
                 span,
             });
         }
+        // A scrutinee that diverges has no type for the patterns to read, so a payload
+        // would bind at the enum's own parameter. No arm can run: the `match` is refused
+        // once, and its bindings take the unknown type an earlier error gives them.
+        if expr_diverges(scrutinee) {
+            self.record_error(TypeError::MatchOnDivergingValue {
+                span: scrutinee.span(),
+            });
+        }
 
         // An unmatchable scrutinee has been reported once. Checking the patterns
         // against its real type only restates that in worse words: a `string`

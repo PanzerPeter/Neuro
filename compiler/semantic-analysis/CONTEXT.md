@@ -754,7 +754,8 @@ it has no display form, so `{x:?}` renders it and `{x}` does not (`UnrenderableS
 
 **Places, borrows, and derefs.** The `Expr::Reference` arm requires a *place*: a binding, or a
 field, tuple element, or array / slice / `Vec` element chain rooted in one, possibly through a
-deref (`is_borrowable_sub_place`; a temporary or a tensor coordinate is `CannotBorrowValue`). The
+deref (`is_borrowable_sub_place`; a temporary or a tensor coordinate is `CannotBorrowValue`,
+unless an earlier error left the operand `Unknown`, which was reported already). The
 one exception is a shared borrow of a `Copy` temporary that is a whole call argument
 (`temporary_borrow_slot`, set by the argument loops): it is accepted and recorded in
 `call_temporary_borrows`, and the call refuses it as `TemporaryBorrowEscapes` when its result can
@@ -1241,7 +1242,9 @@ carry the trait system. `register_impl` calls `check_trait_conformance` for any
 non-lang-item trait impl: every required method present (`MissingTraitMethod`), each impl method a
 trait member (`NotATraitMethod`) with a matching signature (`TraitMethodSignatureMismatch`), or
 `UnknownTrait`. Method dispatch resolves `obj.m()` on a bounded type parameter via
-`resolve_generic_trait_method`. Traits are otherwise fully erased: the parser injects default
+`resolve_generic_trait_method`. A parameter whose every written bound named an unknown trait has
+an empty `generic_bounds` entry; a method call on it checks its arguments and returns `Unknown`
+silently, since the unknown trait was reported where it was written. Traits are otherwise fully erased: the parser injects default
 methods into impls, so they check as ordinary methods.
 
 **Generic trait methods.** A `TraitMethod` declares `generics`, `lifetimes` and
@@ -1595,8 +1598,11 @@ usefulness is NP-complete and source is untrusted; passing the budget is a `NonE
 `VariableAlreadyDefined` at the second binding, as in a destructuring `val`. An arm that binds a move-tracked value takes it
 out of the scrutinee, so `take_from_scrutinee` records a move of an owned scrutinee and reports
 `CannotMoveOutOfBorrow` for a borrowed one (a `&self` receiver, a `&Enum`, a `*r`): binding a
-`Vec` payload out of a borrow freed it twice. Errors: `NonExhaustiveMatch`,
-`UnsupportedMatchScrutinee`, `PatternTypeMismatch`, `MatchArmTypeMismatch`, `InvalidRangePattern`,
+`Vec` payload out of a borrow freed it twice. A `val-else` follows the same rule: it moves its
+scrutinee only when a binding is move-tracked, so binding only `Copy` parts leaves the value
+usable. A scrutinee that `expr_diverges` is `MatchOnDivergingValue`, once: no arm can run, and the
+arms' bindings take `Unknown` from the refused program instead of the enum's own parameter. Errors:
+`NonExhaustiveMatch`, `UnsupportedMatchScrutinee`, `MatchOnDivergingValue`, `PatternTypeMismatch`, `MatchArmTypeMismatch`, `InvalidRangePattern`,
 `VariantPatternFormMismatch`, `OrPatternBindingMissing`, `OrPatternBindingType`,
 `AtPatternBindsOwner`, `UntestableLiteralPattern`, `ArrayPatternLengthMismatch`.
 
@@ -1933,7 +1939,8 @@ compiler-known nominal type, never `Copy` and always move-tracked.
   local), and only a lookup's result borrows the receiver itself
   (`collection_result_borrows_receiver`: `pop` and `remove` move their element out).
 - `check_collection_new` types `Vec::new()` and `Vec::with_capacity(n)` (one integer argument)
-  from the expected type, else `CollectionTypeNotInferable`.
+  from a turbofish on the function (`Vec::new::<bool>()`, resolved through `resolve_collection`),
+  else from the expected type, else `CollectionTypeNotInferable`.
 - `resolve_collection_method` types the method surface, requiring a mutable receiver for the
   mutating half. `push` and `insert` MOVE their key and value arguments (`record_move`). `get`
   lends `Option<&T>` (`ResultShape::OptionBorrow`) and takes a transient shared borrow of a bare

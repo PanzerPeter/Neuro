@@ -29,7 +29,7 @@ impl Parser {
         let condition = self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?;
         self.skip_newlines();
 
-        let body = self.parse_block()?;
+        let body = self.parse_unit_block()?;
 
         let end_span = self.previous_span(condition.span());
 
@@ -53,7 +53,7 @@ impl Parser {
     ) -> ParseResult<Stmt> {
         self.skip_newlines();
 
-        let body = self.parse_block()?;
+        let body = self.parse_unit_block()?;
 
         let end_span = self.previous_span(start_span);
 
@@ -128,7 +128,7 @@ impl Parser {
             if !pair {
                 Self::check_head_agrees(&index, pair_head, iterable.span())?;
             }
-            let mut body = self.parse_block()?;
+            let mut body = self.parse_unit_block()?;
             let end_span = self.previous_span(iterable.span());
             let span = start_span.merge(end_span);
 
@@ -188,7 +188,7 @@ impl Parser {
         // pair head here and point at the spelling that works.
         Self::check_head_agrees(&index, None, end.span())?;
 
-        let body = self.parse_block()?;
+        let body = self.parse_unit_block()?;
 
         let end_span = self.previous_span(end.span());
 

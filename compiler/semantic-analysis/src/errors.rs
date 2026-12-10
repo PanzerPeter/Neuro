@@ -592,7 +592,7 @@ pub enum TypeError {
     },
 
     #[error(
-        "`?{name}` is not allowed here: a dynamic name may be written at the top of a parameter's or a field's tensor type, in a `val` or `mut` annotation, in a return type, or in a constructor's or `.as_shape`'s shape; write `?` where this position binds no name"
+        "`?{name}` is not allowed here: a dynamic name may be written, outside `@grad`, `@gpu` and `@kernel` signatures, at the top of a parameter's or a field's tensor type, in a `val` or `mut` annotation, in a return type, or in a constructor's or `.as_shape`'s shape; write `?` where this position binds no name"
     )]
     DynamicNameNotAllowed { name: String, span: Span },
 
@@ -1649,6 +1649,11 @@ pub enum TypeError {
     UnsupportedMatchScrutinee { ty: Type, span: Span },
 
     #[error(
+        "this `match` never runs an arm: its scrutinee leaves before it produces a value; remove the `match` and keep the scrutinee"
+    )]
+    MatchOnDivergingValue { span: Span },
+
+    #[error(
         "this pattern matches {pattern_ty} but the value being matched has type {scrutinee_ty}"
     )]
     PatternTypeMismatch {
@@ -2153,6 +2158,7 @@ impl TypeError {
             | Self::DuplicateEnumField { span, .. }
             | Self::NonExhaustiveMatch { span, .. }
             | Self::UnsupportedMatchScrutinee { span, .. }
+            | Self::MatchOnDivergingValue { span }
             | Self::PatternTypeMismatch { span, .. }
             | Self::MatchArmTypeMismatch { span, .. }
             | Self::InvalidRangePattern { span, .. }

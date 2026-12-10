@@ -87,7 +87,10 @@ impl Parser {
             &mut generics,
         );
 
-        let body = self.parse_block()?;
+        let body = match return_type {
+            None => self.parse_unit_block()?,
+            Some(_) => self.parse_block()?,
+        };
         self.lifetime_scope.truncate(lifetime_mark);
 
         let end_span = self.previous_span(start.span);
@@ -500,7 +503,10 @@ impl Parser {
             params.iter().map(|p| &p.ty).chain(return_type.as_ref()),
             &mut generics,
         );
-        let body = self.parse_block()?;
+        let body = match return_type {
+            None => self.parse_unit_block()?,
+            Some(_) => self.parse_block()?,
+        };
         self.lifetime_scope.truncate(lifetime_mark);
 
         let end_span = self.previous_span(start.span);

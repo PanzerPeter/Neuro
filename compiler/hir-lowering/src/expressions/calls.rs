@@ -125,7 +125,17 @@ impl Lowerer {
                     Some(arg) => Some(Box::new(self.lower_expr(arg, Some(&HirType::U64))?)),
                     None => None,
                 };
-                self.lower_collection_new(kind, capacity, expected, span)
+                // `Vec::new::<T>()` names the collection's type in its turbofish.
+                let named = match type_args {
+                    [] => None,
+                    _ => Some(self.resolve_type(&ast_types::Type::Generic {
+                        name: type_name.clone(),
+                        args: type_args.to_vec(),
+                        lifetimes: Vec::new(),
+                        span,
+                    })?),
+                };
+                self.lower_collection_new(kind, capacity, named.as_ref().or(expected), span)
             }
             Expr::Path {
                 type_name, member, ..

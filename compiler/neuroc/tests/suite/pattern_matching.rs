@@ -283,3 +283,22 @@ func main() -> i32 {
         "expected a redefinition diagnostic, got: {err}"
     );
 }
+
+/// BUG-168: a `match` on a diverging scrutinee is one error naming the divergence. A payload
+/// binding used to take the generic enum's own parameter, and its use reported `T`.
+#[test]
+fn regression_match_on_diverging_scrutinee_is_one_error() {
+    let errors = crate::compile_harness::rejected(
+        "match_diverging.nr",
+        r#"
+func main() -> i32 {
+    match panic("x") {
+        Some(a) => a + 1,
+        None => 0,
+    }
+}
+"#,
+    );
+    assert_eq!(errors.matches("error:").count(), 1, "{errors}");
+    assert!(errors.contains("never runs an arm"), "{errors}");
+}

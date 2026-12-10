@@ -109,8 +109,13 @@ impl TypeChecker {
             if !mutable && self.temporary_borrow_slot == Some(*span) {
                 return self.check_temporary_borrow(operand, *span, expected);
             }
-            self.record_error(TypeError::CannotBorrowValue { span: *span });
-            let _ = self.check_borrow_operand(operand);
+            // An operand an earlier error left untyped has been reported already.
+            if self
+                .check_borrow_operand(operand)
+                .is_some_and(|ty| !matches!(ty, Type::Unknown))
+            {
+                self.record_error(TypeError::CannotBorrowValue { span: *span });
+            }
             return Some(Type::Unknown);
         };
         let inner = self.check_borrow_operand(operand)?;

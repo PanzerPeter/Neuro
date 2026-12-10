@@ -16,10 +16,11 @@ fn first_fn_body_len(source: &str) -> usize {
 #[test]
 fn test_tuple_destructure_desugars_to_temp_plus_bindings() {
     // `val (a, b) = e` expands to a temp binding plus one bind per leaf, so
-    // three statements here. A `_` wildcard binds nothing.
+    // three statements here. A `_` wildcard binds nothing. A place is projected
+    // directly, with no temp.
     let three = r#"
         func test() {
-            val (a, b) = pair
+            val (a, b) = pair()
         }
     "#;
     // temp + a + b = 3
@@ -27,11 +28,27 @@ fn test_tuple_destructure_desugars_to_temp_plus_bindings() {
 
     let wildcard = r#"
         func test() {
-            val (_, keep, _) = triple
+            val (_, keep, _) = triple()
         }
     "#;
     // temp + keep = 2 (the two `_` leaves bind nothing)
     assert_eq!(first_fn_body_len(wildcard), 2);
+
+    let place = r#"
+        func test() {
+            val (a, b) = pair.inner
+        }
+    "#;
+    assert_eq!(first_fn_body_len(place), 2);
+
+    // A pattern that rebinds the place's own name keeps the temp, so the second
+    // projection does not read the new binding.
+    let shadow = r#"
+        func test() {
+            val (pair, b) = pair
+        }
+    "#;
+    assert_eq!(first_fn_body_len(shadow), 3);
 }
 
 #[test]
@@ -40,7 +57,7 @@ fn test_struct_destructure_desugars_to_temp_plus_field_binds() {
     // per name: temp + x + y = 3 statements.
     let source = r#"
         func test() {
-            val Point { x, y } = p
+            val Point { x, y } = p()
         }
     "#;
     assert_eq!(first_fn_body_len(source), 3);
@@ -51,7 +68,7 @@ fn test_array_destructure_with_rest_desugars() {
     // `val [a, b, ..rest] = arr` → temp + a + b + rest bind = 4 statements.
     let with_rest = r#"
         func test() {
-            val [a, b, ..rest] = arr
+            val [a, b, ..rest] = arr()
         }
     "#;
     assert_eq!(first_fn_body_len(with_rest), 4);
@@ -60,7 +77,7 @@ fn test_array_destructure_with_rest_desugars() {
     // temp + a + b + arity-assert = 4.
     let exact = r#"
         func test() {
-            val [a, b] = arr
+            val [a, b] = arr()
         }
     "#;
     assert_eq!(first_fn_body_len(exact), 4);
@@ -69,7 +86,7 @@ fn test_array_destructure_with_rest_desugars() {
     // temp + a + bounds-assert = 3.
     let bare_rest = r#"
         func test() {
-            val [a, ..] = arr
+            val [a, ..] = arr()
         }
     "#;
     assert_eq!(first_fn_body_len(bare_rest), 3);

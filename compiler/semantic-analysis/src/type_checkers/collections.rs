@@ -11,7 +11,7 @@
 //! behind an owning header. Its element type is fixed (UTF-8 bytes) rather than a type
 //! argument, so it is the one nullary kind.
 
-use ast_types::Expr;
+use ast_types::{Expr, GenericArg};
 use shared_types::Span;
 
 use super::TypeChecker;
@@ -149,13 +149,15 @@ impl TypeChecker {
     /// Type-check `Vec::new()` / `HashMap::new()` / `BTreeMap::new()` / `StringBuilder::new()`,
     /// and `Vec::with_capacity(n)`, which takes the capacity as its one integer argument.
     ///
-    /// The element types come from the expected type: an empty collection carries no
-    /// value to infer from, so the binding must be annotated. A nullary kind has nothing
-    /// to infer, so it needs no annotation.
+    /// The element types come from a turbofish on the function (`Vec::new::<T>()`), else
+    /// from the expected type: an empty collection carries no value to infer from, so
+    /// one of the two must name them. A nullary kind has nothing to infer, so it needs
+    /// neither.
     pub(crate) fn check_collection_new(
         &mut self,
         kind: CollectionKind,
         with_capacity: bool,
+        type_args: &[GenericArg],
         args: &[Expr],
         expected: Option<&Type>,
         span: Span,
@@ -179,6 +181,26 @@ impl TypeChecker {
                     span: arg.span(),
                 });
             }
+        }
+        if !type_args.is_empty() {
+            let mut resolved = Vec::with_capacity(type_args.len());
+            for arg in type_args {
+                let GenericArg::Type(ty) = arg else {
+                    self.record_error(TypeError::TurbofishKindMismatch {
+                        param: kind.name().to_string(),
+                        expected: "type".to_string(),
+                        span,
+                    });
+                    return Type::Unknown;
+                };
+                let Some(ty) = self.resolve_type(ty) else {
+                    return Type::Unknown;
+                };
+                resolved.push(ty);
+            }
+            return self
+                .resolve_collection(kind, resolved, span)
+                .unwrap_or(Type::Unknown);
         }
         if kind.arity() == 0 {
             return Type::Collection {

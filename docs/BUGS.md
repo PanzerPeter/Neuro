@@ -5,95 +5,42 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-185: three diagnostics cascade from an earlier error or misname their rule
+## BUG-187: a reference into `self` returned by a newtype's `&self` method dangles
 
 - **Status**: open, confirmed
-- **Area**: `semantic-analysis` (borrow-target check, method lookup on a bounded parameter,
-  the `DynamicNameNotAllowed` message in `errors.rs`)
-- **Severity**: minor. Each program is rightly refused; the extra or misleading error costs the
-  reader time
+- **Area**: `llvm-backend` (`self_shared_by_pointer` in `codegen/functions.rs`)
+- **Severity**: major. Valid source compiles and reads freed stack memory: a silent wrong answer
+  at `-O 2`
 
 **Minimal repro**
 
 ```neuro
-func total(a: &impl Shape) -> f64 { a.area() }
+newtype Row = Tensor<f32, [3]>
+
+impl Row {
+    func first(&self) -> &Tensor<f32, [3]> { &self.0 }
+}
 
 func main() -> i32 {
-    val x = &mut nope
-    0
+    val r = Row([1.0, 2.0, 3.0])
+    r.first().sum() as i32
 }
 ```
 
-Expected: `unknown trait 'Shape'` and `undefined variable 'nope'`, one error each. Observed: a
-third error, `type '__impl0' has no method 'area'`, which names a compiler-made parameter, and a
-fourth, "cannot borrow this expression: `&` requires a place", reported before the undefined
-variable. With a method named `step` the cascade is the range stride error instead.
+Expected: exit code 6. Observed: 6 at `-O 0`, a garbage value at `-O 2`.
 
-A third shape misleads on its own: a `?B` in a `@gpu`, `@grad` or `@kernel` signature (refused
-by design) is told that a dynamic name may be written "at the top of a parameter's ... tensor
-type ... in a return type", which are the positions it was written in.
+**Root cause**: a `&self` method on a struct or an enum takes its receiver by address, so a
+reference into `self` points at the caller's value. A newtype's `&self` receiver is passed by
+value instead, because the backend erases a newtype to its inner type and only `Struct` and `Enum`
+qualify. `&self.0` is then the address of the callee's own copy, dead once it returns.
 
-**Workaround**: read the first error only.
+**Workaround**: return the value (`self.0.clone()`), or read through a free function that takes
+`&Row`.
 
-**Fix sketch**: skip the place check when the operand's type is already the error type; type a
-parameter whose only bound is unknown as the error type so its method calls stay silent; add
-"outside `@grad`, `@gpu` and `@kernel` signatures" to the dynamic-name message.
-
-## BUG-184: `Vec::new::<T>()` ignores its type argument
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (the standard `Vec` constructor call; the `Vec::<...>::` hint)
-- **Severity**: minor. A well-typed program fails to compile, and the compiler's own hint leads
-  to it
-
-**Minimal repro**
-
-```neuro
-func main() -> i32 {
-    mut v = Vec::new::<bool>()
-    v.push(true)
-    v.len() as i32
-}
-```
-
-Expected: exit code 1. The turbofish after the function name lists a generic type's parameters
-first, and `Vec::<bool>::new()` is refused with a hint to write exactly this form. Observed:
-"cannot infer the element type of `Vec::new()`; annotate the binding".
-
-**Workaround**: annotate the binding, `mut v: Vec<bool> = Vec::new()`.
-
-**Fix sketch**: bind the element type from the call's turbofish before falling back to the
-binding's annotation, as an associated function of a user generic type does.
-
-## BUG-183: a destructuring `val` that binds only `Copy` parts moves the whole value
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (destructuring `val` and `val-else` move tracking);
-  `llvm-backend` (`taken_ownership` in `codegen/val_else.rs`)
-- **Severity**: minor. A well-typed program fails to compile
-
-**Minimal repro**
-
-```neuro
-struct Rec { name: string, n: i32 }
-
-func main() -> i32 {
-    val r = Rec { name: "ab" + "", n: 2 }
-    val Rec { n, .. } = r
-    println(r.name)
-    n
-}
-```
-
-Expected: `ab` and exit code 2. Destructuring is a sequence of ordinary binds, and reading the
-`Copy` field `n` moves nothing, as the same pattern in a `match` or `if val` leaves `r` usable.
-Observed: `use of moved value 'r'`.
-
-**Workaround**: read the field instead, `val n = r.n`.
-
-**Fix sketch**: in the checker, move the value only when a binding owns something, as `match`
-does; in the backend, pass that same predicate to `taken_ownership` in place of "binds anything".
-The two halves must land together, or the statement releases a value its owner still holds.
+**Fix sketch**: pass every newtype's `&self` by address, as a struct's is: the declaration, the
+method call (a fresh tensor receiver needs a cell holding its handle, released at the statement's
+end), the path call (`Row::first(&r)`) and the operator and trait dispatch sites that call such a
+method.
 
 ## BUG-182: a `@gpu` function with a dynamic-extent result is an internal compiler error
 
@@ -200,43 +147,6 @@ Expected: exit code 4, which `o.loss(&mut w)` gives. Observed: `.backward()` nee
 
 **Fix sketch**: give `grad_call_selection` a path-callee arm, and offset the parameter positions
 by the receiver in lowering.
-
-## BUG-179: a temporary newtype that is only borrowed leaks
-
-- **Status**: open, confirmed
-- **Area**: `llvm-backend` (statement temporaries, `codegen/drops/`)
-- **Severity**: moderate. Memory is leaked on every evaluation
-
-**Minimal repro**
-
-```neuro
-newtype Row = Tensor<f32, [3]>
-
-func seen(r: &Row) -> i32 { 1 }
-
-func main() -> i32 {
-    mut n = 0
-    for _ in 0..3 { n += seen(&Row([1.0, 1.0, 1.0])) }
-    n
-}
-```
-
-Expected: exit code 3 and no leak. Observed: exit code 3, and LeakSanitizer reports the three
-tensors. Three more shapes leak: a method on a newtype built in place, over a tensor
-(`Row([1.0, 1.0, 1.0]).total()`) or a string (`Name("abcd".clone()).size()`), and a method on a
-call that returns a tensor newtype (`mk().total()`). Borrowing such a call's result
-(`seen(&mk())`), borrowing a string newtype built in place, and a method on a call that returns a
-string newtype do not leak.
-
-**Root cause**: not yet confirmed in the code. Two leads in `codegen/drops/mod.rs`: `is_fresh_value`
-has no arm for a newtype construction, and the backend reads a newtype as its inner type, so a
-tensor newtype also meets the rule that leaves a bare tensor temporary to its consumers, which
-match the HIR tensor type and not the newtype.
-
-**Workaround**: bind the value to a `val` before borrowing it.
-
-**Fix sketch**: treat a newtype construction as fresh when its inner value is, and give a tensor
-newtype temporary the release a bare tensor temporary gets, at each of the four shapes above.
 
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 
@@ -372,37 +282,6 @@ as for a named value. Then every remaining reader only borrows the field (a meth
 (`hold_to_statement_end`) instead of moving the field out, and the destructor and the field
 drops run there.
 
-## BUG-168: a `match` on a diverging scrutinee reports a template parameter
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (`check_enum_pattern` in `type_checkers/matches.rs`)
-- **Severity**: minor. Only dead code reaches it, and the error names a type the program never
-  wrote
-
-**Minimal repro**
-
-```neuro
-func main() -> i32 {
-    match panic("x") {
-        Some(a) => a + 1,
-        None => 0,
-    }
-}
-```
-
-Expected: the program compiles, since no arm can run, or one error saying the scrutinee never
-produces a value. Observed: `cannot apply binary operator + to types T and i32`.
-
-**Root cause**: the scrutinee's type is the diverging one, so `Some(a)` binds `a` at the generic
-enum's own parameter `T` instead of at a concrete type. The recovery that binds such a payload at
-the unknown type is limited to programs already refused, so that a clean program never lowers an
-unknown binding.
-
-**Workaround**: none needed; the `match` is dead code.
-
-**Fix sketch**: give a diverging scrutinee its own rule: accept the `match` with every arm
-unreachable, or refuse it with one error that names the divergence.
-
 ## BUG-166: a tensor expression with more than 4095 checks is an internal error
 
 - **Status**: open, confirmed
@@ -447,36 +326,6 @@ above.
 **Fix sketch**: build a straight element-wise chain as one `linalg.generic` in
 `build_expression`, so fusion has nothing to do; or leave `linalg-fuse-elementwise-ops` out of the
 pipeline for checked bodies, which costs a buffer per operation but stays linear.
-
-## BUG-159: a trailing comma on one line is accepted in some lists and refused in others
-
-- **Status**: open, confirmed
-- **Area**: `syntax-parsing` (the struct, enum, tuple, pattern and import list loops)
-- **Severity**: minor. Nothing miscompiles; a form the language forbids parses
-
-**Minimal repro**
-
-```neuro
-struct C { a: i32, b: i32, }
-
-func main() -> i32 {
-    val c = C { a: 1, b: 2, }
-    val (x, y,) = (c.a, c.b,)
-    x + y
-}
-```
-
-Expected: each comma that sits before a closing delimiter on the same line refused, as
-`[1, 2,]` and `f(1, 2,)` are. A trailing comma belongs to a list that spans lines. Observed: exit
-code 3. Struct fields, struct literals, enum variants, tuple literals, tuple and struct patterns,
-`match` arms and import lists take the comma on one line. Parameter lists, argument lists and array
-literals refuse it there.
-
-**Workaround**: none needed. Leave the comma out of a one-line list.
-
-**Fix sketch**: route the remaining list loops through `trailing_comma_before`, which the
-parameter, argument and array loops already use, and give the refusal a diagnostic of its own that
-names the rule. Programs that compile today stop compiling, so it wants a changelog entry.
 
 ## BUG-158: four slices put logic in `lib.rs` and three expose test-only entry points
 

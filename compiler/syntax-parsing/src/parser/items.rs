@@ -36,6 +36,7 @@ impl Parser {
     pub(crate) fn parse_program(&mut self) -> ParseResult<Vec<Item>> {
         let mut alias_decls: Vec<TypeAliasDecl> = Vec::new();
         let mut items = self.parse_item_list(&mut alias_decls, Nesting::File)?;
+        self.refuse_one_line_trailing_comma()?;
 
         // Inject trait default methods before alias expansion so the copied bodies are
         // alias-expanded along with the rest of each impl.

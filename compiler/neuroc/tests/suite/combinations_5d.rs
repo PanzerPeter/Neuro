@@ -20,11 +20,11 @@ use crate::compile_harness::{libasan_path, neuroc_path};
 const NO_GPU: &str = " needs an NVIDIA GPU, and none is usable: ";
 
 /// One program: its files, the first being the root, and its hand-computed exit code.
-struct Row {
-    name: &'static str,
-    files: &'static [(&'static str, &'static str)],
-    exit: i32,
-    device: bool,
+pub(crate) struct Row {
+    pub(crate) name: &'static str,
+    pub(crate) files: &'static [(&'static str, &'static str)],
+    pub(crate) exit: i32,
+    pub(crate) device: bool,
 }
 
 fn build(dir: &Path, row: &Row, optimization: &str) -> PathBuf {
@@ -64,7 +64,7 @@ fn without_gpu(output: &Output) -> bool {
     String::from_utf8_lossy(&output.stderr).contains(NO_GPU)
 }
 
-fn check(row: &Row) {
+pub(crate) fn check(row: &Row) {
     // Device programs compile and launch on Linux only.
     if row.device && !cfg!(target_os = "linux") {
         return;

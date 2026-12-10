@@ -301,6 +301,17 @@ impl Parser {
         Ok(())
     }
 
+    /// Parse a block whose value nothing reads: a loop body, or the body of a function that
+    /// returns nothing. Its tail is then a statement like the rest, so a tail `if val`
+    /// chain may have branches of different types, as a tail `if` may.
+    pub(crate) fn parse_unit_block(&mut self) -> ParseResult<Vec<Stmt>> {
+        let mut statements = self.parse_block()?;
+        if let Some(last) = statements.last_mut() {
+            self.discard_if_val_value(last);
+        }
+        Ok(statements)
+    }
+
     pub(crate) fn parse_block(&mut self) -> ParseResult<Vec<Stmt>> {
         self.consume(TokenKind::LeftBrace, "'{'")?;
         self.skip_newlines();

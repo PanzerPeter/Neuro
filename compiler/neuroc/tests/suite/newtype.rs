@@ -316,3 +316,46 @@ func main() -> i32 {
     let exit = test.run_leak_checked("newtype_inner_forms.nr", source);
     assert_eq!(exit, 2 + 2 + 2 + 1 + 3 + 1 + 2 + 2 + 2 + 2 + 2);
 }
+
+/// BUG-179: a newtype built in place, or returned by a call, and only borrowed or used as a
+/// `&self` receiver is released by its statement. A tensor newtype in each of those
+/// positions, and a string newtype receiver, used to leak.
+#[test]
+fn regression_borrowed_newtype_temporary_is_released() {
+    let test = crate::compile_harness::CompileTest::new();
+    let exit = test.run_leak_checked(
+        "newtype_temporaries.nr",
+        r#"
+newtype Row = Tensor<f32, [3]>
+newtype Name = string
+
+impl Row {
+    func total(&self) -> f32 { self.0.sum() }
+}
+impl Name {
+    func size(&self) -> i32 { self.0.len() as i32 }
+}
+
+func seen(r: &Row) -> i32 { 1 }
+func named(n: &Name) -> i32 { n.0.len() as i32 }
+func mk() -> Row { Row([1.0, 2.0, 3.0]) }
+func mkn() -> Name { Name("abc".clone()) }
+
+func main() -> i32 {
+    mut n = 0
+    for _ in 0..3 {
+        n += seen(&Row([1.0, 1.0, 1.0]))
+        n += Row([1.0, 1.0, 1.0]).total() as i32
+        n += Name("abcd".clone()).size()
+        n += mk().total() as i32
+        n += seen(&mk())
+        n += named(&Name("ab".clone()))
+        n += mkn().size()
+    }
+    n
+}
+"#,
+    );
+    // Per round 1 + 3 + 4 + 6 + 1 + 2 + 3.
+    assert_eq!(exit, 60);
+}
