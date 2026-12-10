@@ -236,10 +236,6 @@ the way a programmer of that language would write it for speed. The Python colum
 language itself; the NumPy column is what a Python programmer would write where the work
 vectorizes.
 
-<p align="center"><img src="assets/bench-cpu.png" alt="CPU benchmark times for Neuro, C++, Rust, Python and NumPy; the same numbers as the table below" width="880"></p>
-
-<details><summary>CPU table as text</summary>
-
 | Benchmark | What it stresses | Neuro `-O 3` | `clang++ -O3` | `rustc -O3` | Python 3.14 | NumPy |
 |---|---|---|---|---|---|---|
 | `mandelbrot` | scalar `f64` in a tight loop | 167 ms | 166 ms | 166 ms | 6871 ms | 1213 ms |
@@ -249,8 +245,6 @@ vectorizes.
 | `format_floats` | `f64` holes at a fixed precision | 19 ms | 109 ms | 37 ms | 218 ms | |
 | `int_divide` | guarded `/` and `%`, opaque divisor | 97 ms | 89 ms | 89 ms | 1539 ms | |
 | `matmul` | `@` on `[256, 256]` `f32` tensors | 3.7 ms | 4.1 ms | 4.0 ms | 790 ms | 55 ms |
-
-</details>
 
 Absolute times belong to the machine. Four rows are worth a word. `print_lines` beats C because
 an integer hole renders through a digit loop instead of `snprintf`, as Rust's does.
@@ -264,10 +258,6 @@ The GPU benchmarks run their Neuro side as `@gpu` kernels, against PyTorch on th
 NumPy on the CPU. Each moves the same data between host and device, and start-up is taken
 out so the rows compare the work:
 
-<p align="center"><img src="assets/bench-gpu.png" alt="GPU benchmark times for Neuro, PyTorch and NumPy; the same numbers as the table below" width="880"></p>
-
-<details><summary>GPU table as text</summary>
-
 | Benchmark | What it stresses | Neuro `@gpu` | PyTorch (CUDA) | NumPy (CPU) |
 |---|---|---|---|---|
 | `gpu_relax` | 200 fused element-wise steps on `[2048, 2048]` | 71 ms | 39 ms | 534 ms |
@@ -275,8 +265,6 @@ out so the rows compare the work:
 | `gpu_matmul` | five `[2048, 2048]` `f32` products | 64 ms | 146 ms | 162 ms |
 | `gpu_mlp` | twenty batches through a two-layer perceptron | 54 ms | 156 ms | 108 ms |
 | start-up | process, imports, CUDA context, one tiny kernel; subtracted above | 197 ms | 1036 ms | 54 ms |
-
-</details>
 
 Each row is the whole-program time minus that side's start-up, the last row: a program that
 only starts the process, loads its imports, creates the CUDA context and runs one tiny kernel.

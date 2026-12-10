@@ -11,6 +11,12 @@ means.
 
 ## [Unreleased]
 
+## [5.74.3] - 2026-12-10
+
+### Removed
+
+- The rendered benchmark images (`assets/bench-cpu.png`, `assets/bench-gpu.png`) and `tools/readme_charts.py`, which drew them. The README keeps the benchmark tables as plain text, now shown open instead of in a collapsible block, so there is one copy of the numbers to keep current.
+
 ## [5.74.2] - 2026-12-10
 
 ### Fixed
