@@ -211,20 +211,24 @@ impl Lowerer {
                 // hit means the call resolves.
                 if let HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. } =
                     left.ty.referent()
-                    && let Some(dispatch) = self.operator_binary_impls.get(&(name.clone(), *op))
+                    && let Some(dispatches) = self.operator_binary_impls.get(&(name.clone(), *op))
                 {
-                    let dispatch = crate::OpDispatch {
-                        method: dispatch.method.clone(),
-                        rhs_param: dispatch.rhs_param.clone(),
-                        result: dispatch.result.clone(),
-                    };
+                    let dispatches = dispatches.clone();
+                    let (dispatch, typed) =
+                        self.select_operator_dispatch(dispatches, right, op.is_comparison())?;
                     // Mirrors the checker: a comparison reads its right operand, bare or
                     // borrowed; every other operator takes it as the method's argument.
                     let right = if op.is_comparison() {
                         let expected = dispatch.rhs_param.referent().clone();
-                        coercion::auto_deref(self.lower_expr(right, Some(&expected))?)
+                        match typed {
+                            Some(r) if r.ty.referent() == &expected => coercion::auto_deref(r),
+                            _ => coercion::auto_deref(self.lower_expr(right, Some(&expected))?),
+                        }
                     } else {
-                        self.lower_expr(right, Some(&dispatch.rhs_param))?
+                        match typed {
+                            Some(r) if r.ty == dispatch.rhs_param => r,
+                            _ => self.lower_expr(right, Some(&dispatch.rhs_param))?,
+                        }
                     };
                     return self.build_operator_call(left, right, dispatch, *span);
                 }

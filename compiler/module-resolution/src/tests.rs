@@ -1402,6 +1402,7 @@ fn a_renamed_import_reaches_impl_bound_and_struct_literal_positions() {
         items.push(Item::Impl(ImplDef {
             module: 0,
             trait_name: Some(ident("Sh")),
+            trait_args: Vec::new(),
             type_name: ident("Pt"),
             generics: Vec::new(),
             lifetimes: Vec::new(),

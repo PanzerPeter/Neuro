@@ -36,15 +36,16 @@ impl Parser {
         let first_args = self.parse_optional_type_args()?;
 
         self.skip_newlines();
-        let (trait_name, type_name, (type_args, type_lifetimes)) = if self.check(&TokenKind::For) {
-            self.advance();
-            self.skip_newlines();
-            let ty = self.consume_path_name("struct name")?;
-            let ty_args = self.parse_optional_type_args()?;
-            (Some(first_ident), ty, ty_args)
-        } else {
-            (None, first_ident, first_args)
-        };
+        let (trait_name, trait_args, type_name, (type_args, type_lifetimes)) =
+            if self.check(&TokenKind::For) {
+                self.advance();
+                self.skip_newlines();
+                let ty = self.consume_path_name("struct name")?;
+                let ty_args = self.parse_optional_type_args()?;
+                (Some(first_ident), first_args.0, ty, ty_args)
+            } else {
+                (None, Vec::new(), first_ident, first_args)
+            };
 
         self.skip_newlines();
         let where_predicates = self.parse_where_clause(&mut generics)?;
@@ -75,6 +76,7 @@ impl Parser {
         Ok(ImplDef {
             module: 0,
             trait_name,
+            trait_args,
             type_name,
             generics,
             lifetimes,

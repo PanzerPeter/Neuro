@@ -191,6 +191,7 @@ mod tensor_types;
 mod tensor_values;
 mod test_harness;
 mod track_caller;
+mod trait_argument_impls;
 mod traits;
 mod triple_quoted_strings;
 mod tuple_element_places;

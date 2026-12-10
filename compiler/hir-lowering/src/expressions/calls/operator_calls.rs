@@ -6,6 +6,57 @@ use crate::{Lowerer, LoweringError};
 use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirType};
 
 impl Lowerer {
+    /// Mirrors the checker: from a type's impls of one operator trait, the one whose `Rhs`
+    /// the right operand `right` is. With one impl nothing is lowered here. With
+    /// several the operand is lowered on its own and handed back, for the caller to keep
+    /// when it already has the parameter's type; a bare literal takes the first impl whose
+    /// `Rhs` is a number of its kind.
+    pub(crate) fn select_operator_dispatch(
+        &mut self,
+        mut dispatches: Vec<crate::OpDispatch>,
+        right: &ast_types::Expr,
+        compare: bool,
+    ) -> Result<(crate::OpDispatch, Option<HirExpr>), LoweringError> {
+        if dispatches.len() == 1 {
+            return Ok((dispatches.swap_remove(0), None));
+        }
+        let lowered = self.lower_expr(right, None)?;
+        let fits = |rhs: &HirType| {
+            if compare {
+                lowered.ty.referent() == rhs.referent()
+            } else {
+                match (&lowered.ty, rhs) {
+                    // A `&mut` operand is reborrowed shared for a `&Rhs` parameter.
+                    (
+                        HirType::Reference { inner: found, .. },
+                        HirType::Reference {
+                            inner,
+                            mutable: false,
+                        },
+                    ) => found == inner,
+                    (found, rhs) => found == rhs,
+                }
+            }
+        };
+        let kind = |ty: &HirType| (crate::is_integer(ty), crate::is_float(ty));
+        let chosen = dispatches
+            .iter()
+            .position(|d| fits(&d.rhs_param))
+            .or_else(|| {
+                crate::expressions::is_bare_literal(right).then(|| {
+                    dispatches
+                        .iter()
+                        .position(|d| kind(d.rhs_param.referent()) == kind(&lowered.ty))
+                })?
+            });
+        match chosen {
+            Some(index) => Ok((dispatches.swap_remove(index), Some(lowered))),
+            None => Err(LoweringError::Malformed {
+                detail: "no operator impl takes the right operand".to_string(),
+            }),
+        }
+    }
+
     /// Build the method call an overloaded binary operator desugars to:
     /// `a OP b` → `a.op(b)`. When the method's right parameter is a reference
     /// (`rhs: &Rhs`, the comparison traits) and the operand is not, it is borrowed.

@@ -28,6 +28,7 @@ fn impl_item(type_name: &str, method_names: &[&str]) -> Item {
     Item::Impl(ast_types::ImplDef {
         module: 0,
         trait_name: None,
+        trait_args: Vec::new(),
         type_name: make_ident(type_name),
         generics: Vec::new(),
         lifetimes: Vec::new(),

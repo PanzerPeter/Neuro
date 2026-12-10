@@ -326,9 +326,11 @@ impl TypeChecker {
         self.type_implements_trait(ty, trait_name)
             && (trait_name != PARTIAL_EQ_TRAIT
                 || self
-                    .binary_operator_method(ty, ast_types::BinaryOp::Equal)
-                    .and_then(|method| method.rhs)
-                    .is_none_or(|rhs| rhs.referent() == ty))
+                    .binary_operator_methods(ty, ast_types::BinaryOp::Equal)
+                    .first()
+                    .is_none_or(|method| {
+                        method.rhs.as_ref().is_none_or(|rhs| rhs.referent() == ty)
+                    }))
     }
 
     /// Validate that a struct deriving `Copy` has only `Copy` fields.
@@ -768,7 +770,9 @@ impl TypeChecker {
                     .or_default()
                     .insert(method.name.name.clone(), inst_key);
                 if let Some(trait_name) = &imp.trait_name {
-                    self.record_operator_method(&trait_name.name, mangled, &method.name.name);
+                    // The template's impl already reported a repeated argument list.
+                    let _ =
+                        self.record_operator_method(&trait_name.name, mangled, &method.name.name);
                 }
             }
 

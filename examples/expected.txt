@@ -134,7 +134,7 @@ operators/error_propagation.nr     129
 operators/in_place_operators.nr    15
 operators/integer_methods.nr       0
 operators/null_coalesce.nr         75
-operators/operator_overloading.nr  24
+operators/operator_overloading.nr  51
 operators/pipeline.nr              195
 
 # --- control_flow: if, for, while, loop, match, iterators, panics, lints ----

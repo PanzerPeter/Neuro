@@ -267,7 +267,7 @@ The rules:
 - Each method has the shape its trait fixes. A by-value trait takes `func add(self, rhs: Rhs) -> Output`, a comparison `func eq(&self, rhs: &Rhs) -> bool`, and a `*Assign` trait `func add_assign(&mut self, rhs: Rhs)`. Any other shape is rejected with `does not match the trait signature`.
 - `eq` and `lt` are required. `ne` comes from `eq`, and `le`, `gt` and `ge` from `lt`, so an impl writes those only to replace them. Leaving out a required method fails with `missing required method`.
 - The declared `type Output` must match the method's return type.
-- `Rhs` defaults to the type itself and is written on the trait: `impl Mul<f32> for Vec2` takes `v * 2.0`. A type has one impl of each trait.
+- `Rhs` defaults to the type itself and is written on the trait: `impl Mul<f32> for Vec2` takes `v * 2.0`. A type may implement a trait once per `Rhs`: with `impl Mul for Vec2` beside `impl Mul<i32> for Vec2`, `a * b` and `a * 2` both work, and each operator picks the impl whose `Rhs` its right operand's type is. A bare literal picks the first impl whose `Rhs` is a number of its kind. A second impl with the same `Rhs` fails with `already implements`.
 - `!a` (logical not), `&&`, `||`, `??`, `?`, `|>` and `>>` are not overloadable.
 - Calls are monomorphized. Each operator becomes the method call it stands for, with no vtable.
 

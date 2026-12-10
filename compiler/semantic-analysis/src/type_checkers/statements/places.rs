@@ -6,8 +6,8 @@ use shared_types::{Identifier, Span};
 
 use crate::errors::TypeError;
 use crate::symbol_table::{closure_param_origin, fn_param_origin, param_origin};
+use crate::type_checkers::TypeChecker;
 use crate::type_checkers::backward::gradient_view_root;
-use crate::type_checkers::{OperatorMethod, TypeChecker};
 use crate::types::Type;
 
 use super::{borrow_target_of, borrow_target_path};
@@ -69,10 +69,23 @@ impl TypeChecker {
         value: &Expr,
         span: Span,
     ) -> Option<()> {
-        if let Some(op) = op
-            && let Some(method) = self.assign_operator_method(&place_ty, op)
-        {
-            return self.check_operator_assign(place, &place_ty, method, value, span);
+        if let Some(op) = op {
+            let mut methods = self.assign_operator_methods(&place_ty, op);
+            if methods.len() > 1 {
+                let (value_ty, method) = self.select_operator_method(false, value, methods);
+                if method.is_none() && !matches!(value_ty, Type::Unknown) {
+                    self.record_error(TypeError::InvalidBinaryOperator {
+                        op: format!("{op}="),
+                        left: place_ty.clone(),
+                        right: value_ty,
+                        span,
+                    });
+                }
+                return self.check_operator_assign(place, &place_ty, None, value, span);
+            }
+            if let Some(method) = methods.pop() {
+                return self.check_operator_assign(place, &place_ty, method.rhs, value, span);
+            }
         }
         match op {
             // The operator-trait dispatch rule: a type implementing the matching
@@ -105,11 +118,11 @@ impl TypeChecker {
         &mut self,
         place: &Place,
         place_ty: &Type,
-        method: OperatorMethod,
+        rhs: Option<Type>,
         value: &Expr,
         span: Span,
     ) -> Option<()> {
-        if let Some(rhs) = method.rhs {
+        if let Some(rhs) = rhs {
             self.check_call_args(std::slice::from_ref(value), &[rhs], span);
         }
         let target = place.to_expr();

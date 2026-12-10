@@ -11,6 +11,12 @@ means.
 
 ## [Unreleased]
 
+## [5.75.0] - 2026-12-10
+
+### Added
+
+- A type may implement an operator trait once per right operand type: `impl Add for M` beside `impl Add<&M> for M`, or `impl Mul for Vec2` beside `impl Mul<i32> for Vec2`. Each operator, `*Assign` and `PartialEq<Rhs>` included, picks the impl whose `Rhs` its right operand's type is, so `a + b`, `a + &b` and `v * 2` all work. A bare literal takes the impl whose `Rhs` is a number of its kind. Two impls with the same `Rhs` are refused at the second with `already implements`; before, any second impl failed with `function 'M__add' already defined`.
+
 ## [5.74.4] - 2026-12-10
 
 ### Fixed

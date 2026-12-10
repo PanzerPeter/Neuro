@@ -5,6 +5,8 @@
 //! `trait Add` declaration. This table maps each trait to the operator(s) it provides and
 //! the method that backs each.
 
+use std::collections::HashMap;
+
 use ast_types::{BinaryOp, UnaryOp};
 
 use super::{OperatorMethod, TypeChecker};
@@ -206,22 +208,29 @@ pub(crate) fn comparison_method(method: &str) -> Option<(&'static str, BinaryOp)
         })
 }
 
+/// The trait method a possibly renamed impl method implements: module resolution writes
+/// the second impl of one trait on one type as `add#2`.
+pub(crate) fn operator_method_base(method: &str) -> &str {
+    method.split_once('#').map_or(method, |(base, _)| base)
+}
+
 /// Whether `name` is a compiler-known operator trait.
 pub(crate) fn is_operator_trait(name: &str) -> bool {
     operator_trait_spec(name).is_some()
 }
 
 impl TypeChecker {
-    /// The method `receiver OP rhs` calls, read through a borrow of the receiver as a
-    /// method call's receiver is.
-    pub(crate) fn binary_operator_method(
+    /// The methods `receiver OP rhs` may call, one per impl of the operator's trait, read
+    /// through a borrow of the receiver as a method call's receiver is.
+    pub(crate) fn binary_operator_methods(
         &self,
         receiver: &Type,
         op: BinaryOp,
-    ) -> Option<OperatorMethod> {
-        let name = nominal_type_name(receiver.referent())?;
-        let method = self.operator_binary_impls.get(&(name.to_string(), op))?;
-        self.operator_method(name, method)
+    ) -> Vec<OperatorMethod> {
+        let Some(name) = nominal_type_name(receiver.referent()) else {
+            return Vec::new();
+        };
+        self.operator_methods(&self.operator_binary_impls, name, op)
     }
 
     /// The method `OP receiver` calls.
@@ -235,16 +244,31 @@ impl TypeChecker {
         self.operator_method(name, method)
     }
 
-    /// The `*Assign` method `place OP= rhs` calls. The place is taken as it stands: a
+    /// The `*Assign` methods `place OP= rhs` may call. The place is taken as it stands: a
     /// `&mut T` binding is not a `T`, and its referent is the place `*r`.
-    pub(crate) fn assign_operator_method(
+    pub(crate) fn assign_operator_methods(
         &self,
         place: &Type,
         op: BinaryOp,
-    ) -> Option<OperatorMethod> {
-        let name = nominal_type_name(place)?;
-        let method = self.operator_assign_impls.get(&(name.to_string(), op))?;
-        self.operator_method(name, method)
+    ) -> Vec<OperatorMethod> {
+        let Some(name) = nominal_type_name(place) else {
+            return Vec::new();
+        };
+        self.operator_methods(&self.operator_assign_impls, name, op)
+    }
+
+    fn operator_methods(
+        &self,
+        table: &HashMap<(String, BinaryOp), Vec<String>>,
+        type_name: &str,
+        op: BinaryOp,
+    ) -> Vec<OperatorMethod> {
+        table
+            .get(&(type_name.to_string(), op))
+            .into_iter()
+            .flatten()
+            .filter_map(|method| self.operator_method(type_name, method))
+            .collect()
     }
 
     fn operator_method(&self, type_name: &str, method: &str) -> Option<OperatorMethod> {

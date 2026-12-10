@@ -260,7 +260,8 @@ walkers.
 `TraitDef.supertraits` is the `: A + B` list, `TraitBound`s as a generic parameter's bounds are.
 
 `ImplDef` holds an optional `trait_name`: `Some` for a trait implementation (`impl Drop for T`),
-`None` for an inherent block, plus `assoc_types: Vec<(Identifier, Type)>` for `type Name = T`
+`None` for an inherent block, with the trait's written type arguments in `trait_args` (the
+`<&M>` of `impl Add<&M> for M`, empty when none), plus `assoc_types: Vec<(Identifier, Type)>` for `type Name = T`
 bindings: the operator traits' `type Output = T`, and the answer to whatever a user trait's
 `TraitDef.assoc_types: Vec<Identifier>` declares. The two sides sit on different nodes because a
 declaration carries a name only. `inherited_assoc` has the same shape and holds what a subtrait

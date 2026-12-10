@@ -156,15 +156,16 @@ pub(crate) struct TypeChecker {
     /// `T: Trait<Assoc = U>` bound is satisfied only when the concrete argument's entry
     /// here answers `Assoc` with the same type the bound demanded.
     pub(crate) impl_assoc: HashMap<(String, String), HashMap<String, Type>>,
-    /// Operator-trait dispatch: `(type name, binary operator)` → the backing method's
-    /// name. Present exactly when the type has an impl providing that operator. The
-    /// signature is read from `functions`, which already holds it per generic instance.
-    operator_binary_impls: HashMap<(String, ast_types::BinaryOp), String>,
+    /// Operator-trait dispatch: `(type name, binary operator)` → the backing methods'
+    /// names, one per impl (one per trait argument list), in source order. Present
+    /// exactly when the type has an impl providing that operator. The signature is read
+    /// from `functions`, which already holds it per generic instance.
+    operator_binary_impls: HashMap<(String, ast_types::BinaryOp), Vec<String>>,
     /// Operator-trait dispatch for unary operators (`-a` via `Neg`, `~a` via `BitNot`).
     operator_unary_impls: HashMap<(String, ast_types::UnaryOp), String>,
     /// Operator-trait dispatch for `OP=`, keyed by the operator it updates with: the
     /// `*Assign` traits, kept apart because `Add` and `AddAssign` key the same `+`.
-    operator_assign_impls: HashMap<(String, ast_types::BinaryOp), String>,
+    operator_assign_impls: HashMap<(String, ast_types::BinaryOp), Vec<String>>,
     /// Trait bounds of the type parameters in scope while a generic definition is checked.
     /// Parameter name → its declared bounds. Lets a generic body dispatch
     /// a trait method on a bounded type parameter. Empty outside a generic definition.

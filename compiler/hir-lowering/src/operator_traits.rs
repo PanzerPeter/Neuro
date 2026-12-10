@@ -150,6 +150,12 @@ pub(crate) fn operator_trait_spec(name: &str) -> Option<OpTraitSpec> {
     Some(spec)
 }
 
+/// The trait method a possibly renamed impl method implements: module resolution writes
+/// the second impl of one trait on one type as `add#2`.
+pub(crate) fn operator_method_base(method: &str) -> &str {
+    method.split_once('#').map_or(method, |(base, _)| base)
+}
+
 /// The built-in operator a comparison method stands for on a receiver with no impl.
 pub(crate) fn comparison_op(method: &str) -> Option<BinaryOp> {
     ["PartialEq", "Comparable"]

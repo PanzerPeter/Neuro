@@ -85,10 +85,16 @@ impl Lowerer {
                     Some(op),
                     HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. },
                 ) = (op, &place_ty)
-                    && let Some(dispatch) = self.operator_assign_impls.get(&(name.clone(), *op))
+                    && let Some(dispatches) = self.operator_assign_impls.get(&(name.clone(), *op))
                 {
-                    let (method, rhs_param) = (dispatch.method.clone(), dispatch.rhs_param.clone());
-                    let value = self.lower_expr(value, Some(&rhs_param))?;
+                    let dispatches = dispatches.clone();
+                    let (dispatch, typed) =
+                        self.select_operator_dispatch(dispatches, value, false)?;
+                    let (method, rhs_param) = (dispatch.method, dispatch.rhs_param);
+                    let value = match typed {
+                        Some(v) if v.ty == rhs_param => v,
+                        _ => self.lower_expr(value, Some(&rhs_param))?,
+                    };
                     let target = self.lower_expr(&place.to_expr(), None)?;
                     return Ok(self.build_operator_assign(target, value, method, *span));
                 }

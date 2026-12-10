@@ -234,3 +234,76 @@ fn same_type(a: &Type, b: &Type) -> bool {
         _ => false,
     }
 }
+
+/// Give the methods of every impl after the first of one trait on one type a distinct name,
+/// `add#2` for the second impl's `add`, when any of those impls writes trait arguments.
+///
+/// A type may implement a trait once per argument list: `impl Add for M` and
+/// `impl Add<&M> for M` are two impls. Every later stage names a method by type and method
+/// name, so the rename is what keeps their symbols apart; `#` cannot appear in a written
+/// name, so no declared method meets it. The operator is matched to the impl by its right
+/// operand's type, and two impls with the same arguments are refused by the checker. Impls
+/// with no trait arguments are left alone, so a repeated `impl Show for M` still collides.
+pub(crate) fn number_trait_arg_impls(items: &mut [Item]) {
+    let mut groups: HashMap<(String, String), (bool, Vec<usize>)> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Item::Impl(imp) = item
+            && let Some(trait_name) = &imp.trait_name
+        {
+            let key = (trait_name.name.clone(), imp.type_name.name.clone());
+            let group = groups.entry(key).or_default();
+            group.0 |= !imp.trait_args.is_empty();
+            group.1.push(index);
+        }
+    }
+    for (has_args, indices) in groups.into_values() {
+        if !has_args {
+            continue;
+        }
+        for (ordinal, &index) in indices.iter().enumerate().skip(1) {
+            let Item::Impl(imp) = &mut items[index] else {
+                continue;
+            };
+            let suffix = format!("#{}", ordinal + 1);
+            // A provided comparison (`ne`, `le`, …) the parser wrote from the required one
+            // carries that method's name span, and its body calls the required method on
+            // `self`, which must now name this impl's copy.
+            let spans: Vec<_> = imp.methods.iter().map(|m| m.name.span).collect();
+            for (i, method) in imp.methods.iter_mut().enumerate() {
+                if spans
+                    .iter()
+                    .enumerate()
+                    .any(|(j, s)| j != i && *s == method.name.span)
+                {
+                    for stmt in &mut method.body {
+                        if let ast_types::Stmt::Expr(expr) = stmt {
+                            suffix_self_calls(expr, &suffix);
+                        }
+                    }
+                }
+                method.name.name.push_str(&suffix);
+            }
+        }
+    }
+}
+
+/// Append `suffix` to every `self.method(..)` call in a provided comparison's body, which
+/// the parser builds from calls, `!` and `||` alone.
+fn suffix_self_calls(expr: &mut ast_types::Expr, suffix: &str) {
+    use ast_types::Expr;
+    match expr {
+        Expr::Unary { operand, .. } => suffix_self_calls(operand, suffix),
+        Expr::Binary { left, right, .. } => {
+            suffix_self_calls(left, suffix);
+            suffix_self_calls(right, suffix);
+        }
+        Expr::Call { func, .. } => {
+            if let Expr::FieldAccess { object, field, .. } = &mut **func
+                && matches!(&**object, Expr::Identifier(id) if id.name == "self")
+            {
+                field.name.push_str(suffix);
+            }
+        }
+        _ => {}
+    }
+}

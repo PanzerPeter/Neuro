@@ -167,6 +167,14 @@ Reads `.nr` files from disk; writes nothing.
   the program that impl is. The same rule as the checker's `visible_assoc` decides which names
   are inherited. An impl matches by type name and type arguments position by position; with
   none, or more than one, nothing is inherited and the checker reports the missing impl.
+- **Impls of one trait per argument list get distinct method names here**
+  (`number_trait_arg_impls`). Every later stage names a method by type and method name, so
+  `impl Add for M` beside `impl Add<&M> for M` would collide; when any impl of a
+  `(trait, type)` pair writes trait arguments, every impl after the first has its methods
+  renamed `add#2`, `add#3`, a spelling no source can write. A provided comparison the parser
+  wrote from the required method shares that method's name span, and its `self.eq(..)` call is
+  renamed with it. Impls with no trait arguments keep their names, so a repeated
+  `impl Show for M` still collides as a duplicate function.
 - **The qualifier rides inside `Identifier::name`.** The parser folds `a::b::c` into a
   qualifier `a::b` plus a member `c` rather than growing an AST node, and does the same for a
   qualified trait name, impl header and enum pattern. A cross-module struct literal

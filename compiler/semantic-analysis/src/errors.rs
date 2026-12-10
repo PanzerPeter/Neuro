@@ -209,6 +209,16 @@ pub enum TypeError {
     #[error("`@{name}` cannot be written on a `const`: a constant takes `@allow` only")]
     AttributeOnConst { name: String, span: Span },
 
+    #[error(
+        "'{type_name}' already implements '{trait_name}' with right operand '{rhs}': a type implements a trait once per trait argument list"
+    )]
+    DuplicateOperatorImpl {
+        trait_name: String,
+        type_name: String,
+        rhs: Type,
+        span: Span,
+    },
+
     #[error("`@derive({name})` is listed twice on struct '{struct_name}'")]
     DuplicateDerive {
         struct_name: String,
@@ -1924,6 +1934,7 @@ impl TypeError {
             | Self::UnimplementedAttribute { span, .. }
             | Self::AttributeOnConst { span, .. }
             | Self::DuplicateDerive { span, .. }
+            | Self::DuplicateOperatorImpl { span, .. }
             | Self::DeriveConflictsWithImpl { span, .. }
             | Self::DeriveFieldUnsupported { span, .. }
             | Self::DropTypeCannotBeCopy { span, .. }

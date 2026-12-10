@@ -464,6 +464,7 @@ impl Lowerer {
             return Ok(());
         };
         for method in &def.methods {
+            let base = crate::operator_traits::operator_method_base(&method.name.name);
             let ret = match &method.return_type {
                 Some(t) => self.resolve_type(t)?,
                 None => HirType::Void,
@@ -473,7 +474,7 @@ impl Lowerer {
                 OperatorForm::Compare => HirType::Bool,
                 OperatorForm::InPlace => HirType::Void,
             };
-            if let Some((_, op)) = spec.binary.iter().find(|(m, _)| *m == method.name.name) {
+            if let Some((_, op)) = spec.binary.iter().find(|(m, _)| *m == base) {
                 let rhs_param = match method.params.first() {
                     Some(p) => self.resolve_type(&p.ty)?,
                     None => HirType::Void,
@@ -482,15 +483,15 @@ impl Lowerer {
                     OperatorForm::InPlace => &mut self.operator_assign_impls,
                     OperatorForm::Value | OperatorForm::Compare => &mut self.operator_binary_impls,
                 };
-                table.insert(
-                    (struct_name.to_string(), *op),
-                    crate::OpDispatch {
+                let entries = table.entry((struct_name.to_string(), *op)).or_default();
+                if !entries.iter().any(|d| d.method == method.name.name) {
+                    entries.push(crate::OpDispatch {
                         method: method.name.name.clone(),
                         rhs_param,
                         result,
-                    },
-                );
-            } else if let Some((_, op)) = spec.unary.iter().find(|(m, _)| *m == method.name.name) {
+                    });
+                }
+            } else if let Some((_, op)) = spec.unary.iter().find(|(m, _)| *m == base) {
                 self.operator_unary_impls.insert(
                     (struct_name.to_string(), *op),
                     (method.name.name.clone(), result),

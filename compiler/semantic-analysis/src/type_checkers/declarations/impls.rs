@@ -9,7 +9,7 @@ use crate::errors::TypeError;
 use crate::type_checkers::lifetime_flow::{RECEIVER, Receiver};
 use crate::type_checkers::numeric_bounds::is_numeric_family;
 use crate::type_checkers::operator_traits::{
-    OperatorForm, is_operator_trait, is_provided_method, operator_trait_spec,
+    OperatorForm, is_operator_trait, is_provided_method, operator_method_base, operator_trait_spec,
 };
 use crate::type_checkers::resolution::{NameSlot, SELF_ASSOC_PREFIX, SELF_TYPE_NAME};
 use crate::type_checkers::val_else::stmts_diverge;
@@ -347,14 +347,15 @@ impl TypeChecker {
             .and_then(|(_, ty)| self.resolve_type(ty));
 
         for method in &def.methods {
+            let base = operator_method_base(&method.name.name);
             let provides = |name: &str| {
                 spec.binary.iter().any(|(m, _)| *m == name)
                     || spec.unary.iter().any(|(m, _)| *m == name)
             };
-            if !provides(&method.name.name) {
+            if !provides(base) {
                 self.record_error(TypeError::NotATraitMethod {
                     trait_name: trait_name.to_string(),
-                    method: method.name.name.clone(),
+                    method: base.to_string(),
                     span: method.name.span,
                 });
                 continue;
@@ -365,12 +366,12 @@ impl TypeChecker {
                 .as_ref()
                 .and_then(|t| self.resolve_type(t))
                 .unwrap_or(Type::Void);
-            let unary = spec.unary.iter().any(|(m, _)| *m == method.name.name);
+            let unary = spec.unary.iter().any(|(m, _)| *m == base);
             if let Some(detail) = operator_signature_mismatch(method, spec.form, unary, &ret) {
                 self.record_error(TypeError::TraitMethodSignatureMismatch {
                     trait_name: trait_name.to_string(),
                     type_name: struct_name.to_string(),
-                    method: method.name.name.clone(),
+                    method: base.to_string(),
                     detail,
                     span: method.name.span,
                 });
@@ -388,12 +389,26 @@ impl TypeChecker {
                     span: method.name.span,
                 });
             }
-            self.record_operator_method(trait_name, struct_name, &method.name.name);
+            if let Some(rhs) =
+                self.record_operator_method(trait_name, struct_name, &method.name.name)
+            {
+                self.record_error(TypeError::DuplicateOperatorImpl {
+                    trait_name: trait_name.to_string(),
+                    type_name: struct_name.to_string(),
+                    rhs,
+                    span: def.type_name.span,
+                });
+            }
         }
 
         let required = spec.binary.iter().map(|(m, _)| *m);
         for name in required.chain(spec.unary.iter().map(|(m, _)| *m)) {
-            if !is_provided_method(name) && !def.methods.iter().any(|m| m.name.name == name) {
+            if !is_provided_method(name)
+                && !def
+                    .methods
+                    .iter()
+                    .any(|m| operator_method_base(&m.name.name) == name)
+            {
                 self.record_error(TypeError::MissingTraitMethod {
                     trait_name: trait_name.to_string(),
                     type_name: struct_name.to_string(),
@@ -409,26 +424,47 @@ impl TypeChecker {
 
     /// Record that `method` of an impl of `trait_name` backs an operator on `type_name`.
     /// Anything but one of the trait's operator methods is left for the impl's own check.
+    /// A binary operator keeps one method per impl; when an earlier impl's method already
+    /// takes the same right operand, nothing is recorded and that operand type is answered,
+    /// for the caller to report the second impl.
     pub(crate) fn record_operator_method(
         &mut self,
         trait_name: &str,
         type_name: &str,
         method: &str,
-    ) {
-        let Some(spec) = operator_trait_spec(trait_name) else {
-            return;
-        };
-        let name = method.to_string();
-        if let Some((_, op)) = spec.binary.iter().find(|(m, _)| *m == method) {
+    ) -> Option<Type> {
+        let spec = operator_trait_spec(trait_name)?;
+        let base = operator_method_base(method);
+        if let Some((_, op)) = spec.binary.iter().find(|(m, _)| *m == base) {
+            let rhs_of = |name: &str| match self.functions.get(&format!("{type_name}__{name}")) {
+                Some(Type::Function { params, .. }) => params.get(1).cloned(),
+                _ => None,
+            };
+            let rhs = rhs_of(method);
+            let key = (type_name.to_string(), *op);
+            let table = match spec.form {
+                OperatorForm::InPlace => &self.operator_assign_impls,
+                OperatorForm::Value | OperatorForm::Compare => &self.operator_binary_impls,
+            };
+            let existing = table.get(&key).cloned().unwrap_or_default();
+            if existing.iter().any(|m| m == method) {
+                return None;
+            }
+            if let Some(rhs) =
+                rhs.filter(|rhs| existing.iter().any(|m| rhs_of(m).as_ref() == Some(rhs)))
+            {
+                return Some(rhs);
+            }
             let table = match spec.form {
                 OperatorForm::InPlace => &mut self.operator_assign_impls,
                 OperatorForm::Value | OperatorForm::Compare => &mut self.operator_binary_impls,
             };
-            table.insert((type_name.to_string(), *op), name);
-        } else if let Some((_, op)) = spec.unary.iter().find(|(m, _)| *m == method) {
+            table.entry(key).or_default().push(method.to_string());
+        } else if let Some((_, op)) = spec.unary.iter().find(|(m, _)| *m == base) {
             self.operator_unary_impls
-                .insert((type_name.to_string(), *op), name);
+                .insert((type_name.to_string(), *op), method.to_string());
         }
+        None
     }
 
     /// Verify each trait impl also has its required supertraits, and that a supertrait's

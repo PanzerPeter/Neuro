@@ -323,13 +323,14 @@ struct Lowerer {
     supertraits: HashMap<String, Vec<String>>,
     /// Operator-trait dispatch: `(struct name, binary operator)` → how the
     /// operator desugars to a method call. Present when the struct has an operator impl.
-    operator_binary_impls: HashMap<(String, ast_types::BinaryOp), OpDispatch>,
+    /// One entry per impl of the operator's trait, in source order.
+    operator_binary_impls: HashMap<(String, ast_types::BinaryOp), Vec<OpDispatch>>,
     /// Operator-trait dispatch for unary operators: `(struct name, operator)` →
     /// `(method name, result type)`.
     operator_unary_impls: HashMap<(String, ast_types::UnaryOp), (String, HirType)>,
     /// Operator-trait dispatch for `OP=`, the `*Assign` traits, keyed by the operator
     /// updated with: `(type name, operator)` → the in-place method.
-    operator_assign_impls: HashMap<(String, ast_types::BinaryOp), OpDispatch>,
+    operator_assign_impls: HashMap<(String, ast_types::BinaryOp), Vec<OpDispatch>>,
     /// Module- and function-scope constant names → resolved type.
     constants: HashMap<String, HirType>,
     /// The same constants' value expressions, for a `.reshape` extent that names one

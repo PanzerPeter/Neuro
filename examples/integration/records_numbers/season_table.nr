@@ -1,6 +1,7 @@
 // A league table built from operator traits on non-`Copy` values. Integration
 // example: `+` moves whole records together, `+=` writes through a `Vec` element, a field
-// and a `&mut` parameter, `Comparable` supplies `<=` and `>` from one `lt` and meets the
+// and a `&mut` parameter, `+` and `+=` each have a second impl picked by the right
+// operand's type, `Comparable` supplies `<=` and `>` from one `lt` and meets the
 // bound of a generic `best`, and closures, `Option` and `for` over a borrow carry the rest.
 
 struct Record {
@@ -43,6 +44,24 @@ impl Add for Record {
             results.push(r)
         }
         Record { results: results, bonus: self.bonus + rhs.bonus }
+    }
+}
+
+// A second `Rhs` on each trait: `record + 2` adds a bonus and `record += &other` copies
+// another record's results in. Each operator picks its impl by the right operand's type.
+impl Add<i32> for Record {
+    type Output = Record
+    func add(self, rhs: i32) -> Record {
+        Record { results: self.results, bonus: self.bonus + rhs }
+    }
+}
+
+impl AddAssign<&Record> for Record {
+    func add_assign(&mut self, rhs: &Record) {
+        for r in &rhs.results {
+            self.results.push(*r)
+        }
+        self.bonus += rhs.bonus
     }
 }
 
@@ -95,6 +114,11 @@ func main() -> i32 {
     rivals.record -= 2
     award(&mut rivals.record, 1)
     println("{rivals.name} {rivals.record.points()}")
+
+    mut cup = Record::new() + 2
+    cup += &rivals.record
+    cup += 4
+    println("cup {cup.points()}")
 
     mut table: Vec<Record> = Vec::new()
     table.push(season)

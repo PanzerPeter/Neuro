@@ -117,6 +117,7 @@ fn impl_block(type_name: &str, methods: Vec<MethodDef>) -> Item {
     Item::Impl(ImplDef {
         module: 0,
         trait_name: None,
+        trait_args: Vec::new(),
         type_name: ident(type_name),
         generics: Vec::new(),
         lifetimes: Vec::new(),

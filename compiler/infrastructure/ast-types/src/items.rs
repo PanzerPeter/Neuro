@@ -267,6 +267,9 @@ pub struct ImplDef {
     /// reachable wherever the type they extend is.
     pub module: ModuleId,
     pub trait_name: Option<Identifier>,
+    /// Type arguments applied to the trait, the `<&M>` of `impl Add<&M> for M`. Empty when
+    /// none are written. A type may implement one trait once per argument list.
+    pub trait_args: Vec<Type>,
     pub type_name: Identifier,
     /// `generics` is the impl-level `<T, U>` type-parameter list, as in
     /// `impl<T> Wrapper<T>`; empty for a non-generic impl.

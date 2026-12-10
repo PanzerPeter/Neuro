@@ -1308,9 +1308,18 @@ a type parameter), so a chain of bounds resolves in any order.
   form (`TraitMethodSignatureMismatch`), every required method (`MissingTraitMethod`; the
   parser has already injected `ne` / `le` / `gt` / `ge`), and a declared `type Output` equal to the
   method return (`AssociatedTypeMismatch`). `record_operator_method` maps `(type, operator)` to the
-  method name in `operator_binary_impls`, `operator_unary_impls` or `operator_assign_impls`
-  (`Add` and `AddAssign` key the same `BinaryOp`, so the last is its own table), per generic
-  instance too; the signature is read from `functions`. `check_binary_expr` resolves the method from
+  method name in `operator_unary_impls`, and to the list of method names, one per impl, in
+  `operator_binary_impls` or `operator_assign_impls` (`Add` and `AddAssign` key the same
+  `BinaryOp`, so the last is its own table), per generic instance too; the signature is read
+  from `functions`. A type implements a trait once per argument list: module resolution names a
+  later impl's methods `add#2` (`operator_method_base` strips the suffix wherever a name is
+  matched against the trait), and a method whose right operand type an earlier impl already
+  takes is `DuplicateOperatorImpl` at the second impl. With several impls the right operand
+  picks one: `select_operator_method` types it without an expectation, takes the impl whose
+  `Rhs` it is assignable to (a comparison matches the referent), lets a bare literal take the
+  first impl whose `Rhs` is a number of its kind, and passes it as an argument; no match is
+  `InvalidBinaryOperator`. The derived `==` uses a hand-written `PartialEq` only when the first
+  impl compares the type with itself. `check_binary_expr` resolves the method from
   the left operand alone, **before** the tensor and built-in paths, and `check_operator_call`
   treats the operator as the call: the receiver moves first through `record_consumed_receiver`,
   so `a + a` is a use after move, and the right operand goes through `check_call_args`. A

@@ -84,7 +84,13 @@ impl TypeChecker {
         // Operator-trait dispatch on a user type: the operator is the impl's method call,
         // decided by the left operand alone, so the right one is typed by the method's
         // parameter. Checked before the tensor and built-in paths, which take neither.
-        if let Some(method) = self.binary_operator_method(&left_ty, *op) {
+        let mut methods = self.binary_operator_methods(&left_ty, *op);
+        if methods.len() > 1 {
+            return Some(
+                self.check_overloaded_operator(left, &left_ty, *op, right, methods, *span),
+            );
+        }
+        if let Some(method) = methods.pop() {
             return Some(self.check_operator_call(left, &left_ty, *op, right, method, *span));
         }
         let right_expectation =
@@ -377,6 +383,85 @@ impl TypeChecker {
             return Type::Unknown;
         }
         method.result
+    }
+
+    /// Check `left OP right` where the left operand's type implements the operator's trait
+    /// more than once, through the impl the right operand selects.
+    fn check_overloaded_operator(
+        &mut self,
+        left: &Expr,
+        left_ty: &Type,
+        op: BinaryOp,
+        right: &Expr,
+        methods: Vec<OperatorMethod>,
+        span: Span,
+    ) -> Type {
+        let (right_ty, method) = self.select_operator_method(op.is_comparison(), right, methods);
+        let Some(method) = method else {
+            if !matches!(right_ty, Type::Unknown) {
+                self.record_error(TypeError::InvalidBinaryOperator {
+                    op: op.to_string(),
+                    left: left_ty.clone(),
+                    right: right_ty,
+                    span,
+                });
+            }
+            return Type::Unknown;
+        };
+        if self.consuming_self_methods.contains(&method.mangled) {
+            self.record_consumed_receiver(left, left_ty, span);
+        }
+        method.result
+    }
+
+    /// Pick, from a type's impls of one operator trait, the one whose `Rhs` the right
+    /// operand `right` is, and pass the operand to it. The operand is typed on its
+    /// own first; a comparison matches on the referent, as it reads either form. A bare
+    /// literal has no type of its own yet, so it takes the first impl whose `Rhs` is a
+    /// number of its kind. Answers the operand's type and the method, `None` when no impl
+    /// takes it (nothing is reported here).
+    pub(crate) fn select_operator_method(
+        &mut self,
+        compare: bool,
+        right: &Expr,
+        mut methods: Vec<OperatorMethod>,
+    ) -> (Type, Option<OperatorMethod>) {
+        let mut right_ty = self.check_expr(right, None).unwrap_or(Type::Unknown);
+        if matches!(right_ty, Type::Unknown) {
+            return (right_ty, None);
+        }
+        let fits = |checker: &Self, rhs: &Type, found: &Type| {
+            if compare {
+                found.referent().is_compatible_with(rhs.referent())
+            } else {
+                checker.assignable(found, rhs)
+            }
+        };
+        let mut chosen = methods
+            .iter()
+            .position(|m| m.rhs.as_ref().is_some_and(|rhs| fits(self, rhs, &right_ty)));
+        if chosen.is_none() && is_bare_literal(right) {
+            let kind = |ty: &Type| (ty.is_integer(), ty.is_float() || ty.is_half_float());
+            let literal_kind = kind(&right_ty);
+            chosen = methods.iter().position(|m| {
+                m.rhs
+                    .as_ref()
+                    .is_some_and(|rhs| kind(rhs.referent()) == literal_kind)
+            });
+            if let Some(rhs) = chosen.and_then(|i| methods[i].rhs.clone()) {
+                right_ty = self
+                    .check_expr(right, Some(rhs.referent()))
+                    .unwrap_or(Type::Unknown);
+            }
+        }
+        let method = chosen.map(|i| methods.swap_remove(i));
+        if !compare && let Some(rhs) = method.as_ref().and_then(|m| m.rhs.as_ref()) {
+            let mut lent = Vec::new();
+            self.pass_argument(right, rhs, &mut lent);
+            let lends = self.lend_arguments(lent);
+            self.end_lends(lends);
+        }
+        (right_ty, method)
     }
 
     /// Whether `==` / `!=` on `ty` are the field-wise comparison `@derive(PartialEq)`
