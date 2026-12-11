@@ -50,7 +50,7 @@ impl Lowerer {
     ) -> Result<Option<HirExpr>, LoweringError> {
         // A trait object's call goes through its vtable, whoever implemented the trait.
         if self.declares_method(object.ty.referent(), method)
-            || matches!(object.ty.referent(), HirType::DynObject(_))
+            || matches!(object.ty.referent(), HirType::DynObject(..))
         {
             return Ok(None);
         }
@@ -336,6 +336,10 @@ impl Lowerer {
             return;
         }
         for (_, mut field) in self.structs.get(name).cloned().unwrap_or_default() {
+            // A shared reference renders as its referent.
+            if let HirType::Reference { inner, .. } = &field {
+                field = (**inner).clone();
+            }
             // A newtype with a `Debug` of its own renders through it; any other renders
             // as its inner value.
             while let HirType::Newtype { inner, .. } = &field
@@ -568,7 +572,7 @@ fn clone_copies(ty: &HirType) -> bool {
             | HirType::Struct(_)
             | HirType::Tensor { .. }
             | HirType::Collection { .. }
-            | HirType::DynObject(_)
+            | HirType::DynObject(..)
     )
 }
 

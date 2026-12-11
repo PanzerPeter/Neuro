@@ -43,6 +43,7 @@ basics/unit_tests.nr           10
 # --- types: primitives, literals, casts, arrays, slices, tuples, newtypes ---
 types/arrays.nr                     11
 types/assoc_bounds.nr               50
+types/bounds_and_objects.nr         27
 types/collections.nr                101
 types/constants.nr                  51
 types/destructuring.nr              72
@@ -272,6 +273,7 @@ integration/traits_generics/bin_tally.nr            53
 integration/traits_generics/closures.nr             236
 integration/traits_generics/derived_records.nr      122
 integration/traits_generics/generic_toolkit.nr      96
+integration/traits_generics/sensor_bus.nr           229
 integration/traits_generics/shape_factories.nr      192
 integration/traits_generics/shape_traits.nr         143
 integration/traits_generics/shared_views.nr         43

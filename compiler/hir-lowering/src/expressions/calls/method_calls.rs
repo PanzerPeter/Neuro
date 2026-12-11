@@ -283,11 +283,12 @@ impl Lowerer {
                     target: format!("{}.{}", struct_name, method),
                 });
             }
-        } else if let HirType::DynObject(trait_name) = recv.referent() {
+        } else if let HirType::DynObject(trait_name, assoc) = recv.referent() {
             // Dynamic dispatch: the call is typed from the trait's declaration,
             // no implementor is named here, since the concrete method is selected at
             // runtime through the vtable. The backend keys off the receiver's type.
-            let (params, ret) = self.dyn_method_signature(trait_name, method)?;
+            let (trait_name, assoc) = (trait_name.clone(), assoc.clone());
+            let (params, ret) = self.dyn_method_signature(&trait_name, &assoc, method)?;
             (self.lower_args(args, &params)?, ret)
         } else if method == SLICE_METHOD && sliceable_element(recv.referent()).is_some() {
             // `.slice(range)` borrows the receiver's buffer, so it is a slice intrinsic

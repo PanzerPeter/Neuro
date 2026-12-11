@@ -111,7 +111,12 @@ impl<'ctx> CodegenContext<'ctx> {
         rhs: BasicValueEnum<'ctx>,
         depth: u32,
     ) -> CodegenResult<IntValue<'ctx>> {
-        match ty.referent() {
+        if let Type::Reference { inner, .. } = ty {
+            let lhs = self.read_referent(inner, lhs)?;
+            let rhs = self.read_referent(inner, rhs)?;
+            return self.codegen_field_eq(inner, lhs, rhs, depth);
+        }
+        match ty {
             Type::String => {
                 let lhs = self.load_string_operand(lhs)?;
                 let rhs = self.load_string_operand(rhs)?;

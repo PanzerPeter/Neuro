@@ -1216,9 +1216,12 @@ dispatches through `resolve_generic_trait_method`.
 parameters; `is_checkable_bound` still checks a bound naming it, or `Comparable`, at the call. A bound is met
 through `satisfies_bound`: a type parameter by its own bounds, anything else by
 `implements_without_impl` (a scalar, `string` or a deriving struct, per trait) or by
-`trait_impls`. A `&T` meets `Copy` and `Clone` and a `&mut T` nothing: lowering keeps a receiver
-declared in a type parameter from reading through to the referent (`hir-lowering`'s CONTEXT, the
-declared receivers). `type_implements_trait` stays nominal: it answers return-position `impl Trait`, where a
+`trait_impls`. A `&T` meets `Copy` and `Clone`, and `Debug`, `PartialEq`, `Comparable` and
+`Hashable` whenever `T` does, by forwarding to the referent; a `&mut T` meets nothing. Lowering
+keeps a `.clone()` receiver declared in a type parameter from reading through to the referent
+(`hir-lowering`'s CONTEXT, the declared receivers). A derive over a `&S` field reads through it
+the same way. A scalar meets the arithmetic, bitwise and `*Assign` operator traits its operators
+define (`scalar_implements_operator`), with `Rhs` and `Output` the scalar itself. `type_implements_trait` stays nominal: it answers return-position `impl Trait`, where a
 derive has no method to stand behind it. `&T` to `&dyn Trait` coercion reads `satisfies_bound`,
 since lowering supplies a derived or builtin implementor's vtable; a `&string` is refused there,
 its reference being a fat pointer no trait object can hold. The map
@@ -1356,7 +1359,13 @@ a type parameter), so a chain of bounds resolves in any order.
   same way: `trait_arg_overloads` lists `add`, `add#2`, ... from `impl_methods`, and a one-argument
   call goes through `select_operator_method` after the receiver checks of the first impl (every
   impl of one trait takes `self` alike); no match is a `Mismatch` against the first impl's
-  parameter. The derived `==` uses a hand-written `PartialEq` only when the first
+  parameter. **Through a bound**, `check_binary_expr` / `check_unary_expr` / compound assignment
+  give a type parameter the operator of a bound naming its trait (`bound_operator_result`): the
+  right operand is checked as `T` (`Rhs` is always `Self` in a bound), and the result is the
+  bound's `Output` binding, or `Generic("T::Output")` when the bound leaves it open, a type that
+  meets nothing but itself. `operator_output` answers what a concrete type binds `Output` to, which
+  the call's bound check compares with the binding. The method form (`a.add(b)`) is not given
+  through a bound. The derived `==` uses a hand-written `PartialEq` only when the first
   impl compares the type with itself. `check_binary_expr` resolves the method from
   the left operand alone, **before** the tensor and built-in paths, and `check_operator_call`
   treats the operator as the call: the receiver moves first through `record_consumed_receiver`,
@@ -1427,9 +1436,15 @@ a type parameter), so a chain of bounds resolves in any order.
 whose flag is set only by the `Reference` arm, so a bare `dyn Trait` is
 `DynTraitNotBehindReference` while `&dyn Trait` resolves after `trait_object_safety` checks every
 method takes `&self`/`&mut self` (`TraitNotObjectSafe`). `assignable(found, expected)` is ordinary
-compatibility **plus** the single implicit `&T` → `&dyn Trait` unsizing coercion, and backs the
-call-argument, return, annotated-binding and struct-literal field checks. A method call on a `DynObject` receiver types
-against the trait's declared signature. Return-position `impl Trait` resolves transparently to the type
+compatibility **plus** the implicit unsizing to a trait object, and backs the call-argument,
+return, annotated-binding and struct-literal field checks: a `&T` coerces to `&dyn Trait` when it
+meets the trait and binds each associated type as the object says (`binds_assoc`), and a `&dyn Sub`
+to `&dyn Super` when `Super` is in `Sub`'s supertrait closure (`upcasts_to`), `&mut` alike.
+`Type::DynObject(name, assoc)` carries the `dyn Trait<Assoc = T>` bindings; an object leaving one of
+its trait's associated types (its supertraits' included) unbound is `UnboundDynAssociatedType`,
+and a binding the trait does not declare is an error too. A method call on a `DynObject` receiver
+types against the trait's declared signature, through `dyn_member`, which re-resolves a signature
+naming `Self::Assoc` with the object's bindings. Return-position `impl Trait` resolves transparently to the type
 the body produces, so callers see the concrete type at zero cost. `resolve_impl_returns` takes
 each such signature out of `functions` / `generic_funcs` and checks the body with its tail typed
 against nothing (`probe_body_type`), keeping no error or warning; a clean check gives the type,

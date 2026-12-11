@@ -884,12 +884,12 @@ func main() -> i32 { 0 }
 }
 
 #[test]
-fn a_subtrait_object_does_not_coerce_to_its_supertrait() {
+fn a_supertrait_object_does_not_coerce_to_a_subtrait() {
     let source = r#"
 trait A { func a(&self) -> i32 }
 trait B: A {}
-func up(a: &dyn A) -> i32 { a.a() }
-func down(b: &dyn B) -> i32 { up(b) }
+func want_b(b: &dyn B) -> i32 { b.a() }
+func down(a: &dyn A) -> i32 { want_b(a) }
 func main() -> i32 { 0 }
 "#;
     let err = compile_rejected("upcast.nr", source);

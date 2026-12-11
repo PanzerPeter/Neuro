@@ -8,6 +8,7 @@ use crate::errors::TypeError;
 use crate::symbol_table::{closure_param_origin, fn_param_origin, param_origin};
 use crate::type_checkers::TypeChecker;
 use crate::type_checkers::backward::gradient_view_root;
+use crate::type_checkers::operator_traits::{OperatorForm, binary_operator_trait};
 use crate::types::Type;
 
 use super::{borrow_target_of, borrow_target_path};
@@ -85,6 +86,16 @@ impl TypeChecker {
             }
             if let Some(method) = methods.pop() {
                 return self.check_operator_assign(place, &place_ty, method.rhs, value, span);
+            }
+            // A type parameter bounded by the `*Assign` trait updates in place through it,
+            // its `Rhs` the parameter itself.
+            if let Some(trait_name) = binary_operator_trait(op, OperatorForm::InPlace)
+                && self
+                    .bound_operator_result(&place_ty, trait_name, span)
+                    .is_some()
+            {
+                let rhs = Some(place_ty.clone());
+                return self.check_operator_assign(place, &place_ty, rhs, value, span);
             }
         }
         match op {

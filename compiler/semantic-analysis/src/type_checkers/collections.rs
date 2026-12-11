@@ -69,7 +69,7 @@ impl TypeChecker {
                 | Type::Extent(_)
                 | Type::Shape(_)
                 | Type::Void
-                | Type::DynObject(_)
+                | Type::DynObject(..)
                 | Type::Unknown
         );
         if storable {

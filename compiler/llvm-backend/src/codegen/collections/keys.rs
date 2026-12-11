@@ -41,6 +41,12 @@ impl<'ctx> CodegenContext<'ctx> {
         lhs: BasicValueEnum<'ctx>,
         rhs: BasicValueEnum<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
+        // A shared reference compares as its referent, the forwarding impl it has.
+        if let Type::Reference { inner, .. } = key_ty {
+            let lhs = self.read_referent(inner, lhs)?;
+            let rhs = self.read_referent(inner, rhs)?;
+            return self.emit_key_eq(inner, lhs, rhs);
+        }
         if key_ty.is_int_like() || matches!(key_ty, Type::Bool) {
             return self
                 .builder
@@ -69,6 +75,11 @@ impl<'ctx> CodegenContext<'ctx> {
         lhs: BasicValueEnum<'ctx>,
         rhs: BasicValueEnum<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
+        if let Type::Reference { inner, .. } = key_ty {
+            let lhs = self.read_referent(inner, lhs)?;
+            let rhs = self.read_referent(inner, rhs)?;
+            return self.emit_key_lt(inner, lhs, rhs);
+        }
         if key_ty.is_int_like() || matches!(key_ty, Type::Bool) {
             // `false < true`, which is also the order of their `i1` bit patterns.
             let predicate = if key_ty.is_unsigned_like() || matches!(key_ty, Type::Bool) {
@@ -100,6 +111,11 @@ impl<'ctx> CodegenContext<'ctx> {
         key_ty: &Type,
         key: BasicValueEnum<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
+        // A shared reference hashes as its referent, the forwarding impl it has.
+        if let Type::Reference { inner, .. } = key_ty {
+            let referent = self.read_referent(inner, key)?;
+            return self.emit_key_hash(inner, referent);
+        }
         if key_ty.is_int_like() || matches!(key_ty, Type::Bool) {
             let widened = self.builder.build_int_z_extend(
                 key.into_int_value(),
@@ -127,6 +143,20 @@ impl<'ctx> CodegenContext<'ctx> {
             return self.emit_derived_struct_hash(&name, key);
         }
         self.call_key_method(key_ty, HASH_METHOD, &[key], "key.hash")
+    }
+
+    /// The value a reference to a `referent` stands for: a borrow stored as an address is
+    /// read through, and a `&string`, held as the fat pointer itself, already is it.
+    pub(crate) fn read_referent(
+        &self,
+        referent: &Type,
+        value: BasicValueEnum<'ctx>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let BasicValueEnum::PointerValue(ptr) = value else {
+            return Ok(value);
+        };
+        let llvm = self.type_mapper.map_type(referent)?;
+        Ok(self.builder.build_load(llvm, ptr, "ref.read")?)
     }
 
     /// The struct name of `key_ty` when it is a struct with no `method` of its own, whose

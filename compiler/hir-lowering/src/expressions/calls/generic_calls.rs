@@ -536,21 +536,52 @@ impl Lowerer {
 
     /// The visible parameter and return types of `method` called through a `dyn` of
     /// `trait_name`: the trait's declaration, its supertraits' included, since no
-    /// implementor is known until the vtable picks one at run time.
+    /// implementor is known until the vtable picks one at run time. A position naming an
+    /// associated type takes what the object's `Trait<Assoc = T>` form, `assoc`, binds.
     pub(crate) fn dyn_method_signature(
-        &self,
+        &mut self,
         trait_name: &str,
+        assoc: &[(String, HirType)],
         method: &str,
     ) -> Result<(Vec<HirType>, HirType), LoweringError> {
-        self.trait_closure(trait_name)
+        let sig = self
+            .trait_closure(trait_name)
             .iter()
             .filter_map(|name| self.traits.get(name))
             .flatten()
             .find(|m| m.name == method)
-            .map(|sig| (sig.params.clone(), sig.ret.clone()))
+            .cloned()
             .ok_or_else(|| LoweringError::UnresolvedCall {
                 target: format!("dyn {trait_name}.{method}"),
-            })
+            })?;
+        if assoc.is_empty() {
+            return Ok((sig.params, sig.ret));
+        }
+        let mut subst = self.type_subst.clone();
+        for (name, ty) in assoc {
+            subst.insert(format!("Self::{name}"), ty.clone());
+        }
+        let saved = std::mem::replace(&mut self.type_subst, subst);
+        let resolved = self.resolve_signature(&sig.decl.0, sig.decl.1.as_ref());
+        self.type_subst = saved;
+        resolved
+    }
+
+    /// Resolve a signature's parameter and return types, `void` for a missing return.
+    fn resolve_signature(
+        &mut self,
+        params: &[ast_types::Type],
+        ret: Option<&ast_types::Type>,
+    ) -> Result<(Vec<HirType>, HirType), LoweringError> {
+        let params = params
+            .iter()
+            .map(|ty| self.resolve_type(ty))
+            .collect::<Result<_, _>>()?;
+        let ret = match ret {
+            Some(ty) => self.resolve_type(ty)?,
+            None => HirType::Void,
+        };
+        Ok((params, ret))
     }
 
     /// Whether the generic method template `key` takes a `self` receiver.

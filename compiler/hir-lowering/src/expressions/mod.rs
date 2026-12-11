@@ -87,7 +87,10 @@ impl Lowerer {
         let coerced = apply_unsizing_coercion(lowered, expected);
         if let HirExprKind::DynCoerce { value } = &coerced.kind
             && let HirType::Reference { inner, .. } = &coerced.ty
-            && let HirType::DynObject(trait_name) = inner.as_ref()
+            && let HirType::DynObject(trait_name, _) = inner.as_ref()
+            // An upcast's tables were supplied when the subtrait object was made, since
+            // the subtrait's closure holds every supertrait's.
+            && !matches!(value.ty.referent(), HirType::DynObject(..))
         {
             // A `&string` is a fat pointer held by value, and a trait object's data pointer
             // is thin, so only the address of the place holding the `string` can serve.

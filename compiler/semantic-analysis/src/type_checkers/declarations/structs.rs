@@ -230,9 +230,18 @@ impl TypeChecker {
                 // remedy is offered only when the offending field IS one; for any other
                 // type there is nothing to put the attribute on.
                 let derivable = matches!(field_ty, Type::Struct(_));
+                // A shared reference meets `Debug`, `Hashable` and `PartialEq` by
+                // forwarding to its referent, so the field is judged by what it points at.
+                let read = match field_ty {
+                    Type::Reference {
+                        mutable: false,
+                        inner,
+                    } => inner.as_ref(),
+                    other => other,
+                };
                 if debug
-                    && !self.is_debug_renderable(field_ty)
-                    && !self.implements_by_hand(field_ty, DEBUG_TRAIT)
+                    && !self.is_debug_renderable(read)
+                    && !self.implements_by_hand(read, DEBUG_TRAIT)
                 {
                     let reason = if derivable {
                         "renders no debug form; give it `@derive(Debug)` too"
@@ -269,8 +278,8 @@ impl TypeChecker {
                     ));
                 }
                 if hashable
-                    && !self.is_derived_hashable(field_ty)
-                    && !self.implements_by_hand(field_ty, HASHABLE_TRAIT)
+                    && !self.is_derived_hashable(read)
+                    && !self.implements_by_hand(read, HASHABLE_TRAIT)
                 {
                     let reason = if derivable {
                         "has no hash; give it `@derive(Hashable)` too"
@@ -286,8 +295,8 @@ impl TypeChecker {
                     ));
                 }
                 if partial_eq
-                    && !self.is_derived_comparable(field_ty)
-                    && !self.implements_by_hand(field_ty, PARTIAL_EQ_TRAIT)
+                    && !self.is_derived_comparable(read)
+                    && !self.implements_by_hand(read, PARTIAL_EQ_TRAIT)
                 {
                     let reason = if derivable {
                         "has no field-wise equality; give it `@derive(PartialEq)` too"

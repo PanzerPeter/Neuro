@@ -214,16 +214,17 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// Fill a counted loop's element binding from the element at `slot`, by the rule
-    /// [`Self::loop_binding_type`] states. A borrow that maps to a pointer takes the
-    /// slot's address; a fat one (`&string`) is the element's own bits, held by value.
+    /// [`Self::loop_binding_type`] states. A borrow of the element that maps to a pointer
+    /// takes the slot's address; a fat one (`&string`) is the element's own bits, held by
+    /// value, and so is an element that is itself a reference under a by-value head.
     pub(crate) fn store_loop_element(
         &mut self,
-        binding_llvm: BasicTypeEnum<'ctx>,
+        (binding_ty, element_ty): (&Type, &Type),
         binding: PointerValue<'ctx>,
         slot: PointerValue<'ctx>,
         elem_llvm: BasicTypeEnum<'ctx>,
     ) -> CodegenResult<()> {
-        if binding_llvm.is_pointer_type() {
+        if binding_ty != element_ty && self.get_any_llvm_type(binding_ty)?.is_pointer_type() {
             self.builder.build_store(binding, slot)?;
             return Ok(());
         }
@@ -280,7 +281,8 @@ impl<'ctx> CodegenContext<'ctx> {
 
         // Record the element binding's resolved type so a place statement in the body
         // (e.g. indexing a struct/array element) can recover its nominal type.
-        self.type_env.insert(iterator.to_string(), binding_ty);
+        self.type_env
+            .insert(iterator.to_string(), binding_ty.clone());
         let iter_name = iterator.to_string();
         let previous_var = self.variables.insert(iter_name.clone(), elem_alloca);
         let previous_var_type = self.variable_types.insert(iter_name.clone(), binding_llvm);
@@ -318,7 +320,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 "foreach.elem.ptr",
             )?
         };
-        self.store_loop_element(binding_llvm, elem_alloca, elem_ptr, elem_llvm)?;
+        self.store_loop_element((&binding_ty, &element_ty), elem_alloca, elem_ptr, elem_llvm)?;
         self.store_loop_index(&index_binding, i_val)?;
 
         let body_scope_index = self.drop_scopes.len();

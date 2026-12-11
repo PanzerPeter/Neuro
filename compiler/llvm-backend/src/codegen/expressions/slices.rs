@@ -179,7 +179,8 @@ impl<'ctx> CodegenContext<'ctx> {
         self.builder.build_store(idx_alloca, i64_ty.const_zero())?;
         let elem_alloca = self.entry_alloca(binding_llvm, iterator)?;
 
-        self.type_env.insert(iterator.to_string(), binding_ty);
+        self.type_env
+            .insert(iterator.to_string(), binding_ty.clone());
         let iter_name = iterator.to_string();
         let previous_var = self.variables.insert(iter_name.clone(), elem_alloca);
         let previous_ty = self.variable_types.insert(iter_name.clone(), binding_llvm);
@@ -212,7 +213,7 @@ impl<'ctx> CodegenContext<'ctx> {
             self.builder
                 .build_in_bounds_gep(elem_llvm, base, &[i_val], "sleach.slot")?
         };
-        self.store_loop_element(binding_llvm, elem_alloca, slot, elem_llvm)?;
+        self.store_loop_element((&binding_ty, &element_ty), elem_alloca, slot, elem_llvm)?;
         self.store_loop_index(&index_binding, i_val)?;
 
         let body_scope_index = self.drop_scopes.len();

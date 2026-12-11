@@ -399,7 +399,7 @@ func main() -> i32 { 0 }
 }
 
 #[test]
-fn a_trait_with_an_associated_type_is_not_object_safe() {
+fn a_trait_object_must_bind_every_associated_type() {
     let errors = semantic_errors(
         r#"
 trait Source {
@@ -421,10 +421,10 @@ func main() -> i32 { 0 }
 "#,
     );
     assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, TypeError::TraitNotObjectSafe { .. })),
-        "a trait object leaves the associated type unspecified; got {errors:?}"
+        errors.iter().any(
+            |e| matches!(e, TypeError::UnboundDynAssociatedType { assoc, .. } if assoc == "Item")
+        ),
+        "a trait object must bind the associated type; got {errors:?}"
     );
 }
 

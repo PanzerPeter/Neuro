@@ -90,10 +90,12 @@ pub enum HirType {
         name: String,
         inner: Box<HirType>,
     },
-    /// A dynamic-dispatch trait object `dyn Trait`, identified by trait name.
-    /// Unsized: it appears only as the referent of a [`HirType::Reference`], which
-    /// backends lower to a `(data pointer, vtable pointer)` fat pointer.
-    DynObject(String),
+    /// A dynamic-dispatch trait object `dyn Trait`, identified by trait name, with what
+    /// its `Trait<Assoc = T>` form binds each associated type to (sorted by name, empty
+    /// without the form). Unsized: it appears only as the referent of a
+    /// [`HirType::Reference`], which backends lower to a `(data pointer, vtable pointer)`
+    /// fat pointer; the bindings type calls through it and change no layout.
+    DynObject(String, Vec<(String, HirType)>),
     /// Borrow `&T` / `&mut T`. `mutable` distinguishes a
     /// write-capable `&mut T` from a read-only `&T`.
     Reference {
@@ -222,7 +224,18 @@ impl fmt::Display for HirType {
             HirType::Struct(name) => write!(f, "{}", name),
             HirType::Enum(name) => write!(f, "{}", name),
             HirType::Newtype { name, .. } => write!(f, "{}", name),
-            HirType::DynObject(name) => write!(f, "dyn {}", name),
+            HirType::DynObject(name, assoc) => {
+                write!(f, "dyn {}", name)?;
+                for (i, (assoc_name, ty)) in assoc.iter().enumerate() {
+                    let open = if i == 0 { "<" } else { ", " };
+                    write!(f, "{open}{assoc_name} = {ty}")?;
+                }
+                if assoc.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, ">")
+                }
+            }
             HirType::Reference { inner, mutable } => {
                 if *mutable {
                     write!(f, "&mut {}", inner)

@@ -365,6 +365,33 @@ impl TypeChecker {
             .find_map(|name| self.traits.get(name)?.methods.get(method))
     }
 
+    /// [`Self::trait_member`] called through a `dyn trait_name` binding its associated
+    /// types as `assoc`: a position naming one takes the binding, as it takes an impl's.
+    pub(crate) fn dyn_member(
+        &mut self,
+        trait_name: &str,
+        assoc: &[(String, Type)],
+        method: &str,
+    ) -> Option<TraitMethodSig> {
+        let mut sig = self.trait_member(trait_name, method)?.clone();
+        if !sig.resolved_per_use {
+            return Some(sig);
+        }
+        let saved = std::mem::replace(&mut self.self_assoc, assoc.iter().cloned().collect());
+        sig.params = sig
+            .decl
+            .params
+            .iter()
+            .map(|p| self.resolve_type(&p.ty).unwrap_or(Type::Unknown))
+            .collect();
+        sig.ret = match &sig.decl.return_type {
+            Some(ty) => self.resolve_type(ty).unwrap_or(Type::Unknown),
+            None => Type::Void,
+        };
+        self.self_assoc = saved;
+        Some(sig)
+    }
+
     /// Resolve one position of a trait's declared signature. A `Self` or associated-type
     /// position has no answer at the declaration, so it carries no information rather
     /// than a wrong one; every other position resolves and reports as usual.

@@ -134,7 +134,7 @@ pub(crate) struct TypeChecker {
     trait_names: HashSet<String>,
     /// `dyn Trait` types resolved before their trait was registered, with where they
     /// were written: object safety needs the methods, so it is checked once they exist.
-    deferred_object_safety: Vec<(String, shared_types::Span)>,
+    deferred_object_safety: Vec<(Type, shared_types::Span)>,
     /// Whether every trait and its supertraits are registered, so an object-safety
     /// verdict can be reached rather than deferred.
     traits_registered: bool,

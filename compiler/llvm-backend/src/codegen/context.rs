@@ -402,6 +402,11 @@ pub(crate) struct CodegenContext<'ctx> {
     /// Empty for programs that declare no traits.
     pub(crate) trait_methods: HashMap<String, Vec<String>>,
 
+    /// Declared traits → every trait they reach through supertrait lists, nearest
+    /// first. A vtable stores those traits' tables after its method slots, in this
+    /// order, so an upcast to one is a load at a fixed index.
+    pub(crate) trait_supertraits: HashMap<String, Vec<String>>,
+
     /// Emitted vtables, keyed by `(trait name, concrete type name)`. Each is a
     /// private global array of pointers to that type's thunks, in trait method order.
     pub(crate) vtables: HashMap<(String, String), inkwell::values::GlobalValue<'ctx>>,
@@ -494,6 +499,7 @@ impl<'ctx> CodegenContext<'ctx> {
             sources: SourceMap::default(),
             line_breaks: HashMap::new(),
             trait_methods: HashMap::new(),
+            trait_supertraits: HashMap::new(),
             vtables: HashMap::new(),
             drop_types: std::collections::HashSet::new(),
             consuming_self_methods: std::collections::HashSet::new(),

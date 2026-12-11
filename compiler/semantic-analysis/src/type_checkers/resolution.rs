@@ -95,7 +95,11 @@ impl TypeChecker {
         match ty {
             // Dynamic-dispatch trait object `dyn Trait`: valid only behind a
             // reference, and only for an object-safe, declared trait.
-            ast_types::Type::DynTrait { trait_name, span } => {
+            ast_types::Type::DynTrait {
+                trait_name,
+                assoc_bindings,
+                span,
+            } => {
                 if !behind_ref {
                     self.record_error(TypeError::DynTraitNotBehindReference {
                         trait_name: trait_name.name.clone(),
@@ -103,10 +107,15 @@ impl TypeChecker {
                     });
                     return None;
                 }
+                let mut assoc = Vec::with_capacity(assoc_bindings.len());
+                for (name, ty) in assoc_bindings {
+                    assoc.push((name.name.clone(), self.resolve_type(ty)?));
+                }
+                assoc.sort_by(|a, b| a.0.cmp(&b.0));
+                let object = Type::DynObject(trait_name.name.clone(), assoc);
                 if !self.traits_registered && self.trait_names.contains(&trait_name.name) {
-                    self.deferred_object_safety
-                        .push((trait_name.name.clone(), *span));
-                    return Some(Type::DynObject(trait_name.name.clone()));
+                    self.deferred_object_safety.push((object.clone(), *span));
+                    return Some(object);
                 }
                 if !self.traits.contains_key(&trait_name.name) {
                     self.record_error(TypeError::UnknownTrait {
@@ -115,15 +124,11 @@ impl TypeChecker {
                     });
                     return None;
                 }
-                if let Err(reason) = self.trait_object_safety(&trait_name.name) {
-                    self.record_error(TypeError::TraitNotObjectSafe {
-                        trait_name: trait_name.name.clone(),
-                        reason,
-                        span: *span,
-                    });
+                if let Some(error) = self.trait_object_error(&object, *span) {
+                    self.record_error(error);
                     return None;
                 }
-                Some(Type::DynObject(trait_name.name.clone()))
+                Some(object)
             }
             // `impl Trait` reaching resolution is always in a disallowed position:
             // argument position was rewritten to a generic by the parser, and return
@@ -758,12 +763,6 @@ impl TypeChecker {
                 Ok(())
             };
         };
-        if let Some(assoc) = info.assoc_types.first() {
-            return Err(format!(
-                "it declares associated type '{}', which a trait object leaves unspecified (the `{}<{} = T>` bound form is not implemented)",
-                assoc, trait_name, assoc
-            ));
-        }
         for (name, sig) in &info.methods {
             match sig.self_param {
                 Some(ast_types::SelfParam::Ref) | Some(ast_types::SelfParam::RefMut) => {}
@@ -833,24 +832,96 @@ impl TypeChecker {
         match expected_inner.as_ref() {
             // A derived or builtin implementor is one like any other: lowering supplies
             // its vtable, and refuses a `&string` with no place behind it.
-            Type::DynObject(trait_name) => self.satisfies_bound(found_inner, trait_name),
+            Type::DynObject(trait_name, assoc) => {
+                self.upcasts_to(found_inner, trait_name, assoc)
+                    || (self.satisfies_bound(found_inner, trait_name)
+                        && self.binds_assoc(found_inner, trait_name, assoc))
+            }
             Type::Slice(element) => Self::unsizes_to_slice(found_inner, element),
             _ => false,
         }
     }
 
     /// Report each `dyn Trait` resolved ahead of its trait's registration whose trait
-    /// turned out not to be object-safe.
+    /// turned out not to be object-safe, or whose associated types it binds wrongly.
     pub(crate) fn check_deferred_object_safety(&mut self) {
-        for (trait_name, span) in std::mem::take(&mut self.deferred_object_safety) {
-            if let Err(reason) = self.trait_object_safety(&trait_name) {
-                self.record_error(TypeError::TraitNotObjectSafe {
-                    trait_name,
-                    reason,
-                    span,
-                });
+        for (object, span) in std::mem::take(&mut self.deferred_object_safety) {
+            if let Some(error) = self.trait_object_error(&object, span) {
+                self.record_error(error);
             }
         }
+    }
+
+    /// Why the trait object `object` names no type: its trait is not object-safe, or the
+    /// `Trait<Assoc = T>` list misses one of the trait's associated types or names one it
+    /// does not have. A binding is what types the vtable's methods once the implementor
+    /// is erased, so every associated type the trait can name is bound.
+    fn trait_object_error(&self, object: &Type, span: shared_types::Span) -> Option<TypeError> {
+        let Type::DynObject(trait_name, assoc) = object else {
+            return None;
+        };
+        if let Err(reason) = self.trait_object_safety(trait_name) {
+            return Some(TypeError::TraitNotObjectSafe {
+                trait_name: trait_name.clone(),
+                reason,
+                span,
+            });
+        }
+        let visible = self.visible_assoc(trait_name);
+        if let Some((name, _)) = assoc.iter().find(|(name, _)| !visible.contains(name)) {
+            return Some(TypeError::UnknownAssociatedType {
+                trait_name: trait_name.clone(),
+                name: name.clone(),
+                span,
+            });
+        }
+        let open = visible
+            .iter()
+            .find(|name| !assoc.iter().any(|(bound, _)| bound == *name))?;
+        Some(TypeError::UnboundDynAssociatedType {
+            trait_name: trait_name.clone(),
+            assoc: open.clone(),
+            span,
+        })
+    }
+
+    /// Whether `found` implements `trait_name` with each associated type bound as
+    /// `assoc` says: by its impl for a concrete type, by its own bound for a parameter.
+    fn binds_assoc(&self, found: &Type, trait_name: &str, assoc: &[(String, Type)]) -> bool {
+        assoc.iter().all(|(name, expected)| {
+            let bound = match found {
+                Type::Struct(ty) | Type::Enum(ty) | Type::Newtype(ty) => self
+                    .impl_assoc
+                    .get(&(trait_name.to_string(), ty.clone()))
+                    .and_then(|bindings| bindings.get(name)),
+                Type::Generic(param) => self
+                    .generic_bounds
+                    .get(param)
+                    .into_iter()
+                    .flatten()
+                    .filter(|bound| bound.trait_name == trait_name)
+                    .find_map(|bound| bound.assoc.iter().find(|(n, _)| n == name))
+                    .map(|(_, ty)| ty),
+                _ => None,
+            };
+            bound.is_some_and(|ty| ty.is_compatible_with(expected))
+        })
+    }
+
+    /// Whether a `&dyn sub` may stand where a `&dyn sup` is expected: `sup` is one of
+    /// `sub`'s supertraits, and every associated type `sup` binds, `sub` binds alike.
+    /// Each vtable holds its supertraits' tables, so the upcast swaps the table pointer.
+    fn upcasts_to(&self, sub: &Type, sup: &str, sup_assoc: &[(String, Type)]) -> bool {
+        let Type::DynObject(sub, sub_assoc) = sub else {
+            return false;
+        };
+        sub != sup
+            && self.trait_closure(sub).iter().any(|t| t == sup)
+            && sup_assoc.iter().all(|(name, ty)| {
+                sub_assoc
+                    .iter()
+                    .any(|(n, found)| n == name && found.is_compatible_with(ty))
+            })
     }
 
     /// Whether a reference to `source` may be unsized to a `&[element]`: the two

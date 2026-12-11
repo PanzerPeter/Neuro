@@ -132,12 +132,11 @@ impl Renamer {
                 self.ty(element_type);
                 self.shape(shape);
             }
-            Type::ImplTrait { assoc_bindings, .. } => {
+            Type::ImplTrait { assoc_bindings, .. } | Type::DynTrait { assoc_bindings, .. } => {
                 for (_, ty) in assoc_bindings {
                     self.ty(ty);
                 }
             }
-            Type::DynTrait { .. } => {}
         }
     }
 

@@ -220,6 +220,9 @@ the tuple-index parse, so it needs no expression grammar of its own.
   would let an impl skip the binding the conformance check exists to demand. In type position
   `parse_type` folds the `Self::Name` form into a `Type::Named` whose name carries the
   qualifier, and a bare `Self` into a `Type::Named` spelled `Self`.
+- **`dyn` bindings.** After `dyn Trait`, `parse_type` reads the same `<Assoc = T, ...>` list a
+  bound takes (`parse_assoc_bindings`) into `Type::DynTrait`'s `assoc_bindings`. Whether every
+  associated type is bound is the checker's question.
 - **Array type vs. slice type.** `[T; N]` and `[T]` share their opening bracket, so `parse_type`
   parses the element type first and then looks at what follows: a `]` closes an unsized
   `Type::Slice`, anything else must be the `;` of a sized `Type::Array`. Whether the slice is

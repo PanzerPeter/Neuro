@@ -231,6 +231,10 @@ impl Lowerer {
                 name: method.name.name.clone(),
                 params,
                 ret,
+                decl: (
+                    method.params.iter().map(|p| p.ty.clone()).collect(),
+                    method.return_type.clone(),
+                ),
             });
         }
         self.traits.insert(def.name.name.clone(), methods);
@@ -426,6 +430,28 @@ impl Lowerer {
                 let name = match subst.get(&generic.name.name) {
                     Some(HirType::Struct(name) | HirType::Enum(name)) => name.clone(),
                     Some(HirType::Newtype { name, .. }) => name.clone(),
+                    // A scalar's operator traits bind `Output` to the scalar itself.
+                    Some(scalar) if crate::expressions::coercion::is_scalar(scalar) => {
+                        let scalar = scalar.clone();
+                        for bound in &generic.bounds {
+                            let value_trait =
+                                crate::operator_traits::operator_trait_spec(&bound.trait_name.name)
+                                    .is_some_and(|spec| spec.form == OperatorForm::Value);
+                            for (assoc, written) in &bound.assoc_bindings {
+                                if value_trait && assoc.name == "Output" {
+                                    self.unify_ast_hir(
+                                        written,
+                                        &scalar,
+                                        &gnames,
+                                        &cnames,
+                                        subst,
+                                        const_subst,
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 for bound in &generic.bounds {

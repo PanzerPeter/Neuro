@@ -163,12 +163,13 @@ impl TypeChecker {
         let receiver = self.quietly(|checker| checker.check_expr(object, None))?;
         let owner = match receiver.auto_deref().referent() {
             Type::Struct(name) | Type::Enum(name) | Type::Newtype(name) => name.clone(),
-            Type::DynObject(trait_name) => {
+            Type::DynObject(trait_name, assoc) => {
                 // An object-safe trait declares no generic method, so no turbofish applies.
-                let sig = self.trait_member(trait_name, &field.name)?;
+                let (trait_name, assoc) = (trait_name.clone(), assoc.clone());
+                let sig = self.dyn_member(&trait_name, &assoc, &field.name)?;
                 return type_args.is_empty().then(|| Type::Function {
-                    params: sig.params.clone(),
-                    ret: Box::new(sig.ret.clone()),
+                    params: sig.params,
+                    ret: Box::new(sig.ret),
                     mode: FunctionMode::Shared,
                 });
             }

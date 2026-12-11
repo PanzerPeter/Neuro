@@ -8,6 +8,7 @@ use crate::errors::TypeError;
 use crate::type_checkers::derivable::{COMPARABLE_TRAIT, PARTIAL_EQ_TRAIT};
 use crate::type_checkers::dynamic_names::{DynamicBindings, bind_dynamic_names};
 use crate::type_checkers::expressions::{TypeChecker, declarations, eval_const_predicate};
+use crate::type_checkers::operator_traits::{OUTPUT_ASSOC, is_operator_trait};
 use crate::type_checkers::statements::{function_value_position, temporary_borrow_position};
 use crate::type_checkers::{BoundInfo, GenericFnSig};
 use crate::types::Type;
@@ -150,11 +151,12 @@ impl TypeChecker {
     }
 
     /// Whether a bound naming `trait_name` is checked against a call's type arguments: a
-    /// declared trait is, and so are `PartialEq` and `Comparable`, which the compiler knows
-    /// by name instead.
+    /// declared trait is, and so is every operator trait, which the compiler knows by name
+    /// instead.
     pub(crate) fn is_checkable_bound(&self, trait_name: &str) -> bool {
         trait_name == PARTIAL_EQ_TRAIT
             || trait_name == COMPARABLE_TRAIT
+            || is_operator_trait(trait_name)
             || self.traits.contains_key(trait_name)
     }
 
@@ -199,6 +201,12 @@ impl TypeChecker {
         assoc: &str,
         span: Span,
     ) -> Option<Type> {
+        if assoc == OUTPUT_ASSOC
+            && is_operator_trait(trait_name)
+            && !matches!(concrete, Type::Generic(_))
+        {
+            return self.operator_output(trait_name, concrete);
+        }
         match concrete {
             Type::Struct(name) | Type::Enum(name) | Type::Newtype(name) => self
                 .impl_assoc

@@ -417,7 +417,7 @@ impl TypeChecker {
                     .find_map(|bound| self.trait_member(&bound.trait_name, method))
                     .map(|sig| labels_of(&sig.decl.params))
             }),
-            Type::DynObject(trait_name) => self
+            Type::DynObject(trait_name, _) => self
                 .trait_member(trait_name, method)
                 .map(|sig| labels_of(&sig.decl.params)),
             Type::Tensor { .. } => {

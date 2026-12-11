@@ -1062,6 +1062,15 @@ pub enum TypeError {
     },
 
     #[error(
+        "`dyn {trait_name}` leaves associated type '{assoc}' unbound: a trait object names a type only with every one bound, as `dyn {trait_name}<{assoc} = T>`"
+    )]
+    UnboundDynAssociatedType {
+        trait_name: String,
+        assoc: String,
+        span: Span,
+    },
+
+    #[error(
         "method '{method}' of trait '{trait_name}' names associated type `Self::{assoc}`, which this bound leaves open: write `{trait_name}<{assoc} = T>` to say what it is"
     )]
     UnconstrainedAssociatedType {
@@ -2064,6 +2073,7 @@ impl TypeError {
             | Self::UnknownAssociatedType { span, .. }
             | Self::MissingAssociatedType { span, .. }
             | Self::UnconstrainedAssociatedType { span, .. }
+            | Self::UnboundDynAssociatedType { span, .. }
             | Self::AssociatedTypeBoundMismatch { span, .. }
             | Self::NumericFamilyImpl { span, .. }
             | Self::MissingSupertraitImpl { span, .. }

@@ -45,8 +45,12 @@ first lowers its template on a clone of the `Lowerer`, with that parameter as an
 (`$param$T`). A `.clone()` receiver reaching one records its call span and the borrows above it in
 `param_receivers`, and the real pass peels those borrows and returns the place: the copy. The table
 holds for one body, because a `Span` has no file id; every instance path sets and clears it
-(`lower_mono_instance`, `emit_instance_impls`, `emit_mono_method`). Only `.clone()` is recorded,
-since a reference meets no other bound.
+(`lower_mono_instance`, `emit_instance_impls`, `emit_mono_method`). Only `.clone()` is recorded:
+a reference meets `Debug`, `PartialEq`, `Comparable` and `Hashable` by forwarding to its referent,
+which reading through the borrow already does, so `forward_to_opaque` gives the opaque struct
+those traits' operators and methods only so the template pass lowers. Where `T = &S`, a `&T`
+argument (`a.lt(&b)`) meets `S`'s `&S` parameter: `lower_args` reads it through, the one place an
+argument one borrow deeper than its parameter gets past the checker.
 
 ### `@grad` and the derivative transform
 `autodiff/` lowers `@grad func f` to `f` plus a `GradsOf_f` struct (one owned field per
@@ -795,8 +799,14 @@ A `traits` table (name → methods in declaration order, with their visible para
 types) and a `supertraits` table (name → direct supertraits) are registered before impls.
 `trait_closure` walks the second. Each `Item::Trait` lowers to a `HirItem::Trait` carrying
 `vtable_slots`, the trait's own methods then each supertrait's, one slot per name: the canonical
-layout backends need. A call on `&dyn Sub` finds its signature through the closure, and the
-coercion supplies methods for every trait in the closure, so a derived supertrait fills its slot. `resolve_type` delegates to
+layout backends need, and the closure itself (`HirTrait.supertraits`), whose tables a vtable
+stores after its slots. A call on `&dyn Sub` finds its signature through the closure, and the
+coercion supplies methods for every trait in the closure, so a derived supertrait fills its slot.
+`dyn Trait<Assoc = T>` resolves to `DynObject(name, assoc)` with the bindings sorted by name (and
+mangled into instance names); `dyn_method_signature` re-resolves the trait's declared signature
+with each `Self::Assoc` bound to its binding, so `s.get()` on a `&dyn Src<Item = i32>` is an `i32`.
+`apply_unsizing_coercion` leaves a `&dyn T` for a `&dyn T` alone and wraps a `&dyn Sub` for a
+`&dyn Super` in `DynCoerce`, the upcast. `resolve_type` delegates to
 `resolve_type_ctx(ty, behind_ref)` so `&dyn Trait` resolves to `Reference(DynObject)` while a bare
 `dyn` is an internal error (the checker rejects it first). `[T]` rides the same flag: it lowers to
 `HirType::Slice` only behind a reference.
@@ -848,7 +858,10 @@ is not object-safe. Inside an `impl` no `Self` reaches lowering: the parser repl
 (`record_trait_assoc`, instance impls included via `register_instance_methods`). A generic call
 whose arguments leave a type parameter unsolved fills it from a bound's constraint through
 `infer_from_bounds` (in `items/register.rs`), called by `lower_generic_call` and
-`instantiate_generic_method`, the same fixpoint the checker runs.
+`instantiate_generic_method`, the same fixpoint the checker runs. A scalar argument has no impl
+in `trait_assoc`: a value-form operator bound's `Output` (`T: Sub<Output = U>`) binds to the
+scalar itself. An operator reached through a bound needs nothing else here, since the instance's
+`T` is concrete and the operator lowers as it would on that type.
 
 ### Places
 `lower_place` resolves `ast_types::Place` to `HirPlace`, giving each form the type of the

@@ -229,7 +229,7 @@ func main() -> i32 {
     assert_eq!(
         args[0].ty,
         HirType::Reference {
-            inner: Box::new(HirType::DynObject("Shape".to_string())),
+            inner: Box::new(HirType::DynObject("Shape".to_string(), Vec::new())),
             mutable: false,
         }
     );

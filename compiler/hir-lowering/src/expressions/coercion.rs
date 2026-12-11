@@ -33,8 +33,10 @@ pub(super) fn apply_unsizing_coercion(expr: HirExpr, expected: Option<&HirType>)
     };
     let span = expr.span;
     match (expected_inner.as_ref(), found.as_ref()) {
-        (HirType::DynObject(_), HirType::DynObject(_)) => expr,
-        (HirType::DynObject(_), _) => HirExpr::new(
+        // A trait object of the same trait is already the target; one of a subtrait
+        // upcasts, the backend swapping in the supertrait's table.
+        (HirType::DynObject(sup, _), HirType::DynObject(sub, _)) if sup == sub => expr,
+        (HirType::DynObject(..), _) => HirExpr::new(
             HirExprKind::DynCoerce {
                 value: Box::new(expr),
             },

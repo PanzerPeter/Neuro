@@ -22,6 +22,7 @@ mod block_scoped_bindings;
 mod borrow_exclusivity;
 mod borrowed_shape_casts;
 mod borrowing_iterator_values;
+mod bounds_and_trait_objects;
 mod builtin_methods;
 mod char_type;
 mod checked_float_conversion;

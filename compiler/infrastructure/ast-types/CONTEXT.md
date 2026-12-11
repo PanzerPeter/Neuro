@@ -200,7 +200,8 @@ walkers.
   ordinary generic. Its `assoc_bindings` carry the `impl Trait<Assoc = T>` constraint through
   that rewrite, which is why the node holds the same binding list a `TraitBound` does.
   `Type::DynTrait` always survives; semantic analysis resolves it to a
-  trait-object type and rejects it outside a reference.
+  trait-object type and rejects it outside a reference. Its `assoc_bindings` carry the
+  `dyn Trait<Assoc = T>` form, the same list a `TraitBound` holds.
 
 ### Fields that encode a cross-slice contract
 - **Named arguments.** `Parameter.label: ParamLabel` is `Implicit` for the ordinary `name: T`,

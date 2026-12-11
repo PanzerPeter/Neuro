@@ -166,8 +166,13 @@ pub enum Type {
     /// Dynamic-dispatch trait object `dyn Trait`: an unsized runtime type that
     /// only ever appears behind a reference (`&dyn Trait` / `&mut dyn Trait`). Method
     /// calls go through a vtable. Semantic analysis rejects a bare (unreferenced) `dyn`
-    /// and any non-object-safe trait.
-    DynTrait { trait_name: Identifier, span: Span },
+    /// and any non-object-safe trait. `assoc_bindings` carries the `Trait<Assoc = T>`
+    /// form, which must bind every associated type the trait has; empty without it.
+    DynTrait {
+        trait_name: Identifier,
+        assoc_bindings: Vec<(Identifier, Type)>,
+        span: Span,
+    },
 
     /// Closure / function type `(T1, T2, ...) -> R`: the type of a callable value
     /// (a closure literal or a function-typed parameter). Parentheses around the

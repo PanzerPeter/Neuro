@@ -551,9 +551,9 @@ impl TypeChecker {
                     // resolves against the trait's declared signature, and the
                     // concrete implementation is selected at runtime via the
                     // vtable. A `&mut self` method needs a `&mut dyn Trait`.
-                    Type::DynObject(trait_name) => {
-                        let trait_name = trait_name.clone();
-                        let Some(sig) = self.trait_member(&trait_name, &field.name).cloned() else {
+                    Type::DynObject(trait_name, assoc) => {
+                        let (trait_name, assoc) = (trait_name.clone(), assoc.clone());
+                        let Some(sig) = self.dyn_member(&trait_name, &assoc, &field.name) else {
                             self.record_error(TypeError::MethodNotFound {
                                 struct_name: format!("dyn {}", trait_name),
                                 method_name: field.name.clone(),

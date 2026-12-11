@@ -219,7 +219,117 @@ pub(crate) fn is_operator_trait(name: &str) -> bool {
     operator_trait_spec(name).is_some()
 }
 
+/// The operator traits a bound can name for an arithmetic, bitwise or in-place operator.
+/// The comparisons are left out: `PartialEq` and `Comparable` reach a type parameter
+/// through their own paths.
+const BOUND_OPERATOR_TRAITS: [&str; 21] = [
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "BitAnd",
+    "BitOr",
+    "BitXor",
+    "Shl",
+    "MatMul",
+    "Neg",
+    "BitNot",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "BitAndAssign",
+    "BitOrAssign",
+    "BitXorAssign",
+    "ShlAssign",
+];
+
+/// The trait of `form` providing the binary operator `op`, if one does.
+pub(crate) fn binary_operator_trait(op: BinaryOp, form: OperatorForm) -> Option<&'static str> {
+    BOUND_OPERATOR_TRAITS.into_iter().find(|name| {
+        operator_trait_spec(name)
+            .is_some_and(|spec| spec.form == form && spec.binary.iter().any(|(_, o)| *o == op))
+    })
+}
+
+/// The trait providing the unary operator `op`, if one does.
+pub(crate) fn unary_operator_trait(op: UnaryOp) -> Option<&'static str> {
+    BOUND_OPERATOR_TRAITS.into_iter().find(|name| {
+        operator_trait_spec(name).is_some_and(|spec| spec.unary.iter().any(|(_, o)| *o == op))
+    })
+}
+
+/// Whether the builtin scalar `ty` implements the operator trait `trait_name`: every
+/// number implements the arithmetic traits and their `*Assign` forms, and every integer the
+/// bitwise ones, each with `Rhs` and `Output` the type itself. `%` is defined on floats
+/// too; `@` on no scalar.
+pub(crate) fn scalar_implements_operator(ty: &Type, trait_name: &str) -> bool {
+    let number = ty.is_numeric() || ty.is_half_float();
+    match trait_name {
+        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "AddAssign" | "SubAssign" | "MulAssign"
+        | "DivAssign" | "RemAssign" => number,
+        "Neg" => number,
+        "BitAnd" | "BitOr" | "BitXor" | "Shl" | "BitNot" | "BitAndAssign" | "BitOrAssign"
+        | "BitXorAssign" | "ShlAssign" => ty.is_integer(),
+        _ => false,
+    }
+}
+
+/// The associated type every arithmetic and bitwise operator trait declares.
+pub(crate) const OUTPUT_ASSOC: &str = "Output";
+
 impl TypeChecker {
+    /// What `concrete` binds the operator trait `trait_name`'s `Output` to, with `Rhs` left
+    /// at its default of `Self`: the type itself for a scalar, the result of the impl
+    /// taking `Self` for a user type. `None` when no such impl exists.
+    pub(crate) fn operator_output(&self, trait_name: &str, concrete: &Type) -> Option<Type> {
+        if scalar_implements_operator(concrete, trait_name) {
+            return Some(concrete.clone());
+        }
+        let spec = operator_trait_spec(trait_name)?;
+        if let Some((_, op)) = spec.unary.first() {
+            return self.unary_operator_method(concrete, *op).map(|m| m.result);
+        }
+        let (_, op) = spec.binary.first()?;
+        self.binary_operator_methods(concrete, *op)
+            .into_iter()
+            .find(|m| {
+                m.rhs
+                    .as_ref()
+                    .is_some_and(|rhs| rhs.is_compatible_with(concrete))
+            })
+            .map(|m| m.result)
+    }
+
+    /// The result of an operator reached through the type parameter `receiver`'s bound
+    /// naming `trait_name`: the bound's `Output`, or `T::Output` when it leaves that open,
+    /// a type nothing is known about but what it is. `None` when no bound names the trait.
+    pub(crate) fn bound_operator_result(
+        &mut self,
+        receiver: &Type,
+        trait_name: &str,
+        span: shared_types::Span,
+    ) -> Option<Type> {
+        let Type::Generic(param) = receiver else {
+            return None;
+        };
+        let param = param.clone();
+        let bound = self
+            .param_bounds(&param, span)
+            .into_iter()
+            .find(|bound| bound.trait_name == trait_name)?;
+        Some(
+            bound
+                .assoc
+                .into_iter()
+                .find(|(name, _)| name == OUTPUT_ASSOC)
+                .map(|(_, ty)| ty)
+                .unwrap_or_else(|| Type::Generic(format!("{param}::{OUTPUT_ASSOC}"))),
+        )
+    }
+
     /// The methods `receiver OP rhs` may call, one per impl of the operator's trait, read
     /// through a borrow of the receiver as a method call's receiver is.
     pub(crate) fn binary_operator_methods(

@@ -119,15 +119,25 @@ fn a_mutable_reference_meets_neither_copy_nor_clone() {
     assert!(bound_failure(&errors, "Clone"), "got {errors:?}");
 }
 
-/// Only `Copy` and `Clone` hold for a reference: it reads through to nothing else.
+/// A shared reference meets each derivable bound its referent meets, and a `&mut` none.
 #[test]
-fn a_reference_meets_no_other_derivable_bound() {
-    let errors = errors_with_traits(
+fn a_reference_meets_the_derivable_bounds_of_its_referent() {
+    assert_clean(
         r#"
         func show<T: Debug>(v: T) {}
         func main() -> i32 {
             val n = 3
             show(&n)
+            0
+        }
+        "#,
+    );
+    let errors = errors_with_traits(
+        r#"
+        func show<T: Debug>(v: T) {}
+        func main() -> i32 {
+            mut n = 3
+            show(&mut n)
             0
         }
         "#,

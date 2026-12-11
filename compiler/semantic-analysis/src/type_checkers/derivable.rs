@@ -11,7 +11,7 @@ use shared_types::Span;
 
 use super::TypeChecker;
 use super::numeric_bounds::{is_numeric_family, scalar_in_family};
-use super::operator_traits::comparison_method;
+use super::operator_traits::{comparison_method, is_operator_trait, scalar_implements_operator};
 use crate::types::{CollectionKind, Type};
 
 pub(crate) const COPY_TRAIT: &str = "Copy";
@@ -45,11 +45,20 @@ impl TypeChecker {
     /// Whether `ty` implements a derivable trait with no `impl` block: a builtin type the
     /// compiler covers, or a struct that derives it.
     ///
-    /// A `&T` is `Copy` and `Clone` whatever `T` is, since copying it copies no referent. A
-    /// `&mut T` is neither: a bound would let a generic body hold two exclusive borrows.
+    /// A `&T` is `Copy` and `Clone` whatever `T` is, since copying it copies no referent,
+    /// and meets every other derivable trait `T` meets by forwarding to the referent, which
+    /// is what reading through the borrow already does. A `&mut T` meets none: a bound
+    /// would let a generic body hold two exclusive borrows.
     pub(crate) fn implements_without_impl(&self, ty: &Type, trait_name: &str) -> bool {
-        if let Type::Reference { mutable, .. } = ty {
-            return !mutable && matches!(trait_name, COPY_TRAIT | CLONE_TRAIT);
+        if let Type::Reference { mutable, inner } = ty {
+            return !mutable
+                && match trait_name {
+                    COPY_TRAIT | CLONE_TRAIT => true,
+                    DEBUG_TRAIT | PARTIAL_EQ_TRAIT | COMPARABLE_TRAIT | HASHABLE_TRAIT => {
+                        self.satisfies_bound(inner, trait_name)
+                    }
+                    _ => false,
+                };
         }
         if matches!(ty, Type::Generic(_) | Type::Unknown) {
             return false;
@@ -76,6 +85,7 @@ impl TypeChecker {
             // `NaN`.
             COMPARABLE_TRAIT => ty.is_integer() || ty.is_char() || matches!(ty, Type::String),
             family if is_numeric_family(family) => scalar_in_family(ty, family),
+            operator if is_operator_trait(operator) => scalar_implements_operator(ty, operator),
             // A tensor's buffer is the arena's inside a `pool` and its own deleter's outside
             // one, so there is no handle left for a sweep to release: both methods are no-ops.
             super::pools::POOL_AWARE_TRAIT => matches!(ty, Type::Tensor { .. }),

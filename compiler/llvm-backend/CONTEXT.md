@@ -452,7 +452,8 @@ the same reason: before the numeric coercion, which would ask an aggregate value
 variant. `codegen_derived_struct_eq` walks the struct's fields from `struct_defs`, comparing each
 with `icmp` / `fcmp` / `codegen_string_eq` and recursing into a nested struct, then `and`s the
 results: none of the comparisons can have a side effect, so an `and` chain is cheaper than the
-branching a short-circuit would need. A `&mut S` operand is loaded through first. `!=` negates.
+branching a short-circuit would need. A `&mut S` operand is loaded through first, and a `&S`
+field (a derive over borrows) is compared as its referent (`read_referent`). `!=` negates.
 Recursion is bounded by `MAX_DERIVE_DEPTH`, insurance against a future self-referential layout.
 A hand-written `impl PartialEq` never arrives here as the operand type: lowering turned it into a
 method call. As a field's type it does, and the field is compared by its own `{Type}__eq`
@@ -1165,7 +1166,8 @@ The counted loops: `codegen_for_range` (`statements/loops.rs`), `codegen_for_eac
 sequence loops bind by the head's
 type (`loop_binding_type` / `store_loop_element`): a by-value head stores each element, a
 borrowed one (`&arr`, `&mut v`, any slice) its slot address, except that a `&string` binding is
-the element's own fat pointer, held by value as every `&string` is. Each takes an
+the element's own fat pointer, held by value as every `&string` is, and an element that is itself
+a reference under a by-value head is stored as the reference it is. Each takes an
 `index: Option<&str>`, the `u64` position binding of `for (i, x) in xs.enumerate()`. `loop_index.rs`
 owns its scope bookkeeping: `bind_loop_index` opens a slot and shadows the name across
 `variables` / `variable_types` / `type_env`, `store_loop_index` refreshes it at the top of the
@@ -1482,6 +1484,11 @@ receiver and forwards; a `&mut self` method is already pointer-passed and forwar
 A derived or builtin implementor has no method of the trait's name: hir-lowering emits the impl
 the compiler supplies with each method named `<method>$dyn`, and `emit_vtable_for` takes that
 method for the slot, so `S__hash` never exists to make `derived_key` read `S` as hand-written.
+After the method slots each table stores one entry per trait in `HirTrait.supertraits` (the
+supertrait closure, nearest first): that trait's table for the same type. `codegen_dyn_upcast`
+lowers a `DynCoerce` from a `&dyn Sub` by keeping the data pointer and loading the supertrait's
+table from its entry, one load at any depth. A lang-item supertrait (`Drop`, an operator trait)
+has no table and no trait object, so its entry is never read.
 Its vtable is keyed by the type as written (`i32`, a struct's name), which `codegen_dyn_coerce`
 reads off the HIR type.
 
@@ -1812,7 +1819,8 @@ parameter shape the impl declared. A struct with no such method derives the trai
 `==` calls equal hash alike. A newtype field in `hashable_impls` contributes its `{Newtype}__hash`. Semantic analysis has already required the traits and rejects raw
 float keys. `.hash()` on a receiver with no `hash` method of its own (a builtin key type, or a
 struct deriving `Hashable`) is `codegen_supplied_hash`, the same `emit_key_hash`, so a map and a
-`T: Hashable` body agree on every hash.
+`T: Hashable` body agree on every hash. A shared-reference key or field compares and hashes as
+its referent (`read_referent`), the forwarding impl a `&T` has.
 
 `v[i]` is bounds-checked in **every** build, unlike `[T; N]`: a `Vec`'s length is not a
 compile-time constant the optimizer can fold away, and so are `remove(i)` (a `memmove` of the

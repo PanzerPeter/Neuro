@@ -300,6 +300,6 @@ impl TypeChecker {
     /// Whether `ty` has a width, so an enum payload slot can be sized for it. Anything
     /// but `void`, a slice or a `dyn` object qualifies.
     pub(super) fn is_sized_payload(ty: &Type) -> bool {
-        !matches!(ty, Type::Void | Type::Slice(_) | Type::DynObject(_))
+        !matches!(ty, Type::Void | Type::Slice(_) | Type::DynObject(..))
     }
 }

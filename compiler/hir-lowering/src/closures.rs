@@ -314,7 +314,7 @@ impl Lowerer {
             | HirType::Function { .. }
             | HirType::Collection { .. }
             | HirType::Tensor { .. }
-            | HirType::DynObject(_)
+            | HirType::DynObject(..)
             | HirType::Slice(_) => false,
             HirType::Struct(name) => self.struct_is_copy(name),
             HirType::Enum(name) => self.enums.get(name).is_some_and(|variants| {
@@ -435,8 +435,10 @@ impl Lowerer {
                     HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. } => {
                         name
                     }
-                    HirType::DynObject(trait_name) => {
-                        let (params, _) = self.dyn_method_signature(trait_name, &field.name)?;
+                    HirType::DynObject(trait_name, assoc) => {
+                        let (trait_name, assoc) = (trait_name.clone(), assoc.clone());
+                        let (params, _) =
+                            self.dyn_method_signature(&trait_name, &assoc, &field.name)?;
                         return params.into_iter().next().ok_or_else(unresolved);
                     }
                     _ => return Err(unresolved()),

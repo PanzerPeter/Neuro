@@ -503,7 +503,19 @@ impl Lowerer {
                 Some(HirType::Reference { mutable, .. }) => Some(*mutable),
                 _ => None,
             };
-            out.push(self.lower_expr(&borrow_self_arg(arg, mutable), params.get(i))?);
+            let lowered = self.lower_expr(&borrow_self_arg(arg, mutable), params.get(i))?;
+            // A reference meets its referent's bounds by forwarding: where `T` is `&S`, a
+            // `&T` argument reaches `S`'s method as the `&S` it holds. The checker refuses
+            // `&&S` for `&S` anywhere else, so only that instance gets here.
+            let lowered = match (&lowered.ty, params.get(i)) {
+                (HirType::Reference { inner, .. }, Some(param @ HirType::Reference { .. }))
+                    if **inner == *param =>
+                {
+                    crate::derivable::read_through(lowered)
+                }
+                _ => lowered,
+            };
+            out.push(lowered);
         }
         Ok(out)
     }

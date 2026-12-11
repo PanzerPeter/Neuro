@@ -308,6 +308,11 @@ impl Walker<'_> {
                 trait_name,
                 assoc_bindings,
                 ..
+            }
+            | Type::DynTrait {
+                trait_name,
+                assoc_bindings,
+                ..
             } => {
                 self.type_name(trait_name)?;
                 for (_, ty) in assoc_bindings {
@@ -315,7 +320,6 @@ impl Walker<'_> {
                 }
                 Ok(())
             }
-            Type::DynTrait { trait_name, .. } => self.type_name(trait_name),
         }
     }
 

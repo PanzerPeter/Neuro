@@ -72,6 +72,10 @@ pub struct HirTrait {
     pub name: String,
     /// Method names in vtable slot order, supertraits' included.
     pub methods: Vec<String>,
+    /// Every trait this one reaches through its supertrait lists, nearest first. A
+    /// vtable stores each one's table after its method slots, in this order, which is
+    /// what lets a `&dyn` of this trait upcast to any of them with one load.
+    pub supertraits: Vec<String>,
     pub span: Span,
 }
 

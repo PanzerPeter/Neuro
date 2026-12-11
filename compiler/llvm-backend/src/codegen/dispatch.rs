@@ -60,7 +60,10 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Emit one concrete type's method table for one trait: a thunk per slot, in the
     /// trait's slot order, collected into a private global array of pointers. A slot can
-    /// belong to a supertrait, so `type_methods` is every method the type has.
+    /// belong to a supertrait, so `type_methods` is every method the type has. After the
+    /// slots come the type's tables for each supertrait, in `trait_supertraits` order,
+    /// which an upcast loads: one load at any depth, where a table holding only its
+    /// direct supertraits' would take one per level.
     ///
     /// A type with no method for a slot gets no table: the supertrait is derived, whose
     /// methods exist only when a coercion to the trait object asked lowering to supply
@@ -101,8 +104,26 @@ impl<'ctx> CodegenContext<'ctx> {
             let thunk = self.emit_vtable_thunk(trait_name, &type_name, &method.name, method)?;
             slots.push(thunk.as_global_value().as_pointer_value().into());
         }
-
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let supertraits = self
+            .trait_supertraits
+            .get(trait_name)
+            .cloned()
+            .unwrap_or_default();
+        for sup in &supertraits {
+            // A lang-item supertrait (`Drop`, an operator trait) has no table and no
+            // trait object, so no upcast reads its entry.
+            let table = if self.trait_methods.contains_key(sup) {
+                self.emit_vtable_for(sup, &type_name, type_methods)?;
+                self.vtables
+                    .get(&(sup.clone(), type_name.clone()))
+                    .map(|global| global.as_pointer_value())
+            } else {
+                None
+            };
+            slots.push(table.unwrap_or_else(|| ptr_ty.const_null()).into());
+        }
+
         let array_ty = ptr_ty.array_type(slots.len() as u32);
         let entries: Vec<PointerValue<'ctx>> =
             slots.into_iter().map(|v| v.into_pointer_value()).collect();
@@ -241,6 +262,8 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Lower the unsizing coercion `&T` → `&dyn Trait`: pair the concrete
     /// reference with the `(trait, T)` vtable to form the `{ data, vtable }` fat pointer.
+    /// From a `&dyn Sub`, the upcast keeps the data pointer and swaps in the supertrait's
+    /// table, which the subtrait's table stores.
     pub(crate) fn codegen_dyn_coerce(
         &mut self,
         value: &HirExpr,
@@ -256,6 +279,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 "trait-object coercion target is not a trait object".into(),
             ));
         };
+        if let HirType::DynObject(sub, _) = value.ty.referent() {
+            return self.codegen_dyn_upcast(value, sub, trait_name);
+        }
 
         // A newtype's name keys its vtable, and `Type::from_hir` would erase it to the
         // inner type, so the HIR type is read first.
@@ -299,6 +325,53 @@ impl<'ctx> CodegenContext<'ctx> {
         let fat = self
             .builder
             .build_insert_value(with_data, vtable.as_pointer_value(), 1, "dyn.obj")?
+            .into_struct_value();
+        Ok(fat.into())
+    }
+
+    /// `&dyn sub` → `&dyn sup`: load `sup`'s table from the entry `sub`'s table keeps for
+    /// it past the method slots.
+    fn codegen_dyn_upcast(
+        &mut self,
+        value: &HirExpr,
+        sub: &str,
+        sup: &str,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let slots = self.trait_methods.get(sub).map_or(0, Vec::len);
+        let entry = self
+            .trait_supertraits
+            .get(sub)
+            .and_then(|sups| sups.iter().position(|s| s == sup))
+            .ok_or_else(|| {
+                CodegenError::InternalError(format!("trait '{sub}' has no supertrait '{sup}'"))
+            })?;
+        let BasicValueEnum::StructValue(fat) = self.codegen_expr(value)? else {
+            return Err(CodegenError::InternalError(
+                "trait-object upcast operand did not lower to a fat pointer".into(),
+            ));
+        };
+        let vtable_ptr = self
+            .builder
+            .build_extract_value(fat, 1, "dyn.up.vt")?
+            .into_pointer_value();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        // SAFETY: `emit_vtable_for` lays out every table of `sub` as its method slots then
+        // one entry per trait in `trait_supertraits[sub]`, so `slots + entry` is in bounds.
+        let entry_ptr = unsafe {
+            self.builder.build_in_bounds_gep(
+                ptr_ty,
+                vtable_ptr,
+                &[self
+                    .context
+                    .i32_type()
+                    .const_int((slots + entry) as u64, false)],
+                "dyn.up.slot",
+            )?
+        };
+        let sup_table = self.builder.build_load(ptr_ty, entry_ptr, "dyn.up.table")?;
+        let fat = self
+            .builder
+            .build_insert_value(fat, sup_table, 1, "dyn.up")?
             .into_struct_value();
         Ok(fat.into())
     }

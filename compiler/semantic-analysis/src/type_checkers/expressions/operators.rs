@@ -9,6 +9,9 @@ use crate::type_checkers::OperatorMethod;
 use crate::type_checkers::collections::OPTION_ENUM;
 use crate::type_checkers::derivable::COMPARABLE_TRAIT;
 use crate::type_checkers::literals::{float_suffix_to_type, suffix_to_type};
+use crate::type_checkers::operator_traits::{
+    OperatorForm, binary_operator_trait, unary_operator_trait,
+};
 use crate::type_checkers::val_else::expr_diverges;
 use crate::types::Type;
 use crate::warnings::{Warning, WarningCode};
@@ -92,6 +95,18 @@ impl TypeChecker {
         }
         if let Some(method) = methods.pop() {
             return Some(self.check_operator_call(left, &left_ty, *op, right, method, *span));
+        }
+        // A type parameter takes an arithmetic or bitwise operator from a bound naming its
+        // trait, as the call `left.op(right)` with `Rhs` its default, the parameter itself.
+        // Each instance lowers to its own type's operator.
+        if let Some(trait_name) = binary_operator_trait(*op, OperatorForm::Value)
+            && let Some(result) = self.bound_operator_result(&left_ty, trait_name, *span)
+        {
+            if !self.is_type_copy(&left_ty) {
+                self.record_consumed_receiver(left, &left_ty, *span);
+            }
+            self.check_call_args(std::slice::from_ref(right), &[left_ty], *span);
+            return Some(result);
         }
         let right_expectation =
             Self::tensor_element_expectation(&left_ty).unwrap_or_else(|| left_ty.clone());
@@ -678,6 +693,14 @@ impl TypeChecker {
                 self.record_consumed_receiver(operand, &operand_ty, *span);
             }
             return Some(method.result);
+        }
+        if let Some(trait_name) = unary_operator_trait(*op)
+            && let Some(result) = self.bound_operator_result(&operand_ty, trait_name, *span)
+        {
+            if !self.is_type_copy(&operand_ty) {
+                self.record_consumed_receiver(operand, &operand_ty, *span);
+            }
+            return Some(result);
         }
 
         if let Some(fp8) = operand_ty.fp8_operand()

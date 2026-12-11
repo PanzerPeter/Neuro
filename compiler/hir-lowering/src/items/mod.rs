@@ -310,6 +310,7 @@ impl Lowerer {
                 Item::Trait(def) => hir_items.push(HirItem::Trait(neuro_hir::HirTrait {
                     name: def.name.name.clone(),
                     methods: self.vtable_slots(&def.name.name),
+                    supertraits: self.trait_closure(&def.name.name).split_off(1),
                     span: def.span,
                 })),
             }

@@ -435,7 +435,7 @@ pub(crate) fn map_type<'c>(context: &'c Context, ty: &HirType) -> Result<Type<'c
         }
         // `dyn Trait` is unsized: it is only ever the referent of a
         // reference, which the arm above already maps to a pointer.
-        HirType::DynObject(name) => {
+        HirType::DynObject(name, _) => {
             return Err(MlirError::UnsupportedType(format!(
                 "unsized `dyn {name}` cannot appear in value position"
             )))

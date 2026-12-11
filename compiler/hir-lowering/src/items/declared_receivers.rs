@@ -5,7 +5,9 @@
 //! copy the reference while `s.clone()` reaches `S`. So the template of such an instance is
 //! first lowered on a throwaway [`Lowerer`] with `T` as an opaque struct, and every receiver
 //! that reaches one is declared in `T`, whichever inference carried it there. A reference
-//! meets `Copy` and `Clone` and nothing else, so no other method can reach `T` here.
+//! meets `Copy` and `Clone`, and the other derivable traits by forwarding to its referent,
+//! which reading through the borrow already does: `.clone()` is the one method whose
+//! answer differs between `T` and the referent, so it is the one recorded.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -14,7 +16,9 @@ use ast_types::{GenericParam, ImplDef};
 use neuro_hir::{HirExpr, HirType};
 use shared_types::Span;
 
-use super::register::{CLONE_TRAIT, COPY_TRAIT};
+use super::register::{
+    CLONE_TRAIT, COMPARABLE_TRAIT, COPY_TRAIT, DEBUG_TRAIT, HASHABLE_TRAIT, PARTIAL_EQ_TRAIT,
+};
 use crate::{Lowerer, LoweringError, MonoArg};
 
 /// Prefix of the placeholder struct that stands in for a type parameter. `$` cannot appear
@@ -49,10 +53,63 @@ impl Lowerer {
             pass.structs.insert(marker.clone(), Vec::new());
             pass.clone_structs.insert(marker.clone());
             pass.copy_structs.insert(marker.clone());
+            for bound in &param.bounds {
+                for name in self.trait_closure(&bound.trait_name.name) {
+                    pass.forward_to_opaque(&marker, &name);
+                }
+            }
             subst.insert(param.name.name.clone(), HirType::Struct(marker));
         }
         lower(&mut pass, subst)?;
         Ok(pass.param_receivers)
+    }
+
+    /// Give the opaque `marker` what a `trait_name` bound gives the reference it stands for,
+    /// so the template pass lowers every operator and method the body reaches through the
+    /// bound. Only the call spans are kept, so the signatures need no body behind them.
+    fn forward_to_opaque(&mut self, marker: &str, trait_name: &str) {
+        let marker_ref = HirType::Reference {
+            inner: Box::new(HirType::Struct(marker.to_string())),
+            mutable: false,
+        };
+        match trait_name {
+            DEBUG_TRAIT => {
+                self.debug_structs.insert(marker.to_string());
+            }
+            PARTIAL_EQ_TRAIT => {
+                self.partial_eq_structs.insert(marker.to_string());
+            }
+            HASHABLE_TRAIT => {
+                self.hashable_structs.insert(marker.to_string());
+            }
+            COMPARABLE_TRAIT => {
+                use ast_types::BinaryOp;
+                for (op, method) in [
+                    (BinaryOp::Less, "lt"),
+                    (BinaryOp::LessEqual, "le"),
+                    (BinaryOp::Greater, "gt"),
+                    (BinaryOp::GreaterEqual, "ge"),
+                ] {
+                    let key = format!("{marker}__{method}");
+                    self.functions.insert(
+                        key.clone(),
+                        (vec![marker_ref.clone(), marker_ref.clone()], HirType::Bool),
+                    );
+                    self.impl_methods
+                        .entry(marker.to_string())
+                        .or_default()
+                        .insert(method.to_string(), key);
+                    let dispatch = crate::OpDispatch {
+                        method: method.to_string(),
+                        rhs_param: marker_ref.clone(),
+                        result: HirType::Bool,
+                    };
+                    self.operator_binary_impls
+                        .insert((marker.to_string(), op), vec![dispatch]);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Whether `param` is bound to a `&T` here and has `.clone()` through a bound.

@@ -42,8 +42,17 @@ impl Lowerer {
         behind_ref: bool,
     ) -> Result<HirType, LoweringError> {
         match ty {
-            ast_types::Type::DynTrait { trait_name, .. } if behind_ref => {
-                Ok(HirType::DynObject(trait_name.name.clone()))
+            ast_types::Type::DynTrait {
+                trait_name,
+                assoc_bindings,
+                ..
+            } if behind_ref => {
+                let mut assoc = Vec::with_capacity(assoc_bindings.len());
+                for (name, ty) in assoc_bindings {
+                    assoc.push((name.name.clone(), self.resolve_type(ty)?));
+                }
+                assoc.sort_by(|a, b| a.0.cmp(&b.0));
+                Ok(HirType::DynObject(trait_name.name.clone(), assoc))
             }
             ast_types::Type::DynTrait { trait_name, .. } => Err(LoweringError::UnresolvedType {
                 name: format!("dyn {}", trait_name.name),

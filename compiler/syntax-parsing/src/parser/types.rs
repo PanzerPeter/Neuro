@@ -237,8 +237,13 @@ impl Parser {
                 expected: "'dyn'".to_string(),
             })?;
             let trait_name = self.parse_trait_ref_name("trait name after `dyn`")?;
-            let span = kw.span.merge(trait_name.span);
-            return Ok(Type::DynTrait { trait_name, span });
+            let (assoc_bindings, close_span) = self.parse_assoc_bindings()?;
+            let span = kw.span.merge(close_span.unwrap_or(trait_name.span));
+            return Ok(Type::DynTrait {
+                trait_name,
+                assoc_bindings,
+                span,
+            });
         }
 
         // `Self`, or the associated-type path `Self::Item`. The qualifier rides in the

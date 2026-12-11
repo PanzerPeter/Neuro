@@ -184,12 +184,17 @@ to lack.
 **Generics do not exist here.** `hir-lowering` monomorphizes every template into concrete items,
 so there is no generic node to define.
 
-**Traits are erased except for one thing.** `HirItem::Trait(HirTrait { name, methods, span })`
-exists ONLY to give dynamic dispatch a canonical vtable slot order: the trait's declaration
-order, then each supertrait's. Static-dispatch traits are fully erased. `HirType::DynObject(String)` is valid only as a
+**Traits are erased except for one thing.** `HirItem::Trait(HirTrait { name, methods, supertraits, span })`
+exists ONLY to give dynamic dispatch a canonical vtable layout: the method slots in the trait's
+declaration order, then each supertrait's, and after them one entry per trait in `supertraits`
+(the whole supertrait closure, nearest first) holding that trait's table for the same type.
+Static-dispatch traits are fully erased. `HirType::DynObject(name, assoc)` is valid only as a
 `HirType::Reference` referent (backends lower `&dyn T` to a `{ data ptr, vtable ptr }` fat
-pointer), and `HirExprKind::DynCoerce { value }` is the `&T` → `&dyn Trait` unsizing: `value.ty`
-names the concrete type that selects the vtable, the node's `ty` is the trait-object reference.
+pointer); `assoc` is what the `dyn Trait<Assoc = T>` form binds, sorted by name, and changes no
+layout. `HirExprKind::DynCoerce { value }` is the unsizing to a trait-object reference: from a
+`&T`, `value.ty` names the concrete type that selects the vtable; from a `&dyn Sub` it is the
+upcast to a supertrait's object, which keeps the data pointer and loads the supertrait's table
+from the subtrait's.
 
 **Slices are the second unsized type, and the second coercion.** `HirType::Slice(Box<HirType>)`
 is `[T]`; like `DynObject` it is valid only as a `HirType::Reference` referent, which backends

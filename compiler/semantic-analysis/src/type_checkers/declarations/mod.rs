@@ -461,7 +461,7 @@ impl TypeChecker {
                 pm == am
                     && match pi.as_ref() {
                         // `&T` to `&dyn Trait` is a coercion, as at a non-generic call.
-                        Type::DynObject(_) => self.assignable(arg, param),
+                        Type::DynObject(..) => self.assignable(arg, param),
                         _ => self.unify_generic(pi, ai, subst),
                     }
             }

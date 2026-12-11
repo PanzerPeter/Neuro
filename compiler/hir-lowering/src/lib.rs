@@ -495,6 +495,9 @@ struct TraitMethodInfo {
     /// Parameter types excluding the implicit `self`.
     params: Vec<HirType>,
     ret: HirType,
+    /// The parameter and return types as written, which a `dyn Trait<Assoc = T>` call
+    /// re-resolves with each `Self::Assoc` standing for its binding.
+    decl: (Vec<ast_types::Type>, Option<ast_types::Type>),
 }
 
 /// How a binary operator desugars to an operator-trait method call.
@@ -1205,7 +1208,18 @@ fn mangle_type(ty: &HirType) -> String {
             }
             token
         }
-        HirType::DynObject(name) => format!("dyn{}{}", name.len(), name),
+        HirType::DynObject(name, assoc) => {
+            let mut token = format!("dyn{}{}", name.len(), name);
+            for (assoc_name, ty) in assoc {
+                token.push_str(&format!(
+                    "_{}{}_{}",
+                    assoc_name.len(),
+                    assoc_name,
+                    mangle_type(ty)
+                ));
+            }
+            token
+        }
         HirType::Function { params, ret } => {
             let parts: Vec<String> = params.iter().map(mangle_type).collect();
             let mut token = format!("fn{}", params.len());

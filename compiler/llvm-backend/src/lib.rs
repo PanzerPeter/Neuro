@@ -415,9 +415,11 @@ fn build_module<'ctx>(
     // this list is its vtable slot, so every implementor lays out its table identically
     // and a virtual call can index a fixed offset.
     let mut trait_methods: HashMap<String, Vec<String>> = HashMap::new();
+    let mut trait_supertraits: HashMap<String, Vec<String>> = HashMap::new();
     for item in items {
         if let HirItem::Trait(def) = item {
             trait_methods.insert(def.name.clone(), def.methods.clone());
+            trait_supertraits.insert(def.name.clone(), def.supertraits.clone());
         }
     }
 
@@ -472,6 +474,7 @@ fn build_module<'ctx>(
     codegen_ctx.field_newtypes = field_newtypes;
     codegen_ctx.set_consuming_self_methods(consuming_self_methods);
     codegen_ctx.set_trait_methods(trait_methods);
+    codegen_ctx.trait_supertraits = trait_supertraits;
 
     // Supply source so panic-family builtins can render `file:line:col` in their
     // runtime diagnostics.

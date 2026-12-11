@@ -82,7 +82,7 @@ impl TypeChecker {
     /// with a function value in it: `Option::Some(|| s.len())` keeps the closure's borrow.
     pub(crate) fn carries_no_borrow(&self, ty: &Type) -> bool {
         match ty {
-            Type::Function { .. } | Type::Generic(_) | Type::Unknown | Type::DynObject(_) => false,
+            Type::Function { .. } | Type::Generic(_) | Type::Unknown | Type::DynObject(..) => false,
             Type::Collection { args: elements, .. } | Type::Tuple(elements) => {
                 elements.iter().all(|e| self.carries_no_borrow(e))
             }

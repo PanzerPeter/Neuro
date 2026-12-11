@@ -411,7 +411,7 @@ impl TypeChecker {
         match ty {
             Type::Reference { .. }
             | Type::Function { .. }
-            | Type::DynObject(_)
+            | Type::DynObject(..)
             | Type::Generic(_)
             | Type::Slice(_)
             | Type::Unknown => false,
@@ -528,7 +528,7 @@ impl TypeChecker {
         };
         self.symbols
             .lookup(&receiver.name)
-            .is_some_and(|symbol| matches!(symbol.ty.referent(), Type::DynObject(_)))
+            .is_some_and(|symbol| matches!(symbol.ty.referent(), Type::DynObject(..)))
     }
 
     /// The key into `functions` for a callee the program declares, or `None` where the
@@ -730,7 +730,7 @@ impl TypeChecker {
     fn dispatched_by_trait(&self, func: &Expr) -> bool {
         self.callee_operand(func)
             .and_then(|object| self.projection_type(object))
-            .is_some_and(|ty| matches!(ty.referent(), Type::DynObject(_) | Type::Generic(_)))
+            .is_some_and(|ty| matches!(ty.referent(), Type::DynObject(..) | Type::Generic(_)))
     }
 
     /// The trait signature of a method called through a trait object, or through a type
@@ -740,7 +740,7 @@ impl TypeChecker {
             return None;
         };
         match self.projection_type(object)?.referent() {
-            Type::DynObject(name) => self.trait_member(name, &field.name),
+            Type::DynObject(name, _) => self.trait_member(name, &field.name),
             Type::Generic(name) => self
                 .generic_bounds
                 .get(name)?

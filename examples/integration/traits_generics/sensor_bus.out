@@ -1,0 +1,5 @@
+[kitchen] 21
+[hall] 18
+[hygro] 40
+total 79 span Pair { lo: 76, hi: 82 }
+zones 2 same true

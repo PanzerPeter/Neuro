@@ -169,7 +169,7 @@ impl Type {
             // A newtype is transparent at runtime: erase it to its inner type
             // so codegen never needs to know a newtype exists.
             HirType::Newtype { inner, .. } => Type::from_hir(inner),
-            HirType::DynObject(name) => Type::DynObject(name.clone()),
+            HirType::DynObject(name, _) => Type::DynObject(name.clone()),
             HirType::Reference { inner, mutable } => Type::Reference {
                 inner: Box::new(Type::from_hir(inner)),
                 mutable: *mutable,

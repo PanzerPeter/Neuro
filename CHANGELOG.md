@@ -11,6 +11,33 @@ means.
 
 ## [Unreleased]
 
+## [5.80.0] - 2026-12-11
+
+### Added
+
+- An operator trait in a bound gives a generic body its operator: `func sum<T: Add<Output = T>>(a:
+  T, b: T) -> T { a + b }` adds `i32`s, `f64`s and a user type with its own `impl Add`, and
+  `T: Neg<Output = T>`, `T: AddAssign` and the bitwise traits give `-a`, `x += y` and `a & b`. Every
+  number implements the arithmetic and `*Assign` traits, every integer the bitwise ones, and an
+  `i32` instance still traps on overflow. A type parameter named only in `Output` (`T: Sub<Output =
+  U>`) is inferred from the argument.
+- A shared reference meets `Debug`, `PartialEq`, `Comparable` and `Hashable` whenever its referent
+  does, acting on the referent: `same(&a, &b)` under `T: PartialEq` compares the structs, `{x:?}`
+  prints one, and a `&S` can key a `HashMap`. `@derive` works on structs with `&S` fields. A `&mut S`
+  still meets none of them.
+- A `&dyn Sub` coerces to a `&dyn Super` (and `&mut dyn` likewise) at any depth of the supertrait
+  chain, in arguments, annotated bindings and returns. Each vtable stores its supertraits' tables, so
+  the upcast is one load.
+- `dyn Trait<Assoc = T>`: a trait with associated types can be a trait object once each one is
+  bound, as `&mut dyn Iterator<Item = u32>`; calls through it take and return the bound types. A
+  bare `dyn Trait` that leaves one unbound is an error.
+  Example: `examples/types/bounds_and_objects.nr`.
+
+### Fixed
+
+- A by-value `for` over an array or `Vec` of references bound each element's slot address instead
+  of the reference, so `x.a` read the reference's bytes as the struct.
+
 ## [5.79.0] - 2026-12-11
 
 ### Added

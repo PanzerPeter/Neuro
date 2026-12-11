@@ -330,9 +330,11 @@ pub enum Type {
     /// A dynamic-dispatch trait object `dyn Trait`, identified by trait name.
     /// It is **unsized**, so it only ever appears as the referent of a [`Type::Reference`]
     /// (`&dyn Trait` / `&mut dyn Trait`); a bare `dyn Trait` is rejected during type
-    /// resolution. The trait must be object-safe. Two trait objects are compatible only
-    /// when they name the same trait (nominal).
-    DynObject(std::string::String),
+    /// resolution. The trait must be object-safe. The list is what the `Trait<Assoc = T>`
+    /// form bound each associated type to, sorted by name, and empty for a trait that
+    /// declares none. Two trait objects are compatible only when they name the same trait
+    /// and bind its associated types alike.
+    DynObject(std::string::String, Vec<(std::string::String, Type)>),
     /// The position `thread_id` or `block_id` names inside a `@kernel` body, read whole:
     /// three `u64` fields, `.x`, `.y` and `.z`. It is `Copy`, no annotation can name it,
     /// and a value of it is only read by field or bound whole by a `val`.
@@ -484,7 +486,14 @@ impl Type {
             // Trait objects match by trait name (nominal). A `&T` → `&dyn Trait`
             // coercion is NOT expressed here (it depends on the impl table); it is
             // handled explicitly at argument/return/binding sites by the checker.
-            (Type::DynObject(a), Type::DynObject(b)) => a == b,
+            (Type::DynObject(a, a_assoc), Type::DynObject(b, b_assoc)) => {
+                a == b
+                    && a_assoc.len() == b_assoc.len()
+                    && a_assoc
+                        .iter()
+                        .zip(b_assoc)
+                        .all(|((x, x_ty), (y, y_ty))| x == y && x_ty.is_compatible_with(y_ty))
+            }
 
             // A const generic argument value matches only the same value. This is
             // a monomorphization-internal marker; it never appears in ordinary positions.
@@ -773,7 +782,18 @@ impl fmt::Display for Type {
             Type::Struct(name) | Type::Enum(name) => write_nominal(f, name),
             Type::Newtype(name) => write!(f, "{}", name),
             Type::Generic(name) => write!(f, "{}", name),
-            Type::DynObject(name) => write!(f, "dyn {}", name),
+            Type::DynObject(name, assoc) => {
+                write!(f, "dyn {}", name)?;
+                for (i, (assoc_name, ty)) in assoc.iter().enumerate() {
+                    let open = if i == 0 { "<" } else { ", " };
+                    write!(f, "{open}{assoc_name} = {ty}")?;
+                }
+                if assoc.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, ">")
+                }
+            }
             Type::GridPosition => write!(f, "grid position"),
             Type::Reference { inner, mutable } => {
                 if *mutable {

@@ -316,7 +316,16 @@ impl Resizable for Square {
 
 Enums and newtypes take trait impls the same way structs do. A trait that names `Self` outside its receiver cannot be used as `dyn Trait` (see [Object Safety](#object-safety)).
 
-The operator traits (`Add`, `Neg`, `PartialEq`, `Comparable` and the rest) are built into the compiler and are documented under [Operator Overloading](operators.md#operator-overloading). A `T: PartialEq` bound gives a generic body `==` and `!=`, and `T: Comparable` gives it the orderings, each with its method form (`a.le(b)`). An integer, `char` or `string` meets `Comparable`; a float does not, because `NaN` has no place in a total order. The arithmetic and `*Assign` traits give a type parameter no operator; the [numeric bounds](#numeric-bounds) give it the built-in ones. The derivable traits (`Copy`, `Clone`, `Debug`, `Hashable`) are also ordinary traits, see [Derivable traits](structs.md#derivable-traits-by-hand-and-as-bounds).
+The operator traits (`Add`, `Neg`, `PartialEq`, `Comparable` and the rest) are built into the compiler and are documented under [Operator Overloading](operators.md#operator-overloading). A `T: PartialEq` bound gives a generic body `==` and `!=`, and `T: Comparable` gives it the orderings, each with its method form (`a.le(b)`). An integer, `char` or `string` meets `Comparable`; a float does not, because `NaN` has no place in a total order. An arithmetic, bitwise or `*Assign` trait gives its operator the same way: `T: Add<Output = T>` lets the body write `a + b`, `T: Neg<Output = T>` lets it write `-a`, and `T: AddAssign` lets it write `x += y`. Every number implements the arithmetic and `*Assign` traits and every integer the bitwise ones, so one such function serves `i32`, `f64` and a user type with its own `impl Add`, and an `i32` instance still traps on overflow. When the bound leaves `Output` open (`T: Add`), `a + b` has a type the body can only pass along, so returning it as a `T` is an error. In a bound the right operand is always `Self`: `T: Mul<f64, Output = T>` is not accepted. The [numeric bounds](#numeric-bounds) remain the choice when a body also needs literals or `zero()`.
+
+```neuro
+func sum<T: Add<Output = T>>(a: T, b: T) -> T {
+    a + b
+}
+
+// sum(3, 4) is 7, sum(1.5, 2.25) is 3.75, and sum(p, q) adds two Points.
+```
+ The derivable traits (`Copy`, `Clone`, `Debug`, `Hashable`) are also ordinary traits, see [Derivable traits](structs.md#derivable-traits-by-hand-and-as-bounds).
 
 ## Supertraits
 
@@ -388,7 +397,7 @@ A bound is enforced at the call site, and the body may call only the methods its
 
 `T: Copy` makes `T` copy instead of move inside the body, so a `T` may be read twice and a `Vec<T>` may be built there. `T: Clone` gives the body `v.clone()`, which returns a `T`, and a `Copy` bound gives it too. The scalars, `string` (which is `Clone` but not `Copy`), and a struct that derives or implements the trait all meet these bounds.
 
-A shared reference meets both, whatever it refers to, and `.clone()` on a value declared `T` copies the reference. A receiver reads through its borrows only as far as the type parameter, so where `T` is `&Record`, `v.clone()` on a `v: T` never calls `Record`'s `clone`, while `s.clone()` on an `s: &Record` does. A `&mut T` meets neither bound: passing `&mut i32` for a `T: Copy` parameter is rejected with ``type argument `&mut i32` for 'T' does not implement required trait 'Copy'``. A value a generic call builds from a reference holds that borrow, a `Vec<T>` included.
+A shared reference meets both, whatever it refers to, and `.clone()` on a value declared `T` copies the reference. It also meets `Debug`, `PartialEq`, `Comparable` and `Hashable` whenever its referent does, and each one acts on the referent: where `T` is `&Point`, `a == b` compares the points, `{a:?}` prints one, and a `&Point` can key a `HashMap`. A derive over a struct with `&Point` fields works the same way. A receiver reads through its borrows only as far as the type parameter, so where `T` is `&Record`, `v.clone()` on a `v: T` never calls `Record`'s `clone`, while `s.clone()` on an `s: &Record` does. A `&mut T` meets none of these bounds: passing `&mut i32` for a `T: Copy` parameter is rejected with ``type argument `&mut i32` for 'T' does not implement required trait 'Copy'``. A value a generic call builds from a reference holds that borrow, a `Vec<T>` included.
 
 ```neuro
 func dup<T: Copy>(v: T) -> (T, T) {
@@ -563,7 +572,7 @@ func measure(s: &dyn Shape) -> i32 { s.area() }
 
 A trait object is unsized, so it appears only behind a reference, `&dyn Trait` or `&mut dyn Trait`. A bare `dyn Shape` is rejected with ``` `dyn Shape` is unsized and must appear behind a reference ```. A `&mut self` method requires a `&mut dyn Trait` receiver, and a call through a `&dyn` receiver is rejected.
 
-A trait object reaches its supertraits' methods as well: the table behind a `&dyn Priced` carries `Named`'s methods after `Priced`'s own, so `item.name()` works. A `&dyn Priced` does not coerce to a `&dyn Named`.
+A trait object reaches its supertraits' methods as well: the table behind a `&dyn Priced` carries `Named`'s methods after `Priced`'s own, so `item.name()` works. A `&dyn Priced` also coerces to a `&dyn Named` wherever one is expected (an argument, an annotated binding, a return), at any depth of the supertrait chain, and a `&mut dyn` likewise. The coercion keeps the data pointer and swaps in `Named`'s table, which `Priced`'s table stores, so it costs one load. The reverse direction is an error.
 
 A derived or builtin implementor coerces too: a struct with `@derive(Debug)` becomes a `&dyn Debug`, and so does `&n` for an `i32`. A `string` coerces when the borrow names the place holding it (`&s`, `&p.name`). A `&string` parameter or a view has no such place, so it is refused.
 
@@ -592,7 +601,15 @@ Using one of them as a trait object is an error that names the rule, for example
 
 A trait is object-safe only if its supertraits are, since their methods share the vtable. `Clone` names `Self` in its return type, so neither `dyn Clone` nor `dyn Copy` is accepted, nor a `dyn` of any trait requiring them. Operator traits fail the same test, whereas `Debug` and `Hashable` pass it.
 
-A trait that declares an associated type is rejected as `dyn` as well. A trait object would have to bind the type (`&dyn Channel<Sample = i32>`), and that form is not implemented.
+A trait that declares an associated type is usable as `dyn` only with every associated type bound, its supertraits' included: `&dyn Channel<Sample = i32>`. A method naming `Self::Sample` then takes or returns an `i32` through the object, and an implementor coerces only if its impl binds `Sample` to `i32`. A bare `&dyn Channel` is rejected with ``` `dyn Channel` leaves associated type 'Sample' unbound ```.
+
+```neuro
+func drain(it: &mut dyn Iterator<Item = u32>) -> u32 {
+    mut total = 0u32
+    while val Some(x) = it.next() { total += x }
+    total
+}
+```
 
 ## See also
 
