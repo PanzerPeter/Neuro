@@ -11,6 +11,21 @@ means.
 
 ## [Unreleased]
 
+## [5.78.0] - 2026-12-11
+
+### Added
+
+- A method call on a type that implements one operator trait several times picks the impl by its
+  argument's type, as the operator does: with `impl Add for M` beside `impl Add<&M> for M`,
+  `a.add(&b)` and `a.add(b)` both work, and so do `h.add_assign(4)` and `h.eq(&n)` beside their
+  other impls. Before, the method call reached only the first impl and failed with
+  `expected M, found &M`. Example: `examples/operators/operator_overloading.nr`.
+
+### Fixed
+
+- A generic method in the second impl of an operator trait is reported under its own name
+  (`add`), not the internal `add#2`.
+
 ## [5.77.0] - 2026-12-11
 
 ### Added

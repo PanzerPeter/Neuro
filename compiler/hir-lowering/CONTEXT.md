@@ -334,7 +334,9 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
   `register_instance_methods`; a `Binary` / `Unary` whose peeled left/operand type is a struct, enum or newtype with a
   matching entry becomes the method call `a.op(b)`, through the impl `select_operator_dispatch`
   picks when the type has several (one per trait argument list; the right operand is lowered
-  once without an expectation and kept when it already has the parameter's type), a `Call` with a `FieldAccess` callee,
+  once without an expectation and kept when it already has the parameter's type; the method-call
+  form `a.add(&b)` takes the same pick in `lower_method_call`, over the impls `trait_arg_dispatches`
+  lists), a `Call` with a `FieldAccess` callee,
   identical to an ordinary method call, so the backend needs no operator awareness. A comparison
   method's `rhs: &Rhs` parameter means a bare argument is wrapped in a `Reference`, and a borrow
   needs storage, so when the right operand is not a variable `build_operator_call` binds both

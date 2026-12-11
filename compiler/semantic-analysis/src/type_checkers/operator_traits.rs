@@ -257,6 +257,34 @@ impl TypeChecker {
         self.operator_methods(&self.operator_assign_impls, name, op)
     }
 
+    /// The methods `type_name.method(arg)` may call when the type implements one trait
+    /// once per argument list (`add`, `add#2`, ...), in impl order; `None` with one impl.
+    pub(crate) fn trait_arg_overloads(
+        &self,
+        type_name: &str,
+        method: &str,
+    ) -> Option<Vec<OperatorMethod>> {
+        let own = self.impl_methods.get(type_name)?;
+        if !own.contains_key(&format!("{method}#2")) {
+            return None;
+        }
+        let names = std::iter::once(method.to_string())
+            .chain((2..).map(|n| format!("{method}#{n}")))
+            .map_while(|name| own.get(&name));
+        Some(
+            names
+                .filter_map(|mangled| match self.functions.get(mangled) {
+                    Some(Type::Function { params, ret, .. }) => Some(OperatorMethod {
+                        rhs: params.get(1).cloned(),
+                        result: (**ret).clone(),
+                        mangled: mangled.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
     fn operator_methods(
         &self,
         table: &HashMap<(String, BinaryOp), Vec<String>>,

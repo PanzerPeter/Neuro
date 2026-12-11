@@ -240,6 +240,20 @@ impl Lowerer {
         {
             return self.lower_iterator_adapter(object, method, args, span);
         }
+        // Mirrors the checker: one trait implemented once per argument list (`add`,
+        // `add#2`) is called as its operator is, the argument picking the impl.
+        if let Some(name) = &impl_receiver
+            && let [arg] = args
+            && let Some(dispatches) = self.trait_arg_dispatches(name, method)
+        {
+            let (dispatch, typed) = self.select_operator_dispatch(dispatches, arg, false)?;
+            self.ensure_deferred_method(&object.ty, &dispatch.method)?;
+            let arg = match typed {
+                Some(lowered) if lowered.ty == dispatch.rhs_param => lowered,
+                _ => self.lower_expr(arg, Some(&dispatch.rhs_param))?,
+            };
+            return self.build_operator_call(object, arg, dispatch, span);
+        }
         let (lowered_args, result_ty) = if let Some(struct_name) = impl_receiver {
             if let Some(mangled) = self
                 .impl_methods
@@ -305,6 +319,34 @@ impl Lowerer {
             result_ty,
             span,
         ))
+    }
+
+    /// The impls `type_name.method(arg)` picks among when the type implements one trait
+    /// once per argument list, in impl order; `None` with one impl.
+    fn trait_arg_dispatches(
+        &self,
+        type_name: &str,
+        method: &str,
+    ) -> Option<Vec<crate::OpDispatch>> {
+        let own = self.impl_methods.get(type_name)?;
+        if !own.contains_key(&format!("{method}#2")) {
+            return None;
+        }
+        let names = std::iter::once(method.to_string())
+            .chain((2..).map(|n| format!("{method}#{n}")))
+            .map_while(|name| own.get(&name).map(|mangled| (name, mangled)));
+        Some(
+            names
+                .filter_map(|(name, mangled)| {
+                    let (params, ret) = self.functions.get(mangled)?;
+                    Some(crate::OpDispatch {
+                        method: name,
+                        rhs_param: params.get(1)?.clone(),
+                        result: ret.clone(),
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// `t.flat(i)` as the index `t[i / s0, (i / s1) % e1, ...]` over the row-major strides,

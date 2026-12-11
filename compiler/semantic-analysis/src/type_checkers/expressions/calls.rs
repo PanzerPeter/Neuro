@@ -681,6 +681,24 @@ impl TypeChecker {
                     self.record_consumed_receiver(object, &obj_ty, *fa_span);
                 }
 
+                // One trait implemented once per argument list (`add`, `add#2`): the
+                // argument picks the impl, as an operator's right operand does. Every impl
+                // of one trait takes `self` the same way, so the receiver checks above hold.
+                if let [arg] = args
+                    && let Some(methods) = self.trait_arg_overloads(&struct_name, &field.name)
+                {
+                    let first = methods.first().and_then(|m| m.rhs.clone());
+                    let (arg_ty, method) = self.select_operator_method(false, arg, methods);
+                    return Some(match (method, first) {
+                        (Some(method), _) => method.result,
+                        (None, Some(expected)) if !matches!(arg_ty, Type::Unknown) => {
+                            self.record_type_mismatch(&expected, arg_ty, arg.span());
+                            Type::Unknown
+                        }
+                        _ => Type::Unknown,
+                    });
+                }
+
                 // The mangled function's first parameter is `self` (the struct).
                 // Callers provide only the non-self arguments, so we skip param[0]
                 // when checking arity and types.

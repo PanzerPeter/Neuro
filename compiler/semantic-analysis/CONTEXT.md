@@ -1326,7 +1326,11 @@ a type parameter), so a chain of bounds resolves in any order.
   picks one: `select_operator_method` types it without an expectation, takes the impl whose
   `Rhs` it is assignable to (a comparison matches the referent), lets a bare literal take the
   first impl whose `Rhs` is a number of its kind, and passes it as an argument; no match is
-  `InvalidBinaryOperator`. The derived `==` uses a hand-written `PartialEq` only when the first
+  `InvalidBinaryOperator`. A method call on such a type (`a.add(&b)`, `h.add_assign(4)`) picks the
+  same way: `trait_arg_overloads` lists `add`, `add#2`, ... from `impl_methods`, and a one-argument
+  call goes through `select_operator_method` after the receiver checks of the first impl (every
+  impl of one trait takes `self` alike); no match is a `Mismatch` against the first impl's
+  parameter. The derived `==` uses a hand-written `PartialEq` only when the first
   impl compares the type with itself. `check_binary_expr` resolves the method from
   the left operand alone, **before** the tensor and built-in paths, and `check_operator_call`
   treats the operator as the call: the receiver moves first through `record_consumed_receiver`,

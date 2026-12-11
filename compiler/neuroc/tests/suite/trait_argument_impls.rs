@@ -170,3 +170,96 @@ func main() -> i32 {
         "{err}"
     );
 }
+
+/// The method-call form picks the impl as the operator does, by its argument's type, in
+/// every form and in a loop for LeakSanitizer. By hand: c = 1 + 2*10 = 21, d = 1 + 2 = 3,
+/// e = 1 + 3*100 = 301, h = 1 + 4 + 21*1000 = 21005, total 21330; `m(1).add(&c)` = 211
+/// through a generic, bound, and as an `if` arm.
+#[test]
+fn method_call_picks_impl_by_argument_in_every_form() {
+    let test = CompileTest::new();
+    let source = r#"
+struct M { v: Vec<i32> }
+func m(x: i32) -> M {
+    mut v: Vec<i32> = Vec::new()
+    v.push(x)
+    return M { v: v }
+}
+impl Add for M {
+    type Output = M
+    func add(self, o: M) -> M { return m(self.v[0] + o.v[0]) }
+}
+impl Add<&M> for M {
+    type Output = M
+    func add(self, o: &M) -> M { return m(self.v[0] + o.v[0] * 10) }
+}
+impl Add<i64> for M {
+    type Output = M
+    func add(self, o: i64) -> M { return m(self.v[0] + (o as i32) * 100) }
+}
+impl AddAssign<i32> for M {
+    func add_assign(&mut self, o: i32) { self.v[0] = self.v[0] + o }
+}
+impl AddAssign<&M> for M {
+    func add_assign(&mut self, o: &M) { self.v[0] = self.v[0] + o.v[0] * 1000 }
+}
+impl PartialEq for M {
+    func eq(&self, o: &M) -> bool { return self.v[0] == o.v[0] }
+}
+impl PartialEq<i32> for M {
+    func eq(&self, o: &i32) -> bool { return self.v[0] == *o }
+}
+func twice<T>(f: T) -> T { return f }
+func main() -> i32 {
+    mut total = 0
+    for i in 0..1000 {
+        val b = m(2)
+        val c = m(1).add(&b)
+        val d = m(1).add(m(2))
+        val e = m(1).add(3i64)
+        mut h = m(1)
+        h.add_assign(4)
+        h.add_assign(&c)
+        val want = 21005
+        if !h.eq(&want) { return 1 }
+        val c2 = m(21)
+        if !c.eq(&c2) { return 2 }
+        val k = twice(m(1).add(&c))
+        val bound = m(1).add(&c)
+        val nested = if i > 0 { m(1).add(&c) } else { m(0) }
+        val w = 211
+        if !k.eq(&w) || !bound.eq(&w) || (i > 0 && !nested.eq(&w)) { return 4 }
+        total = c.v[0] + d.v[0] + e.v[0] + h.v[0]
+    }
+    if total != 21330 { return 5 }
+    return 0
+}
+"#;
+    assert_eq!(test.run_leak_checked("trait_args_method.nr", source), 0);
+}
+
+#[test]
+fn method_argument_no_impl_takes_is_refused() {
+    let test = CompileTest::new();
+    let source = r#"
+struct M { v: i32 }
+impl Add for M {
+    type Output = M
+    func add(self, o: M) -> M { return M { v: self.v + o.v } }
+}
+impl Add<&M> for M {
+    type Output = M
+    func add(self, o: &M) -> M { return M { v: self.v + o.v * 10 } }
+}
+func main() -> i32 {
+    val a = M { v: 1 }
+    val c = a.add(2.5)
+    return 0
+}
+"#;
+    let source_path = test.write_source("trait_args_method_none.nr", source);
+    let err = test
+        .compile(&source_path)
+        .expect_err("an argument no impl takes must not compile");
+    assert!(err.contains("expected M, found f64"), "{err}");
+}

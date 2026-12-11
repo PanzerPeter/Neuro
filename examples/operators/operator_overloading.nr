@@ -2,7 +2,8 @@
 // trait method calls. A `Copy` struct implementing `Add`, `Sub`, `Neg` and `PartialEq` gets
 // `+`, `-`, unary `-`, `==` and `!=` (the trait's provided `ne` negates `eq`), each
 // monomorphized to a plain call. `Mul` is implemented twice, once per right operand
-// type, and `*` picks the impl whose `Rhs` the right operand is. Each operator's
+// type, and `*` picks the impl whose `Rhs` the right operand is; the method call
+// `b.mul(3)` picks by its argument the same way. Each operator's
 // result is printed as a vector, so the dispatch shows component by component.
 
 @derive(Copy, Clone)
@@ -71,6 +72,10 @@ func main() -> i32 {
     val twice = b * 2    // (4, 6)
     println("a * b    = ({prod.x}, {prod.y})")
     println("b * 2    = ({twice.x}, {twice.y})")
+    val scaled = b.mul(3)   // (6, 9)
+    val again  = a.mul(b)   // (10, 27)
+    println("b.mul(3) = ({scaled.x}, {scaled.y})")
+    println("a.mul(b) = ({again.x}, {again.y})")
 
     val equal = a == b
     val differ = a != b

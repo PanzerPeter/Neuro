@@ -90,7 +90,7 @@ impl TypeChecker {
             {
                 self.record_error(TypeError::GenericMethodInTraitImpl {
                     trait_name: trait_name.name.clone(),
-                    method: method.name.name.clone(),
+                    method: operator_method_base(&method.name.name).to_string(),
                     span: method.name.span,
                 });
             }
