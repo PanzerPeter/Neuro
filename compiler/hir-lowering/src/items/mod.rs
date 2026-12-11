@@ -19,6 +19,7 @@ use crate::{Lowerer, LoweringError};
 mod declared_receivers;
 mod impl_returns;
 mod mono;
+pub(crate) use impl_returns::HeldReturn;
 pub(crate) use mono::{generic_name_sets, mentions_any};
 mod register;
 
@@ -578,27 +579,17 @@ impl Lowerer {
                 span: param.span,
             });
         }
-        let return_type = match &method.return_type {
-            // `resolve_impl_returns` registered the type the body produces.
-            Some(ast_types::Type::ImplTrait { trait_name, .. }) => {
-                let (HirType::Struct(owner)
-                | HirType::Enum(owner)
-                | HirType::Newtype { name: owner, .. }) = self_ty
-                else {
-                    return Err(LoweringError::UnresolvedType {
-                        name: format!("impl {}", trait_name.name),
-                    });
-                };
-                self.functions
-                    .get(&format!("{}__{}", owner, method.name.name))
-                    .map(|(_, ret)| ret.clone())
-                    .ok_or_else(|| LoweringError::UnresolvedType {
-                        name: format!("impl {}", trait_name.name),
-                    })?
-            }
-            Some(t) => self.resolve_type(t)?,
-            None => HirType::Void,
+        // `resolve_impl_returns` registered a non-generic method's `impl Trait` return; a
+        // generic method's instance probes its body.
+        let owner = match self_ty {
+            HirType::Struct(owner)
+            | HirType::Enum(owner)
+            | HirType::Newtype { name: owner, .. } => owner.clone(),
+            _ => String::new(),
         };
+        let key = format!("{owner}__{}", method.name.name);
+        let param_types: Vec<HirType> = params.iter().map(|p| p.ty.clone()).collect();
+        let return_type = self.method_result_type(&key, self_ty, method, &param_types)?;
         let self_param = method.self_param.as_ref().map(lower_self_param);
 
         self.push_scope();

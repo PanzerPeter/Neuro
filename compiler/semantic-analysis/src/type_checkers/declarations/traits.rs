@@ -41,6 +41,8 @@ impl TypeChecker {
         let declared: Vec<String> = def.assoc_types.iter().map(|a| a.name.clone()).collect();
         let mut methods: HashMap<String, TraitMethodSig> = HashMap::new();
         for m in &def.methods {
+            let (m, opaque) = split_impl_return(m);
+            let m = &m;
             let mut named = Vec::new();
             let mut names_self_type = false;
             for ty in signature_types(m) {
@@ -68,6 +70,8 @@ impl TypeChecker {
                     .unwrap_or(Type::Void);
                 (params, ret)
             };
+            // Each impl's body fixes the hidden type, so the trait names none.
+            let ret = if opaque.is_some() { Type::Unknown } else { ret };
             if methods.contains_key(&m.name.name) {
                 self.record_error(TypeError::FunctionAlreadyDefined {
                     name: format!("{}::{}", def.name.name, m.name.name),
@@ -83,6 +87,7 @@ impl TypeChecker {
                     ret,
                     required: m.default_body.is_none(),
                     decl: m.clone(),
+                    opaque,
                     resolved_per_use: names_self_type || !named.is_empty(),
                 },
             );
@@ -258,10 +263,12 @@ impl TypeChecker {
         closure
     }
 
-    /// Every trait a type parameter's bounds reach, supertraits included.
+    /// Every trait a type parameter's bounds reach, supertraits included. An opaque
+    /// `impl Trait` result reaches the traits it names.
     pub(crate) fn param_traits(&self, param: &str) -> Vec<String> {
         self.generic_bounds
             .get(param)
+            .or_else(|| self.opaque_bounds.get(param))
             .into_iter()
             .flatten()
             .flat_map(|bound| self.trait_closure(&bound.trait_name))
@@ -271,7 +278,12 @@ impl TypeChecker {
     /// A type parameter's bounds with each supertrait spelled out as a bound of its own,
     /// its bindings filled in from `param` and from the subtrait's bound.
     pub(crate) fn param_bounds(&mut self, param: &str, span: Span) -> Vec<BoundInfo> {
-        let mut bounds = self.generic_bounds.get(param).cloned().unwrap_or_default();
+        let mut bounds = self
+            .generic_bounds
+            .get(param)
+            .or_else(|| self.opaque_bounds.get(param))
+            .cloned()
+            .unwrap_or_default();
         let mut next = 0;
         while next < bounds.len() {
             let sub = bounds[next].clone();
@@ -546,10 +558,67 @@ impl TypeChecker {
                 sig.decl.generics.len()
             ));
         }
+        if let Some(detail) = self.opaque_return_mismatch(method, sig) {
+            return Some(detail);
+        }
         let scope = self.enter_method_generics(&method.generics, &method.lifetimes);
-        let mismatch = self.trait_types_mismatch(method, sig, assoc_types);
+        let mismatch = if sig.opaque.is_some() {
+            // The return was compared above; the rest is compared without it.
+            let mut stripped = method.clone();
+            stripped.return_type = None;
+            self.trait_types_mismatch(&stripped, sig, assoc_types)
+        } else {
+            self.trait_types_mismatch(method, sig, assoc_types)
+        };
         self.exit_method_generics(scope);
         mismatch
+    }
+
+    /// Where an impl method's `impl Trait` return differs from its declaration's: the
+    /// two must name the same trait with the same `Assoc = T` bindings, and only a
+    /// declaration returning `impl Trait` lets its implementors write one.
+    fn opaque_return_mismatch(
+        &mut self,
+        method: &ast_types::MethodDef,
+        sig: &TraitMethodSig,
+    ) -> Option<String> {
+        let written = match &method.return_type {
+            Some(ast_types::Type::ImplTrait {
+                trait_name,
+                assoc_bindings,
+                ..
+            }) => Some((trait_name, assoc_bindings)),
+            _ => None,
+        };
+        match (written, &sig.opaque) {
+            (None, None) => None,
+            (Some((name, _)), None) => Some(format!(
+                "return type is `impl {}`, which the trait does not declare",
+                name.name
+            )),
+            (None, Some(bound)) => Some(format!(
+                "the trait returns `impl {}`, which the impl must write too",
+                bound.trait_name.name
+            )),
+            (Some((name, bindings)), Some(bound)) => {
+                let same_bindings = bindings.len() == bound.assoc_bindings.len()
+                    && bindings.iter().all(|(assoc, ty)| {
+                        bound.assoc_bindings.iter().any(|(other, declared)| {
+                            other.name == assoc.name
+                                && self
+                                    .resolve_type(ty)
+                                    .zip(self.resolve_type(declared))
+                                    .is_some_and(|(a, b)| a.is_compatible_with(&b))
+                        })
+                    });
+                (name.name != bound.trait_name.name || !same_bindings).then(|| {
+                    format!(
+                        "return type differs from the trait's `impl {}`",
+                        bound.trait_name.name
+                    )
+                })
+            }
+        }
     }
 
     /// The comparison of [`Self::trait_signature_mismatch`] past its counts, with the impl
@@ -751,4 +820,24 @@ fn named_types<'a>(ty: &'a ast_types::Type, out: &mut Vec<&'a Identifier>) {
         | ast_types::Type::DynTrait { .. }
         | ast_types::Type::Tensor { .. } => {}
     }
+}
+
+/// `m` with an `impl Trait` return taken out, and that return's bound.
+fn split_impl_return(m: &TraitMethod) -> (TraitMethod, Option<ast_types::TraitBound>) {
+    let mut m = m.clone();
+    let opaque = match m.return_type.take() {
+        Some(ast_types::Type::ImplTrait {
+            trait_name,
+            assoc_bindings,
+            ..
+        }) => Some(ast_types::TraitBound {
+            trait_name,
+            assoc_bindings,
+        }),
+        other => {
+            m.return_type = other;
+            None
+        }
+    };
+    (m, opaque)
 }

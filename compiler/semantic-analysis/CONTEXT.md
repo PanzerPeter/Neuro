@@ -1411,8 +1411,20 @@ not matter and a body depending on its own
 result never resolves (`ImplReturnNotInferable`, also for a body ending in no value; a body with
 errors of its own is left to pass 4). A failed check forgets the struct and enum instances it
 made, since an instance reports its errors only when it is made. Pass 4 then checks the body
-against the type found. Errors: `ImplTraitNotAllowedHere`, `ImplReturnNotInferable`,
-`ImplReturnDoesNotImplement`.
+against the type found. A method of a generic `impl`, or one with type parameters of its own,
+is probed once over the placeholders, with the impl's parameters in scope, under the key its
+registration used (`impl_owner`: a pattern impl's is the instance it spells). An instance made
+before that copied the template's `Unknown` return, so `refresh_instance_methods` substitutes
+the resolved one into each instance's signature; a later instance copies it.
+
+A trait method's `impl Trait` is taken out of its declaration (`split_impl_return`) into
+`TraitMethodSig.opaque`; the signature's return is `Unknown`. Each impl writes the same
+`impl Trait` (`opaque_return_mismatch`, part of conformance) and its body is resolved like an
+inherent method's. A call through a bound `T: Tr` (`resolve_generic_trait_method`) returns an
+opaque placeholder, `Type::Generic("impl Shape from T::make")`, whose bounds sit in
+`opaque_bounds`; `param_bounds` and `param_traits` read them, so the result meets the named
+traits and nothing else. Such a method makes its trait not object-safe. Errors:
+`ImplTraitNotAllowedHere`, `ImplReturnNotInferable`, `ImplReturnDoesNotImplement`.
 
 ### Closures
 `type_checkers/closures.rs`. `check_closure` types an `Expr::Closure` as

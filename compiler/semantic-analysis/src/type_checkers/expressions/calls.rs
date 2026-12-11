@@ -164,6 +164,42 @@ impl TypeChecker {
         method: &str,
         span: Span,
     ) -> Option<BoundMethod> {
+        let found = self.trait_method_through_bound(param, method, span)?;
+        let opaque = self
+            .param_bounds(param, span)
+            .into_iter()
+            .find_map(|bound| {
+                let sig = self.traits.get(&bound.trait_name)?.methods.get(method)?;
+                Some((bound, sig.opaque.clone()?))
+            });
+        let Some((bound, opaque)) = opaque else {
+            return Some(found);
+        };
+        // The hidden type each impl chose is not known through a bound: the call sees a
+        // placeholder meeting only the traits the declaration names.
+        let name = format!("impl {} from {param}::{method}", opaque.trait_name.name);
+        let saved = std::mem::replace(&mut self.self_assoc, bound.assoc.into_iter().collect());
+        let saved_self = self.self_type.replace(Type::Generic(param.to_string()));
+        let bounds = self.resolve_bounds(std::slice::from_ref(&opaque));
+        self.self_assoc = saved;
+        self.self_type = saved_self;
+        self.opaque_bounds.insert(name.clone(), bounds);
+        Some(match found {
+            BoundMethod::Plain(params, _) => BoundMethod::Plain(params, Type::Generic(name)),
+            BoundMethod::Generic(mut sig, exclusive) => {
+                sig.ret = Type::Generic(name);
+                BoundMethod::Generic(sig, exclusive)
+            }
+        })
+    }
+
+    /// [`Self::resolve_generic_trait_method`] with an `impl Trait` return left `void`.
+    fn trait_method_through_bound(
+        &mut self,
+        param: &str,
+        method: &str,
+        span: Span,
+    ) -> Option<BoundMethod> {
         for bound in self.param_bounds(param, span) {
             let Some(sig) = self
                 .traits

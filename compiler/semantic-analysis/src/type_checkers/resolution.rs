@@ -774,6 +774,11 @@ impl TypeChecker {
                     return Err(format!("method '{}' has no `self` receiver", name));
                 }
             }
+            if sig.opaque.is_some() {
+                return Err(format!(
+                    "method '{name}' returns `impl Trait`, whose type each implementor chooses"
+                ));
+            }
             let decl = &sig.decl;
             if !decl.generics.is_empty() {
                 return Err(format!(

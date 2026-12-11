@@ -392,6 +392,23 @@ impl Lowerer {
                 for param in &method.params {
                     params.push(self.resolve_type(&param.ty)?);
                 }
+                if matches!(method.return_type, Some(ast_types::Type::ImplTrait { .. })) {
+                    let receiver = usize::from(method.self_param.is_some());
+                    let held = super::HeldReturn {
+                        key: inst_key,
+                        owner: mangled.to_string(),
+                        method: method.clone(),
+                        self_ty: self_ty.clone(),
+                        params: params.split_off(receiver),
+                        subst: impl_subst.clone(),
+                        const_subst: const_subst.clone(),
+                    };
+                    let registered = self.register_instance_return(held);
+                    self.type_subst = saved_ty;
+                    self.const_subst = saved_c;
+                    registered?;
+                    continue;
+                }
                 let ret = match &method.return_type {
                     Some(t) => self.resolve_type(t)?,
                     None => HirType::Void,

@@ -421,6 +421,10 @@ struct Lowerer {
     /// The `impl Trait` functions whose bodies are being lowered to find their return
     /// type, so one whose body reaches itself fails instead of recursing.
     probing_returns: HashSet<String>,
+    /// Methods of generic-impl instances made while signatures were still registering,
+    /// whose `impl Trait` return `resolve_impl_returns` finds once every signature is
+    /// known. Empty after it: a later instance probes its method at once.
+    held_instance_returns: Option<Vec<items::HeldReturn>>,
     /// Monomorphization worklist: instances discovered but not yet lowered.
     mono_pending: Vec<MonoInstance>,
     /// How many instances deep the body being lowered sits: 0 for an ordinary item, and
@@ -682,6 +686,7 @@ impl Lowerer {
             const_types: HashMap::new(),
             param_receivers: HashMap::new(),
             probing_returns: HashSet::new(),
+            held_instance_returns: Some(Vec::new()),
             mono_pending: Vec::new(),
             mono_chain: Chain::default(),
             mono_seen: HashSet::new(),

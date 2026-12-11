@@ -170,6 +170,9 @@ pub(crate) struct TypeChecker {
     /// Parameter name → its declared bounds. Lets a generic body dispatch
     /// a trait method on a bounded type parameter. Empty outside a generic definition.
     pub(crate) generic_bounds: HashMap<String, Vec<BoundInfo>>,
+    /// The bounds of each opaque type a call through a bound produced from a trait
+    /// method returning `impl Trait`: a placeholder meeting only the named traits.
+    pub(crate) opaque_bounds: HashMap<String, Vec<BoundInfo>>,
     /// Generic-struct instance name → the template it came from and its type arguments,
     /// recorded when the instance is materialized into `struct_defs` / `impl_methods`, so
     /// each is built exactly once and a substitution can rebuild it with new arguments.
@@ -456,7 +459,11 @@ pub(crate) struct TraitMethodSig {
     pub(crate) params: Vec<Type>,
     pub(crate) ret: Type,
     pub(crate) required: bool,
+    /// The declaration, with an `impl Trait` return taken out into `opaque`.
     pub(crate) decl: ast_types::TraitMethod,
+    /// The bound of an `impl Trait` return: each impl's body fixes its own hidden type,
+    /// so the trait's signature names none.
+    pub(crate) opaque: Option<ast_types::TraitBound>,
     /// Whether any position of `decl` names `Self` or an associated type, so the
     /// registered `params` / `ret` are placeholders and every use re-resolves `decl`.
     pub(crate) resolved_per_use: bool,
@@ -616,6 +623,7 @@ impl TypeChecker {
             operator_unary_impls: HashMap::new(),
             operator_assign_impls: HashMap::new(),
             generic_bounds: HashMap::new(),
+            opaque_bounds: HashMap::new(),
             struct_instances: HashMap::new(),
             generic_scope: HashSet::new(),
             const_scope: HashMap::new(),

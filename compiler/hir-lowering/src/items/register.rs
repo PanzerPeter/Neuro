@@ -212,8 +212,11 @@ impl Lowerer {
         let mut methods = Vec::with_capacity(def.methods.len());
         for method in &def.methods {
             // This list serves dynamic dispatch, which the checker refuses on a trait
-            // declaring a generic method, and such a signature resolves only per instance.
-            if !method.generics.is_empty() {
+            // declaring a generic method or one returning `impl Trait`, and such a
+            // signature resolves only per instance or per impl.
+            if !method.generics.is_empty()
+                || matches!(method.return_type, Some(ast_types::Type::ImplTrait { .. }))
+            {
                 continue;
             }
             let mut params = Vec::with_capacity(method.params.len());
@@ -515,10 +518,8 @@ impl Lowerer {
         for param in &method.params {
             params.push(self.resolve_type(&param.ty)?);
         }
-        let ret = match &method.return_type {
-            Some(t) => self.resolve_type(t)?,
-            None => HirType::Void,
-        };
+        let receiver = usize::from(method.self_param.is_some());
+        let ret = self.method_result_type("", self_ty, method, &params[receiver..])?;
         Ok((params, ret))
     }
 

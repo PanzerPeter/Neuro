@@ -51,6 +51,25 @@ func even_sizes(n: i32) -> impl Iterator<Item = i32> {
     (1..n).filter(|size| size % 2 == 0)
 }
 
+// A trait's method may return `impl Trait` too. Each implementor's body picks its own type,
+// and a generic caller sees only that the result is a `Speaker`. Such a trait has no method
+// table, since the implementors' results differ in size, so it is used through bounds only.
+trait Breeder {
+    func young(&self) -> impl Speaker
+}
+
+impl Breeder for Dog {
+    func young(&self) -> impl Speaker { Dog { size: self.size - 3 } }
+}
+
+impl Breeder for Bird {
+    func young(&self) -> impl Speaker { Bird { size: 1 } }
+}
+
+func young_volume<B: Breeder>(b: &B) -> i32 {
+    b.young().volume()
+}
+
 func main() -> i32 {
     val d = Dog { size: 5 }    // volume 15, legs 4 (inherited default)
     val b = Bird { size: 4 }   // volume  8, legs 2 (overridden)
@@ -71,7 +90,11 @@ func main() -> i32 {
     }
     println("even_sizes(7) herd static  -> {herd}   (volumes 6 + 12 + 18)")
 
-    val total = stat + a + c + herd
+    // A Dog of size 2 (volume 6) and a Bird of size 1 (volume 2).
+    val young = young_volume(&d) + young_volume(&b)
+    println("young_volume over both     -> {young}    (volumes 6 + 2)")
+
+    val total = stat + a + c + herd + young
     println("total                      -> {total}")
-    total                      // 15 + 19 + 10 + 36 = 80
+    total                      // 15 + 19 + 10 + 36 + 8 = 88
 }

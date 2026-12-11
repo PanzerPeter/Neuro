@@ -535,7 +535,21 @@ func evens(n: u32) -> impl Iterator<Item = u32> {
 }
 ```
 
-The body may end in any expression: a constructor, a binding, a call, an `if`/`else`, or an adapter chain. An early `return` must produce the same type. A function may return the result of another `impl Trait` function, declared before or after it, but its type cannot depend on its own result: a function that calls itself for its value, directly or through another `impl Trait` function, is rejected with ``cannot infer the concrete type of the `impl Shape` return``, as is a body that ends in no value. In a generic function, each instance returns the type its own body produces. A method of an inherent `impl` returns `impl Trait` the same way, with `self` in scope, and its result keeps the receiver borrowed, since the hidden type may hold a borrow of it. A trait's method, a method of a generic `impl` and a generic method spell out their return type.
+The body may end in any expression: a constructor, a binding, a call, an `if`/`else`, or an adapter chain. An early `return` must produce the same type. A function may return the result of another `impl Trait` function, declared before or after it, but its type cannot depend on its own result: a function that calls itself for its value, directly or through another `impl Trait` function, is rejected with ``cannot infer the concrete type of the `impl Shape` return``, as is a body that ends in no value. In a generic function, each instance returns the type its own body produces. A method of an inherent `impl` returns `impl Trait` the same way, with `self` in scope, and its result keeps the receiver borrowed, since the hidden type may hold a borrow of it. A method of a generic `impl`, or one with type parameters of its own, returns the type its body produces at each instance.
+
+A trait's method may return `impl Trait` too. Each impl writes the same `impl Trait` and its body picks its own type. A call on a concrete receiver sees that impl's type; a call through a bound sees a type that meets only the named traits:
+
+```neuro
+trait Factory { func build(&self) -> impl Shape }
+
+impl Factory for SquareShop {
+    func build(&self) -> impl Shape { Square { side: self.side } }
+}
+
+func output<F: Factory>(f: &F) -> i32 { f.build().area() } // only `Shape`'s methods
+```
+
+[`shape_factories.nr`](../../examples/integration/traits_generics/shape_factories.nr) runs the full program.
 
 ### `dyn Trait`: dynamic dispatch
 
@@ -564,13 +578,14 @@ Named bounds (`<T: Shape>`) dispatch statically, like `impl Trait`. Use `dyn` wh
 
 ## Object Safety
 
-A trait is usable as `dyn` only if it is **object-safe**: every method must take a `&self` or `&mut self` receiver, name `Self` nowhere else and declare no type parameters of its own, so the vtable has a fixed layout. A method that consumes `self` by value, a method with no receiver, a method that names `Self` outside its receiver, and a generic method each make the trait unusable as a trait object. Such a trait still works through `impl Trait` and named bounds.
+A trait is usable as `dyn` only if it is **object-safe**: every method must take a `&self` or `&mut self` receiver, name `Self` nowhere else, declare no type parameters of its own and return no `impl Trait`, so the vtable has a fixed layout. A method that consumes `self` by value, a method with no receiver, a method that names `Self` outside its receiver, a generic method, and a method returning `impl Trait` (each implementor picks the type) each make the trait unusable as a trait object. Such a trait still works through `impl Trait` and named bounds.
 
 ```neuro
 trait Consume { func take(self) -> i32 }        // consumes self
 trait Maker   { func build() -> i32 }           // no receiver
 trait Grow    { func grown(&self) -> Self }     // names Self outside its receiver
 trait Echo    { func echo<U>(&self, u: U) -> U } // one instance per U
+trait Factory { func build(&self) -> impl Shape } // each impl picks the type
 ```
 
 Using one of them as a trait object is an error that names the rule, for example ``trait 'Consume' is not object-safe and cannot be used as `dyn Consume`: method 'take' takes `self` by value``.

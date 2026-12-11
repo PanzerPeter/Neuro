@@ -1,0 +1,5 @@
+output(SquareShop)  = 45
+output(RectShop)    = 76
+batch of shops      = 56
+first(RectShop)     = 15
+total               = 192

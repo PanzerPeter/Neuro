@@ -14,11 +14,11 @@ use shared_types::{Identifier, Span};
 use std::collections::HashSet;
 
 /// A definition whose `impl Trait` return its body decides.
-#[derive(Clone, Copy)]
 enum Site<'a> {
     Function(&'a FunctionDef),
-    /// A method of an inherent, non-generic `impl`, with none of its own parameters.
-    Method(&'a ImplDef, &'a MethodDef),
+    /// A method of an inherent `impl`, and the name its signatures are registered under:
+    /// the type's, or for a generic `impl` the template or instance its arguments spell.
+    Method(&'a ImplDef, &'a MethodDef, String),
 }
 
 impl Site<'_> {
@@ -26,14 +26,14 @@ impl Site<'_> {
     fn key(&self) -> String {
         match self {
             Site::Function(func) => func.name.name.clone(),
-            Site::Method(def, method) => format!("{}__{}", def.type_name.name, method.name.name),
+            Site::Method(_, method, owner) => format!("{owner}__{}", method.name.name),
         }
     }
 
     fn body(&self) -> &[Stmt] {
         match self {
             Site::Function(func) => &func.body,
-            Site::Method(_, method) => &method.body,
+            Site::Method(_, method, _) => &method.body,
         }
     }
 
@@ -75,7 +75,7 @@ type AssocBindings = [(Identifier, ast_types::Type)];
 fn impl_return<'a>(site: &Site<'a>) -> Option<(&'a Identifier, &'a AssocBindings, Span)> {
     let return_type = match site {
         Site::Function(func) => func.return_type.as_ref(),
-        Site::Method(_, method) => method.return_type.as_ref(),
+        Site::Method(_, method, _) => method.return_type.as_ref(),
     };
     match return_type {
         Some(ast_types::Type::ImplTrait {
@@ -99,14 +99,18 @@ impl TypeChecker {
     pub(crate) fn resolve_impl_returns(&mut self, items: &[Item]) {
         let sites = items.iter().flat_map(|item| match item {
             Item::Function(func) => vec![Site::Function(func)],
-            Item::Impl(def) => def
-                .methods
-                .iter()
-                .filter(|method| returns_impl_trait(def, method))
-                .map(|method| Site::Method(def, method))
-                .collect(),
+            Item::Impl(def) => match self.impl_owner(def) {
+                Some(owner) => def
+                    .methods
+                    .iter()
+                    .filter(|method| returns_impl_trait(method))
+                    .map(|method| Site::Method(def, method, owner.clone()))
+                    .collect(),
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         });
+        let sites: Vec<Site> = sites.collect();
         let mut pending = Vec::new();
         for site in sites {
             let Some((trait_name, _, span)) = impl_return(&site) else {
@@ -148,8 +152,9 @@ impl TypeChecker {
         // the body's own errors, which pass 4 reports.
         let mut leftovers = Vec::with_capacity(pending.len());
         for (site, held) in pending {
-            leftovers.push((site, held.params().to_vec()));
+            let params = held.params().to_vec();
             self.restore_signature(&site, held, Type::Unknown);
+            leftovers.push((site, params));
         }
         for (site, params) in leftovers {
             if let Probe::Failed = self.probe_body_type(&site, &params) {
@@ -210,18 +215,14 @@ impl TypeChecker {
                 self.enter_function_body(func, param_types, &Type::Unknown);
                 (module, None)
             }
-            Site::Method(def, method) => {
+            Site::Method(def, method, owner) => {
                 let module = std::mem::replace(
                     &mut self.current_module,
                     method.module.unwrap_or(def.module),
                 );
+                self.enter_generic_scope(&def.generics, &def.lifetimes);
                 let assoc = self.enter_impl_assoc(def);
-                let scope = self.enter_method_body(
-                    &def.type_name.name,
-                    method,
-                    param_types,
-                    &Type::Unknown,
-                );
+                let scope = self.enter_method_body(owner, method, param_types, &Type::Unknown);
                 (module, Some((assoc, scope)))
             }
         };
@@ -259,6 +260,7 @@ impl TypeChecker {
             Some((assoc, scope)) => {
                 self.leave_method_body(scope);
                 self.self_assoc = assoc;
+                self.exit_generic_scope();
             }
         }
         self.current_module = module;
@@ -292,10 +294,21 @@ impl TypeChecker {
     fn settle_impl_return(&mut self, site: &Site, held: Held, concrete: Type) {
         if let Some((trait_name, assoc_bindings, span)) = impl_return(site) {
             let (generics, lifetimes) = match site {
-                Site::Function(func) => (&func.generics[..], &func.lifetimes[..]),
-                Site::Method(_, method) => (&method.generics[..], &method.lifetimes[..]),
+                Site::Function(func) => (func.generics.clone(), func.lifetimes.clone()),
+                Site::Method(def, method, _) => (
+                    def.generics
+                        .iter()
+                        .chain(&method.generics)
+                        .cloned()
+                        .collect(),
+                    def.lifetimes
+                        .iter()
+                        .chain(&method.lifetimes)
+                        .cloned()
+                        .collect(),
+                ),
             };
-            self.enter_generic_scope(generics, lifetimes);
+            self.enter_generic_scope(&generics, &lifetimes);
             if self.type_implements_trait(&concrete, &trait_name.name) {
                 // `-> impl Trait<Assoc = T>` promises the caller what the concrete type's
                 // impl bound the associated type to, so the two must agree.
@@ -317,5 +330,60 @@ impl TypeChecker {
             self.exit_generic_scope();
         }
         self.restore_signature(site, held, concrete);
+        if let Site::Method(def, method, owner) = site {
+            self.refresh_instance_methods(def, method, owner);
+        }
+    }
+
+    /// The name `def`'s method signatures are registered under, or `None` when its
+    /// registration was refused. A generic `impl` is looked up as stored, since a pattern
+    /// impl is stored under the instance its arguments spell.
+    fn impl_owner(&self, def: &ImplDef) -> Option<String> {
+        if def.generics.is_empty() && def.type_args.is_empty() {
+            return Some(def.type_name.name.clone());
+        }
+        self.generic_impls
+            .get(&def.type_name.name)?
+            .iter()
+            .find(|stored| stored.span == def.span)
+            .map(|stored| stored.type_name.name.clone())
+    }
+
+    /// Give the instances of a generic `impl` made before its method's `impl Trait`
+    /// resolved the template's signature at their arguments. A later instance copies it.
+    fn refresh_instance_methods(&mut self, def: &ImplDef, method: &MethodDef, owner: &str) {
+        let base = &def.type_name.name;
+        let Some(stored) = self
+            .generic_impls
+            .get(base)
+            .and_then(|impls| impls.iter().find(|stored| stored.span == def.span))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(sig) = self
+            .functions
+            .get(&format!("{owner}__{}", method.name.name))
+            .cloned()
+        else {
+            return;
+        };
+        let instances: Vec<(String, Vec<Type>)> = self
+            .struct_instances
+            .iter()
+            .chain(&self.enum_instances)
+            .filter(|(name, (b, _))| b == base && name.as_str() != owner)
+            .map(|(name, (_, args))| (name.clone(), args.clone()))
+            .collect();
+        for (instance, args) in instances {
+            let key = format!("{instance}__{}", method.name.name);
+            if !self.functions.contains_key(&key) {
+                continue;
+            }
+            if let Some(subst) = self.impl_subst_for(&stored, base, &args, method.name.span) {
+                let inst_sig = self.substitute_generic(&sig, &subst, method.name.span);
+                self.functions.insert(key, inst_sig);
+            }
+        }
     }
 }

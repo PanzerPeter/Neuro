@@ -119,7 +119,7 @@ impl TypeChecker {
             }
 
             let return_type = if let Some(ret_ty) = &method.return_type
-                && !returns_impl_trait(def, method)
+                && !returns_impl_trait(method)
             {
                 // A return type that failed to resolve was reported; `Unknown` keeps the
                 // body's `return`s and each call site from reporting it again as a `void`
@@ -183,7 +183,7 @@ impl TypeChecker {
                 && method.return_type.as_ref().is_some_and(|ret| {
                     self.lifetime_positions(ret) > method.return_lifetimes
                         || (!method.lifetimes.is_empty() && method.return_lifetimes > 0)
-                        || returns_impl_trait(def, method)
+                        || returns_impl_trait(method)
                 })
             {
                 let _ = self.self_borrowing_methods.insert(mangled.clone());
@@ -847,15 +847,11 @@ impl TypeChecker {
     }
 }
 
-/// Whether `method` returns an `impl Trait` its body decides: a method of an inherent,
-/// non-generic `impl` with no type parameters of its own. Anywhere else the position is
-/// refused as it is in any other type.
-pub(crate) fn returns_impl_trait(def: &ImplDef, method: &MethodDef) -> bool {
+/// Whether `method` returns an `impl Trait` its body decides: any method of an `impl`,
+/// generic or not. A trait impl's must answer a declaration returning one, which
+/// conformance checks.
+pub(crate) fn returns_impl_trait(method: &MethodDef) -> bool {
     matches!(method.return_type, Some(ast_types::Type::ImplTrait { .. }))
-        && def.trait_name.is_none()
-        && def.generics.is_empty()
-        && def.type_args.is_empty()
-        && method.generics.is_empty()
 }
 
 /// The traits a struct's `@derive` attributes name, `Clone` included when `Copy` is.

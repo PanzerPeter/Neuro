@@ -4,7 +4,7 @@
 //! other argument list (`W<i32>`, `Pair<T, T>`, `impl<U> W<U>`) is a pattern: the impl is
 //! registered and checked against the instance its arguments spell, and an instance gets its
 //! methods only when its arguments match. Two impls whose patterns can match one instance
-//! may not supply the same method or marker trait (§3.8).
+//! may not supply the same method or marker trait.
 
 use super::mangle_struct_instance;
 use super::structs::instance_impl_subst;

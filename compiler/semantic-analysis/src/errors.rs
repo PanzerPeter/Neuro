@@ -955,7 +955,7 @@ pub enum TypeError {
     },
 
     #[error(
-        "`impl Trait` is only allowed in a function parameter, a function's return type, or the return type of a method in an inherent `impl` that is not generic"
+        "`impl Trait` is only allowed in a function parameter or the return type of a function or method"
     )]
     ImplTraitNotAllowedHere { span: Span },
 

@@ -11,6 +11,17 @@ means.
 
 ## [Unreleased]
 
+## [5.77.0] - 2026-12-11
+
+### Added
+
+- Methods may return `impl Trait` wherever a function can. A method of a generic `impl`, or one
+  with type parameters of its own, returns the type its body produces at each instance. A trait's
+  method may declare `-> impl Shape`: each impl writes the same return and its body picks its own
+  type, a call on a concrete receiver sees that type, and a call through a bound `T: Factory` sees
+  a value that meets only the named trait. Such a trait cannot be used as `dyn`. Examples:
+  `examples/types/dispatch.nr`, `examples/integration/traits_generics/shape_factories.nr`.
+
 ## [5.76.0] - 2026-12-11
 
 ### Added

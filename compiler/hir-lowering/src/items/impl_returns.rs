@@ -5,6 +5,7 @@
 
 use ast_types::{FunctionDef, ImplDef, Item, MethodDef, Stmt};
 use neuro_hir::HirType;
+use std::collections::HashMap;
 
 use crate::{Lowerer, LoweringError, MonoArg};
 
@@ -12,14 +13,28 @@ pub(super) fn returns_impl_trait(func: &FunctionDef) -> bool {
     matches!(func.return_type, Some(ast_types::Type::ImplTrait { .. }))
 }
 
-/// Whether `method` returns an `impl Trait` its body decides: the checker's rule, a method
-/// of an inherent, non-generic `impl` with no type parameters of its own.
+/// Whether `method` returns an `impl Trait` its body decides at registration: a method
+/// of a non-generic `impl`, inherent or trait, with no type parameters of its own. A
+/// generic one's body decides it per instance.
 pub(super) fn method_returns_impl_trait(def: &ImplDef, method: &MethodDef) -> bool {
     matches!(method.return_type, Some(ast_types::Type::ImplTrait { .. }))
-        && def.trait_name.is_none()
         && def.generics.is_empty()
         && def.type_args.is_empty()
         && method.generics.is_empty()
+}
+
+/// A method of a generic-impl instance whose `impl Trait` return waits for every
+/// signature to be registered: its key, owner, `self` type, resolved parameters and the
+/// instance's substitution.
+#[derive(Clone)]
+pub(crate) struct HeldReturn {
+    pub(crate) key: String,
+    pub(crate) owner: String,
+    pub(crate) method: MethodDef,
+    pub(crate) self_ty: HirType,
+    pub(crate) params: Vec<HirType>,
+    pub(crate) subst: HashMap<String, HirType>,
+    pub(crate) const_subst: HashMap<String, u64>,
 }
 
 /// A definition whose `impl Trait` return is being found, with its resolved parameters.
@@ -27,6 +42,7 @@ enum Pending<'a> {
     Function(&'a FunctionDef, Vec<HirType>),
     /// The method, its `impl`, and `self`'s type when it takes one.
     Method(&'a ImplDef, &'a MethodDef, Option<HirType>, Vec<HirType>),
+    Instance(Box<HeldReturn>),
 }
 
 impl Lowerer {
@@ -70,6 +86,11 @@ impl Lowerer {
         // ponytail: quadratic in a chain of `impl Trait` functions calling each other, as
         // in the checker; a call graph orders them in one pass.
         loop {
+            pending.extend(
+                self.take_held()
+                    .into_iter()
+                    .map(|held| Pending::Instance(Box::new(held))),
+            );
             let before = pending.len();
             let mut unresolved = Vec::with_capacity(before);
             for site in pending {
@@ -79,13 +100,76 @@ impl Lowerer {
                 }
             }
             pending = unresolved;
-            if pending.is_empty() || pending.len() == before {
+            let held = self.held_instance_returns.as_ref().map_or(0, Vec::len);
+            if (pending.is_empty() || pending.len() == before) && held == 0 {
                 break;
             }
         }
+        self.held_instance_returns = None;
         match pending.first() {
             Some(site) => self.probe_pending(site).map(drop),
             None => Ok(()),
+        }
+    }
+
+    fn take_held(&mut self) -> Vec<HeldReturn> {
+        self.held_instance_returns
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Register a generic-impl instance's `impl Trait` method under the type its body
+    /// produces at the instance, or hold it while signatures are still registering.
+    pub(crate) fn register_instance_return(
+        &mut self,
+        held: HeldReturn,
+    ) -> Result<(), LoweringError> {
+        if let Some(waiting) = &mut self.held_instance_returns {
+            waiting.push(held);
+            return Ok(());
+        }
+        let ret = self.probe_held(&held)?;
+        self.settle_pending(Pending::Instance(Box::new(held)), ret);
+        Ok(())
+    }
+
+    fn probe_held(&mut self, held: &HeldReturn) -> Result<HirType, LoweringError> {
+        let saved_ty = std::mem::replace(&mut self.type_subst, held.subst.clone());
+        let saved_c = std::mem::replace(&mut self.const_subst, held.const_subst.clone());
+        let probed = self.probe_method_return(
+            &held.key,
+            &held.method,
+            held.method.self_param.as_ref().map(|_| &held.self_ty),
+            &held.params,
+        );
+        self.type_subst = saved_ty;
+        self.const_subst = saved_c;
+        probed
+    }
+
+    /// The return type of `method` on `self_ty`: the registered one when its owner has
+    /// one under `key`, otherwise, for an `impl Trait` return, what the body produces
+    /// under the current substitution (a generic method's instance).
+    pub(crate) fn method_result_type(
+        &mut self,
+        key: &str,
+        self_ty: &HirType,
+        method: &MethodDef,
+        params: &[HirType],
+    ) -> Result<HirType, LoweringError> {
+        match &method.return_type {
+            Some(ast_types::Type::ImplTrait { .. }) => match self.functions.get(key) {
+                Some((_, ret)) => Ok(ret.clone()),
+                None => self.probe_method_return(
+                    key,
+                    method,
+                    method.self_param.as_ref().map(|_| self_ty),
+                    params,
+                ),
+            },
+            Some(t) => self.resolve_type(t),
+            None => Ok(HirType::Void),
         }
     }
 
@@ -94,10 +178,12 @@ impl Lowerer {
             Pending::Function(func, params) => self.probe_impl_return(func, params),
             Pending::Method(def, method, self_ty, params) => {
                 let saved = self.enter_impl_assoc(def)?;
-                let probed = self.probe_method_return(def, method, self_ty.as_ref(), params);
+                let key = format!("{}__{}", def.type_name.name, method.name.name);
+                let probed = self.probe_method_return(&key, method, self_ty.as_ref(), params);
                 self.type_subst = saved;
                 probed
             }
+            Pending::Instance(held) => self.probe_held(held),
         }
     }
 
@@ -121,6 +207,18 @@ impl Lowerer {
                     .or_default()
                     .insert(method.name.name.clone(), mangled);
             }
+            Pending::Instance(held) => {
+                let held = *held;
+                let receiver = held.method.self_param.as_ref();
+                let receiver =
+                    receiver.map(|mode| super::register::receiver_param(mode, &held.self_ty));
+                let params = receiver.into_iter().chain(held.params).collect();
+                self.functions.insert(held.key.clone(), (params, ret));
+                self.impl_methods
+                    .entry(held.owner)
+                    .or_default()
+                    .insert(held.method.name.name, held.key);
+            }
         }
     }
 
@@ -128,19 +226,18 @@ impl Lowerer {
     /// function's.
     fn probe_method_return(
         &mut self,
-        def: &ImplDef,
+        key: &str,
         method: &MethodDef,
         self_ty: Option<&HirType>,
         param_types: &[HirType],
     ) -> Result<HirType, LoweringError> {
-        let key = format!("{}__{}", def.type_name.name, method.name.name);
-        if self.probing_returns.contains(&key) {
+        if self.probing_returns.contains(key) {
             return Err(LoweringError::UnresolvedType {
                 name: format!("impl return of `{key}`"),
             });
         }
         let mut probe = self.clone();
-        probe.probing_returns.insert(key);
+        probe.probing_returns.insert(key.to_string());
         probe.push_scope();
         if let Some(self_ty) = self_ty {
             probe.define("self".to_string(), self_ty.clone());

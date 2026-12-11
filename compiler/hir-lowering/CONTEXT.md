@@ -822,7 +822,13 @@ unregistered one waits. An inherent method's (`method_returns_impl_trait`) is le
 `functions` and `impl_methods` once resolved, and `lower_method` reads its return type back. `adopt_instances` makes in the real `Lowerer` the generic instances the
 type names, which the clone made and dropped. A generic template's return is probed per instance
 (`template_return_type`, from `instance_signature` and `lower_template`), with `probing_returns`
-stopping a body that reaches itself.
+stopping a body that reaches itself. A trait impl's method is resolved like an inherent one's;
+the trait's own declaration leaves it out of the `traits` table, as it does a generic method,
+since neither can sit in a vtable. A method with type parameters of its own is probed per
+instance (`method_result_type`, from `method_signature` and `lower_method`). A generic impl's
+method is probed per instance in `register_impls_of`; an instance made while signatures are
+still registering is held in `held_instance_returns` (`HeldReturn`) and resolved in
+`resolve_impl_returns`'s rounds, after which the field is `None` and an instance probes at once.
 
 An **associated type** reaches lowering as a `Type::Named` spelled `Self::Item`. `enter_impl_assoc`
 adds each `impl` block's bindings, and the ones it inherits from a supertrait's impl
