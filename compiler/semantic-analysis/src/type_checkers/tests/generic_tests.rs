@@ -391,34 +391,34 @@ func main() -> i32 { 0 }
     );
 }
 
-/// An impl body is checked once, under the declaration's own parameter names, so an
-/// impl for one instance (`W<i32>`) or with renamed parameters was reported inside its
-/// body as `expected i32, found T`. It is refused at the impl, naming the form to write.
+/// An impl for one instance, a subset or renamed parameters checks its body against the
+/// instance its arguments spell; two impls an instance matches may not both supply a method.
 #[test]
-fn an_impl_for_one_instance_or_renamed_parameters_is_refused_at_the_impl() {
-    for header in ["impl Weigh for W<i32>", "impl<U> Weigh for W<U>"] {
+fn an_impl_covers_the_instances_its_arguments_match() {
+    for header in [
+        "impl Weigh for W<i32>",
+        "impl<U> Weigh for W<U>",
+        "impl<T> Weigh for W<T>",
+    ] {
         let errors = semantic_errors(&format!(
             "trait Weigh {{ func weight(&self) -> i32 }}
 struct W<T> {{ v: T }}
 {header} {{ func weight(&self) -> i32 {{ 0 }} }}
 func main() -> i32 {{ 0 }}"
         ));
-        assert!(
-            errors
-                .iter()
-                .any(|e| matches!(e, TypeError::ImplForOneInstance { expected, .. } if expected == "impl<T> W<T>")),
-            "{header}: got {errors:?}"
-        );
+        assert!(errors.is_empty(), "{header}: got {errors:?}");
     }
     let errors = semantic_errors(
-        "trait Weigh { func weight(&self) -> i32 }
-struct W<T> { v: T }
-impl<T> Weigh for W<T> { func weight(&self) -> i32 { 0 } }
+        "struct W<T> { v: T }
+impl<T> W<T> { func get(&self) -> i32 { 0 } }
+impl W<i32> { func get(&self) -> i32 { self.v } }
 func main() -> i32 { 0 }",
     );
     assert!(
-        errors.is_empty(),
-        "the declared form is accepted; got {errors:?}"
+        errors
+            .iter()
+            .any(|e| matches!(e, TypeError::OverlappingImpls { second, .. } if second == "W<i32>")),
+        "got {errors:?}"
     );
 }
 

@@ -385,10 +385,10 @@ impl TypeChecker {
             });
             return;
         }
-        // The block's body is checked once, against the template and under the
-        // template's own parameter names, so it can only stand for every instance and
-        // must name the parameters as the declaration does. A concrete argument
-        // (`impl Tr for W<i32>`) or a renamed one would fail inside the body instead.
+        // An impl naming the declaration's parameters as declared covers every instance
+        // and is checked against the template. Any other argument list (one instance, a
+        // subset, renamed or reordered parameters) is a pattern: its body is checked
+        // against the instance its arguments spell, and only matching instances get it.
         let declared: Vec<ast_types::GenericParam> = if is_enum {
             self.generic_enums.get(&base).map(|d| d.generics.clone())
         } else {
@@ -401,14 +401,6 @@ impl TypeChecker {
                 matches!(arg, ast_types::Type::Named(ident)
                     if &ident.name == name && def.generics.iter().any(|g| &g.name.name == name))
             });
-        if !as_declared {
-            let params = template.join(", ");
-            self.record_error(TypeError::ImplForOneInstance {
-                expected: format!("impl<{params}> {base}<{params}>"),
-                span: def.type_name.span,
-            });
-            return;
-        }
         // The type's extent parameter takes a size parameter, so a const one is refused here.
         for declared in declared
             .iter()
@@ -430,18 +422,30 @@ impl TypeChecker {
         self.enter_generic_scope(&def.generics, &def.lifetimes);
         // Read before the methods are registered, so these are the impl's bounds alone.
         let bounds = self.generic_bounds.clone();
+        let stored = if as_declared {
+            Some(def.clone())
+        } else {
+            self.pattern_impl(def)
+        };
+        let Some(stored) = stored.filter(|stored| !self.overlaps_earlier_impl(&base, stored))
+        else {
+            self.exit_generic_scope();
+            return;
+        };
+        // A pattern impl's template is the instance it spells, under that name.
+        let key = stored.type_name.name.clone();
         if !bounds.is_empty() {
             for method in &def.methods {
                 self.impl_bounds
-                    .insert(format!("{}__{}", base, method.name.name), bounds.clone());
+                    .insert(format!("{}__{}", key, method.name.name), bounds.clone());
             }
         }
-        let _ = self.register_impl(def);
+        let _ = self.register_impl(&stored);
         self.exit_generic_scope();
         self.generic_impls
             .entry(base.clone())
             .or_default()
-            .push(Rc::new(def.clone()));
+            .push(Rc::new(stored));
 
         // An enum instance can already exist here: a struct field or another enum's
         // payload naming `Tree<i32>` is resolved in the declaration pass, before any impl
@@ -462,9 +466,20 @@ impl TypeChecker {
     /// Type-check a generic `impl` block's method bodies once, abstractly:
     /// the impl's type parameters are in scope, so a field typed `T` resolves to a
     /// placeholder: exactly the soundness contract of a bounds-free type parameter.
+    ///
+    /// A pattern impl is checked as registered, against the instance it spells. An impl
+    /// registration refused has no body to check.
     pub(crate) fn check_generic_impl(&mut self, def: &ImplDef) {
+        let Some(stored) = self
+            .generic_impls
+            .get(&def.type_name.name)
+            .and_then(|impls| impls.iter().find(|imp| imp.span == def.span))
+            .cloned()
+        else {
+            return;
+        };
         self.enter_generic_scope(&def.generics, &def.lifetimes);
-        self.check_impl(def);
+        self.check_impl(&stored);
         self.exit_generic_scope();
     }
 
@@ -567,7 +582,7 @@ impl TypeChecker {
 
     /// Whether every concrete argument of an instance meets the bounds of the impl that
     /// declares `methods`. Arguments that still mention a type parameter count as met.
-    fn instance_meets_impl_bounds(
+    pub(super) fn instance_meets_impl_bounds(
         &self,
         base: &str,
         methods: &[ast_types::MethodDef],
@@ -622,8 +637,9 @@ impl TypeChecker {
             let (deferred, now): (Vec<_>, Vec<_>) =
                 impls.into_iter().partition(|i| self.is_deferrable(i));
             for imp in &deferred {
-                let impl_subst = instance_impl_subst(imp, args);
-                self.record_conformance(imp, base, mangled, &impl_subst);
+                if let Some(impl_subst) = self.impl_subst_for(imp, base, args, span) {
+                    self.record_conformance(imp, mangled, &impl_subst);
+                }
             }
             now
         } else {
@@ -734,9 +750,11 @@ impl TypeChecker {
         span: Span,
     ) {
         for imp in impls {
-            let impl_subst = instance_impl_subst(imp, args);
+            let Some(impl_subst) = self.impl_subst_for(imp, base, args, span) else {
+                continue;
+            };
             for method in &imp.methods {
-                let base_key = format!("{}__{}", base, method.name.name);
+                let base_key = format!("{}__{}", imp.type_name.name, method.name.name);
                 let inst_key = format!("{}__{}", mangled, method.name.name);
                 if self.functions.contains_key(&inst_key) {
                     continue;
@@ -776,13 +794,13 @@ impl TypeChecker {
                 }
             }
 
-            if !self.record_conformance(imp, base, mangled, &impl_subst) {
+            if !self.record_conformance(imp, mangled, &impl_subst) {
                 continue;
             }
             let Some(trait_ident) = &imp.trait_name else {
                 continue;
             };
-            let key = (trait_ident.name.clone(), base.to_string());
+            let key = (trait_ident.name.clone(), imp.type_name.name.clone());
             if let Some(bindings) = self.impl_assoc.get(&key).cloned() {
                 let concrete: HashMap<String, Type> = bindings
                     .iter()
@@ -801,7 +819,6 @@ impl TypeChecker {
     fn record_conformance(
         &mut self,
         imp: &ImplDef,
-        base: &str,
         mangled: &str,
         impl_subst: &HashMap<String, Type>,
     ) -> bool {
@@ -811,7 +828,7 @@ impl TypeChecker {
         // `impl<T: Show> Show for Cell<T>` makes `Cell<N>` a `Show` only when `N` is
         // one. An argument still naming a type parameter is undecided here and keeps
         // the conformance; its own bound is checked where it is used.
-        let met = self.instance_meets_impl_bounds(base, &imp.methods, impl_subst);
+        let met = self.instance_meets_impl_bounds(&imp.type_name.name, &imp.methods, impl_subst);
         if met {
             self.trait_impls
                 .insert((trait_ident.name.clone(), mangled.to_string()));
@@ -821,7 +838,7 @@ impl TypeChecker {
 }
 
 /// The impl's type parameters bound to the instance's arguments, positionally.
-fn instance_impl_subst(imp: &ImplDef, args: &[Type]) -> HashMap<String, Type> {
+pub(super) fn instance_impl_subst(imp: &ImplDef, args: &[Type]) -> HashMap<String, Type> {
     let mut subst = HashMap::new();
     for (ta, arg) in imp.type_args.iter().zip(args) {
         if let ast_types::Type::Named(id) = ta

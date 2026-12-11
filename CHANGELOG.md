@@ -11,6 +11,18 @@ means.
 
 ## [Unreleased]
 
+## [5.76.0] - 2026-12-11
+
+### Added
+
+- An `impl` for a generic type may name one instance (`impl Describe for Pair<i32, f64>`), a
+  subset of its instances (`impl<T> Pair<T, T>`), or the type's parameters under other names and
+  in another order (`impl<R, L> Pair<L, R>`). The body is checked with those arguments in place
+  of the declaration's parameters, and only the instances they match get the impl's methods and
+  trait. Two impls an instance could match may not both supply a method or the same marker trait:
+  the second is refused with a new overlapping-impls error. This replaces the error that refused
+  every impl not written as `impl<T> W<T>`. Example: `examples/structs/impl_coverage.nr`.
+
 ## [5.75.3] - 2026-12-10
 
 ### Fixed

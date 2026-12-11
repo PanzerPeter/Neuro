@@ -1580,9 +1580,14 @@ pub enum TypeError {
     UnsupportedEnumPayload { ty: Type, span: Span },
 
     #[error(
-        "an `impl` for a generic type covers every instance and names its parameters as the declaration does: write `{expected}`; an `impl` for one instance, or with renamed or reordered parameters, is not available"
+        "this impl of `{second}` overlaps the impl of `{first}`: an instance matches both and both supply the {what}, and there is no specialization to choose between them"
     )]
-    ImplForOneInstance { expected: String, span: Span },
+    OverlappingImpls {
+        what: String,
+        first: String,
+        second: String,
+        span: Span,
+    },
 
     #[error(
         "enum '{name}' holds itself: a payload is stored inline, so an enum that contains itself, directly or through a struct, array, tuple or another enum, has no finite size"
@@ -2150,7 +2155,7 @@ impl TypeError {
             | Self::RecursiveEnum { span, .. }
             | Self::RecursiveStruct { span, .. }
             | Self::CannotMoveOutOfDrop { span, .. }
-            | Self::ImplForOneInstance { span, .. }
+            | Self::OverlappingImpls { span, .. }
             | Self::GradFormUnsupported { span, .. }
             | Self::GradOrderUnsupported { span, .. }
             | Self::NoGradForm { span, .. }

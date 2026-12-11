@@ -166,6 +166,7 @@ control_flow/while_true_lint.nr       7
 structs/derives.nr               21
 structs/derivable_traits.nr      24
 structs/generic_methods.nr       42
+structs/impl_coverage.nr         48
 structs/methods.nr               42
 structs/mut_self_accumulator.nr  42
 structs/neuron.nr                4
@@ -273,6 +274,7 @@ integration/traits_generics/generic_toolkit.nr      96
 integration/traits_generics/shape_traits.nr         143
 integration/traits_generics/shared_views.nr         43
 integration/traits_generics/typed_channels.nr       108
+integration/traits_generics/unit_ledger.nr          205
 
 # --- integration/records_numbers: structs, enums and numbers ----------------
 integration/records_numbers/enum_records.nr         46

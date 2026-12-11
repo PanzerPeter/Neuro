@@ -373,11 +373,19 @@ consults the enum's `impl_methods` first and falls through to the compiler-known
 `Result` surface for anything the impl does not declare; `Enum::name(args)` is an associated
 call when `Enum__name` is registered and a variant construction otherwise.
 
-An `impl` for a generic type must name the declaration's own parameters, in order
-(`impl<T> W<T>` for `struct W<T>`); `register_generic_impl` reports anything else, a concrete
-instance (`impl Tr for W<i32>`) or a renamed parameter, as `ImplForOneInstance`. The body is
-checked once under the declaration's parameter names, so either form used to fail inside the
-body with a mismatch naming the template's `T`.
+An `impl` for a generic type that names the declaration's parameters in order
+(`impl<T> W<T>` for `struct W<T>`) covers every instance and is checked against the template.
+Any other argument list is a pattern (`impl Tr for W<i32>`, `impl<T> Pair<T, T>`,
+`impl<U> W<U>`): `register_generic_impl` resolves its arguments under its own parameters
+(`declarations/impl_patterns.rs`), instantiates the instance they spell, and registers and
+checks the impl as an ordinary impl of that instance, whose name the stored `ImplDef` takes as
+`type_name`. A stored impl's `type_name` is therefore the key of its method templates
+(`W__m` or `Pair<T, T>__m`), its bounds and its associated types. An instance takes a pattern
+impl's methods and conformance only when its arguments unify with the pattern exactly and meet
+the impl's bounds (`impl_subst_for`). A new impl whose pattern unifies with an earlier impl's
+(both sides' parameters as variables) and that supplies one of its methods, or the same marker
+trait, is `OverlappingImpls` at the new impl. An associated function of a pattern impl is not
+reachable by path (`W::make()` looks up `W__make`).
 
 **Method calls** (`instance.method(args)`) are recognised when a `Call`'s `func` is a
 `FieldAccess`; the object's struct type drives an `impl_methods` lookup for the mangled name, then

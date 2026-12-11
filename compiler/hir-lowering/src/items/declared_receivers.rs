@@ -68,13 +68,19 @@ impl Lowerer {
     }
 
     /// The impl that declares `method` on the generic instance `instance`, if one does.
-    pub(super) fn impl_declaring(&self, instance: &str, method: &str) -> Option<Rc<ImplDef>> {
-        let (base, _) = self.instance_args(instance)?;
-        self.generic_impls
-            .get(base)?
-            .iter()
-            .find(|imp| imp.methods.iter().any(|m| m.name.name == method))
-            .cloned()
+    /// Of impls whose patterns are disjoint, the one covering `instance`.
+    pub(super) fn impl_declaring(&mut self, instance: &str, method: &str) -> Option<Rc<ImplDef>> {
+        let (base, args) = self.instance_args(instance)?;
+        let (base, args) = (base.to_string(), args.to_vec());
+        let generics = self.template_generics(&base);
+        let (subst, consts) = super::mono::split_mono_args(&generics, &args);
+        let impls = self.generic_impls.get(&base)?.clone();
+        impls.into_iter().find(|imp| {
+            imp.methods.iter().any(|m| m.name.name == method)
+                && self
+                    .impl_coverage(imp, &generics, &subst, &consts)
+                    .is_some()
+        })
     }
 
     /// `imp`'s target as the instance `instance` with its parameters taken from `subst`, so

@@ -213,6 +213,31 @@ func f(p: Pair) -> i32 { 0 }   // error: generic struct 'Pair' requires type arg
 
 A field, an impl signature or a body may instantiate a generic with a parameter in scope. `struct Outer<U> { i: Inner<U> }` holds an `Inner<i32>` in an `Outer<i32>`. Inside `impl<T> Cell<T>`, both `Cell<T>` and `Self` are the type `self` has. An associated function infers the instance from its arguments, so `Cell::new(30)` calls `new` on `Cell<i32>`. When the arguments do not mention the parameter, a turbofish supplies it (`Bag::nothing::<i32>()`).
 
+### Impls for some instances
+
+The arguments after the type name in an `impl` header say which instances the impl covers. `impl<T> Cell<T>` covers all of them. An impl may also name one instance, a subset, or the type's parameters under other names and in another order:
+
+```neuro
+impl Describe for Pair<i32, f64> { ... }               // only Pair<i32, f64>
+impl<T: Copy + Comparable> Pair<T, T> { ... }          // Pair<i32, i32>, Pair<f64, f64>, ...
+impl<R, L> Pair<L, R> {                                // every Pair; L is T and R is U
+    func swap(self) -> Pair<R, L> { Pair { first: self.second, second: self.first } }
+}
+```
+
+The body is checked with the impl's arguments in place of the declaration's parameters, so inside `impl Describe for Pair<i32, f64>` the field `self.first` is an `i32`. An instance gets the impl's methods and trait only when its arguments match: `Pair { first: 2.5, second: 3 }.describe()` is an error, since `Pair<f64, i32>` has no method `describe`, and a `Pair<f64, i32>` does not meet a `Describe` bound. A subset impl's bounds are part of the match.
+
+Two impls whose patterns can match the same instance may not both supply a method of the same name, or the same trait with no methods. There is no specialization to choose between them, so the second impl is an error:
+
+```neuro
+impl<T> W<T> { func id(&self) -> i32 { 1 } }
+impl W<i32> { func id(&self) -> i32 { 2 } }
+// error: this impl of `W<i32>` overlaps the impl of `W<T>`: an instance matches both
+// and both supply the method `id`, ...
+```
+
+Patterns that no instance matches twice (`Pair<T, T>` and `Pair<i32, f64>`) may each declare the same method. An associated function of such an impl cannot be called by path yet (`W::make()` when only `impl W<i32>` declares `make`).
+
 ## Generic Methods
 
 A method may declare type parameters of its own, after its name and in addition to its impl's. A call infers them from its arguments. When the arguments do not mention one, a turbofish after the method name supplies it. Each set of type arguments a program uses compiles to its own copy of the method, as for a generic function.

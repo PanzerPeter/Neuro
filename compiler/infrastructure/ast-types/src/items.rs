@@ -279,9 +279,9 @@ pub struct ImplDef {
     /// borrow-check.
     pub lifetimes: Vec<Identifier>,
     /// Type arguments applied to `type_name`, as in the `<T>` of `impl<T> Wrapper<T>`.
-    /// Empty for a plain `impl Name` block. Each argument typically names an impl
-    /// generic parameter; monomorphization maps them positionally to the struct's
-    /// concrete type arguments.
+    /// Empty for a plain `impl Name` block. The arguments are a pattern over the impl's
+    /// parameters (`W<T>`, `W<i32>`, `Pair<T, T>`): an instance gets the impl's methods
+    /// when its own arguments match it.
     pub type_args: Vec<Type>,
     /// Lifetime arguments applied to `type_name`, the `'a` of `impl<'a> View<'a>`. Kept for
     /// the checker to count against the type's declaration, then erased.

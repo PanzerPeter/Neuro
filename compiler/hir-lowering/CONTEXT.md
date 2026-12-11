@@ -546,7 +546,7 @@ declared type when that names no parameter, so `count: 3` fills a `u64` field as
 array with a concrete element (`seen: [f32; CAP]`) types an array literal at the literal's own
 length. Once the instance exists each field value takes the unsizing its concrete field calls for
 (`apply_unsizing_coercion`), so `&a` into an `&[A]` field is a slice. Each instance registers concrete fields plus impl-method signatures and emits one
-`HirItem::Struct` plus one `HirItem::Impl` per generic impl whose bounds the instance meets
+`HirItem::Struct` plus one `HirItem::Impl` per generic impl that covers it (`impl_coverage`: the impl's type arguments, a pattern such as `W<T>`, `W<i32>` or `Pair<T, T>`, bind its parameters through `unify_ast_hir` and must then resolve to the instance's own arguments, mirroring the checker) and whose bounds the instance meets
 (`instance_meets_impl_bounds`: a declared trait's impl, or for the five derivable traits the
 checker's builtin rule, `implements_derivable`), with method bodies lowered under the
 impl's `type_subst` and `self` bound to the instance. An instance is `Copy` when its template's

@@ -93,26 +93,53 @@ impl Lowerer {
         Ok(mangled)
     }
 
-    /// Map an impl's type parameters to the struct instance's concrete types:
-    /// `impl<T> Wrapper<T>` with instance `Wrapper<i32>` binds `T` → `i32`. The impl's
-    /// positional type arguments correspond to the struct's generic parameters, whose
-    /// concrete types are read from `subst`. Const parameters carry no impl type binding.
-    pub(super) fn build_impl_subst(
-        &self,
+    /// The impl's parameters bound for the instance whose arguments `subst` and
+    /// `const_subst` hold under the declaration's parameter names, or `None` when the
+    /// instance is not one the impl covers. Mirrors the checker: the impl's arguments
+    /// (`W<T>`, `W<i32>`, `Pair<T, T>`) bind its parameters, then must spell the
+    /// instance exactly.
+    pub(super) fn impl_coverage(
+        &mut self,
         imp: &ImplDef,
         base_generics: &[ast_types::GenericParam],
         subst: &std::collections::HashMap<String, HirType>,
-    ) -> std::collections::HashMap<String, HirType> {
-        let mut result = std::collections::HashMap::new();
+        const_subst: &std::collections::HashMap<String, u64>,
+    ) -> Option<(
+        std::collections::HashMap<String, HirType>,
+        std::collections::HashMap<String, u64>,
+    )> {
+        let names: std::collections::HashSet<String> =
+            imp.generics.iter().map(|g| g.name.name.clone()).collect();
+        let mut types = std::collections::HashMap::new();
+        let mut consts = const_subst.clone();
         for (ta, gp) in imp.type_args.iter().zip(base_generics) {
-            if let ast_types::Type::Named(id) = ta
-                && imp.generics.iter().any(|g| g.name.name == id.name)
-                && let Some(concrete) = subst.get(&gp.name.name)
-            {
-                result.insert(id.name.clone(), concrete.clone());
+            if let Some(value) = const_subst.get(&gp.name.name) {
+                let ast_types::Type::Named(id) = ta else {
+                    return None;
+                };
+                let bound = if names.contains(&id.name) {
+                    *consts.entry(id.name.clone()).or_insert(*value)
+                } else {
+                    id.name.parse::<u64>().ok()?
+                };
+                if bound != *value {
+                    return None;
+                }
+            } else {
+                let concrete = subst.get(&gp.name.name)?;
+                self.unify_ast_hir(ta, concrete, &names, &names, &mut types, &mut consts);
             }
         }
-        result
+        let saved_ty = std::mem::replace(&mut self.type_subst, types.clone());
+        let saved_c = std::mem::replace(&mut self.const_subst, consts.clone());
+        let exact = imp.type_args.iter().zip(base_generics).all(|(ta, gp)| {
+            subst
+                .get(&gp.name.name)
+                .is_none_or(|concrete| self.resolve_type(ta).ok().as_ref() == Some(concrete))
+        });
+        self.type_subst = saved_ty;
+        self.const_subst = saved_c;
+        exact.then_some((types, consts))
     }
 
     /// `subst` with the impl's associated types bound under it as `Self::Name`, as
@@ -321,7 +348,12 @@ impl Lowerer {
             if !self.covers(which, imp) {
                 continue;
             }
-            let impl_subst = self.build_impl_subst(imp, &base_generics, subst);
+            let Some((impl_subst, impl_consts)) =
+                self.impl_coverage(imp, &base_generics, subst, const_subst)
+            else {
+                continue;
+            };
+            let const_subst = &impl_consts;
             let impl_subst = self.with_impl_assoc(imp, impl_subst)?;
             let saved_ty = std::mem::replace(&mut self.type_subst, impl_subst.clone());
             self.record_trait_assoc(imp, mangled);
@@ -503,7 +535,12 @@ impl Lowerer {
             if !self.covers(which, imp) {
                 continue;
             }
-            let impl_subst = self.build_impl_subst(imp, generics, subst);
+            let Some((impl_subst, impl_consts)) =
+                self.impl_coverage(imp, generics, subst, const_subst)
+            else {
+                continue;
+            };
+            let const_subst = &impl_consts;
             // The checker refuses every call that would reach a method of an impl whose
             // bounds this instance misses, so the impl is not emitted for it: its bodies
             // call trait methods the argument does not have.
