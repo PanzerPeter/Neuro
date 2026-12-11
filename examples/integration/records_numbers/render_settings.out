@@ -6,5 +6,9 @@ frames checked: 2
 budget draft, hero  = 192
 budget final, hero  = 186
 budget draft, thumb = 180
+crop of   12x   8
+by = 2
+max = 20
+crop side = 20
 3 checks, 0 first over
 hero pixels + checks = 99

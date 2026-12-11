@@ -205,11 +205,16 @@ walkers.
 ### Fields that encode a cross-slice contract
 - **Named arguments.** `Parameter.label: ParamLabel` is `Implicit` for the ordinary `name: T`,
   `External(label)` for `external internal: T` (the caller must write the label), `Suppressed`
-  for `_ internal: T` (the caller must not). `Expr::Call.arg_labels: Vec<Option<Identifier>>`
-  sits beside `args`, one entry per argument or empty when the call named none. The label list
-  is deliberately a **sibling** of `args` rather than a wrapper around each argument: it is
-  parse-only surface that `argument-binding` empties before type checking, so every pass
-  downstream keeps reading `args` as the positional `Vec<Expr>` it always was.
+  for `_ internal: T` (the caller must not). `Expr::Call.arg_labels: CallLabels`
+  sits beside `args`: `names` holds one entry per argument, or none when the call named none.
+  The labels are a **sibling** of `args` rather than a wrapper around each argument, so every
+  pass keeps reading `args` as the positional `Vec<Expr>` it always was. `argument-binding`
+  empties them on a function call. A method call keeps them until the type checker knows the
+  receiver's type; the checker then `record`s the call's positional form in the shared
+  `bound` cell, and `Expr::resolved()` follows it. The cell is an `Rc`, so a clone the checker
+  makes of a call shares the record with the original lowering reads; `detach` gives a copy a
+  record of its own. A form the checker built is marked `CallLabels::positional()` so it is
+  never bound twice.
 - **Attributes.** `attributes: Vec<Attribute>` on `FunctionDef`, `StructDef`, `MethodDef` and
   `ConstDef`; a constant's is where its `@allow` lives.
 - **Visibility.** `exported: bool` on `FunctionDef`, `StructDef`, `EnumDef`, `TraitDef`,

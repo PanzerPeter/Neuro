@@ -346,15 +346,18 @@ impl Lowerer {
                 arg_labels,
                 span,
             } => {
-                // Every named argument was bound to a parameter before type checking.
-                // A label surviving to here means the binding pass never reached this
-                // call, which would silently bind arguments in the order they were
-                // written; refusing is the difference between a loud bug and a wrong
-                // program.
+                // A function call's named arguments were bound before type checking, and a
+                // method call's by the checker, which recorded the positional form it
+                // checked. A label with no record means neither reached this call, which
+                // would silently bind arguments in the order they were written; refusing
+                // is the difference between a loud bug and a wrong program.
                 if !arg_labels.is_empty() {
-                    return Err(LoweringError::Malformed {
-                        detail: "a named argument reached lowering unbound".to_string(),
-                    });
+                    return match arg_labels.bound() {
+                        Some(bound) => self.lower_expr(bound, expected),
+                        None => Err(LoweringError::Malformed {
+                            detail: "a named argument reached lowering unbound".to_string(),
+                        }),
+                    };
                 }
                 if let Some(bound) = self.kernel_call_binding_temporaries(func, args, *span) {
                     return self.lower_expr(&bound, expected);

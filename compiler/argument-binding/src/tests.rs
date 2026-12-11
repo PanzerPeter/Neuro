@@ -75,7 +75,7 @@ fn call(callee: Expr, written: Vec<Arg>) -> Expr {
         func: Box::new(callee),
         type_args: Vec::new(),
         args,
-        arg_labels,
+        arg_labels: ast_types::CallLabels::new(arg_labels),
         span: span(),
     }
 }
@@ -362,8 +362,10 @@ fn a_labelled_random_fill_may_leave_dims_out() {
     assert_eq!(bound_values(&items), vec![0, 1, 2]);
 }
 
+/// A method is picked by its receiver's type, which only the type checker knows, so the
+/// call keeps its labels and arguments as written for the checker to bind.
 #[test]
-fn an_instance_method_binds_by_name() {
+fn a_method_call_keeps_its_labels_for_the_type_checker() {
     let mut items = vec![
         impl_block(
             "Counter",
@@ -382,124 +384,28 @@ fn an_instance_method_binds_by_name() {
                     field: ident("step"),
                     span: span(),
                 },
-                vec![named("cap", 9), named("by", 1)],
+                vec![named("cap", 9), named("nope", 1)],
             ))],
         ),
     ];
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_values(&items), vec![1, 9]);
-}
-
-#[test]
-fn two_methods_of_one_name_with_different_parameters_reject_a_label() {
-    let mut items = vec![
-        impl_block(
-            "A",
-            vec![method("step", Some(SelfParam::Ref), vec![implicit("by")])],
-        ),
-        impl_block(
-            "B",
-            vec![method(
-                "step",
-                Some(SelfParam::Ref),
-                vec![implicit("amount")],
-            )],
-        ),
-        func(
-            "main",
-            Vec::new(),
-            vec![Stmt::Expr(call(
-                Expr::FieldAccess {
-                    object: Box::new(Expr::Identifier(ident("b"))),
-                    field: ident("step"),
-                    span: span(),
-                },
-                vec![named("amount", 1)],
-            ))],
-        ),
-    ];
-    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
-    assert!(matches!(
-        errors.as_slice(),
-        [ArgumentError::AmbiguousMethodLabels { .. }]
-    ));
-}
-
-/// The prelude declares `step` on its ranges, under other parameter names. A program's own
-/// method keeps its labels: a prelude method is consulted only for a name no program method
-/// uses, as a program declaration displaces a prelude one.
-#[test]
-fn a_program_method_keeps_its_labels_over_a_prelude_method() {
-    let mut prelude = impl_block(
-        "Range",
-        vec![method("step", Some(SelfParam::Owned), vec![implicit("n")])],
-    );
-    if let Item::Impl(def) = &mut prelude {
-        def.module = ast_types::PRELUDE_MODULE;
-    }
-    let mut items = vec![
-        prelude,
-        impl_block(
-            "Acc",
-            vec![method(
-                "step",
-                Some(SelfParam::Ref),
-                vec![implicit("by"), implicit("cap")],
-            )],
-        ),
-        func(
-            "main",
-            Vec::new(),
-            vec![Stmt::Expr(call(
-                Expr::FieldAccess {
-                    object: Box::new(Expr::Identifier(ident("c"))),
-                    field: ident("step"),
-                    span: span(),
-                },
-                vec![named("cap", 9), named("by", 1)],
-            ))],
-        ),
-    ];
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_values(&items), vec![1, 9]);
-}
-
-/// A positional call of the shared name may be the prelude method's, so the program's
-/// arity does not judge it.
-#[test]
-fn a_positional_call_of_a_name_the_prelude_shares_is_left_alone() {
-    let mut prelude = impl_block(
-        "Range",
-        vec![method("step", Some(SelfParam::Owned), vec![implicit("n")])],
-    );
-    if let Item::Impl(def) = &mut prelude {
-        def.module = ast_types::PRELUDE_MODULE;
-    }
-    let mut items = vec![
-        prelude,
-        impl_block(
-            "Acc",
-            vec![method(
-                "step",
-                Some(SelfParam::Ref),
-                vec![implicit("by"), implicit("cap")],
-            )],
-        ),
-        func(
-            "main",
-            Vec::new(),
-            vec![Stmt::Expr(call(
-                Expr::FieldAccess {
-                    object: Box::new(Expr::Identifier(ident("r"))),
-                    field: ident("step"),
-                    span: span(),
-                },
-                vec![(None, int(2))],
-            ))],
-        ),
-    ];
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_values(&items), vec![2]);
+    bind_arguments(&mut items).expect("a method's labels are not this pass's to check");
+    let Some(Item::Function(main)) = items.last() else {
+        panic!("expected a trailing function item");
+    };
+    let Some(Stmt::Expr(Expr::Call {
+        args, arg_labels, ..
+    })) = main.body.first()
+    else {
+        panic!("expected a call statement");
+    };
+    let written: Vec<&str> = arg_labels
+        .names
+        .iter()
+        .flatten()
+        .map(|l| l.name.as_str())
+        .collect();
+    assert_eq!(written, vec!["cap", "nope"]);
+    assert_eq!(args.len(), 2);
 }
 
 #[test]
@@ -566,7 +472,7 @@ fn effect() -> Expr {
         func: Box::new(Expr::Identifier(ident("effect"))),
         type_args: Vec::new(),
         args: Vec::new(),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         span: span(),
     }
 }
@@ -715,270 +621,6 @@ fn a_call_nested_in_a_hoisted_argument_is_bound_too() {
     }) = stmts.first()
     else {
         panic!("expected the nested call in the first temporary: {stmts:?}");
-    };
-    assert!(arg_labels.is_empty(), "a label survived binding");
-    let values: Vec<i128> = args
-        .iter()
-        .map(|a| match a {
-            Expr::Literal(Literal::Integer(v, _), _) => *v,
-            other => panic!("expected an integer, found {other:?}"),
-        })
-        .collect();
-    assert_eq!(values, vec![1, 2]);
-}
-
-/// `receiver.method(args)` as the parser builds it, for the compiler-known methods whose
-/// signatures this pass seeds rather than reads off a declaration.
-fn builtin_call(method: &str, args: Vec<Arg>) -> Expr {
-    call(
-        Expr::FieldAccess {
-            object: Box::new(Expr::Identifier(ident("t"))),
-            field: ident(method),
-            span: span(),
-        },
-        args,
-    )
-}
-
-/// A program whose `main` makes one builtin method call.
-fn builtin_program(method: &str, args: Vec<Arg>) -> Vec<Item> {
-    vec![func(
-        "main",
-        Vec::new(),
-        vec![Stmt::Expr(builtin_call(method, args))],
-    )]
-}
-
-/// Each bound argument as a source-level word: an integer, a negated integer, or a bool.
-fn bound_words(items: &[Item]) -> Vec<String> {
-    let Some(Item::Function(main)) = items.last() else {
-        panic!("expected a trailing function item");
-    };
-    let Some(Stmt::Expr(Expr::Call {
-        args, arg_labels, ..
-    })) = main.body.first()
-    else {
-        panic!("expected a call statement");
-    };
-    assert!(arg_labels.is_empty(), "a label survived binding");
-    args.iter().map(word).collect()
-}
-
-fn word(expr: &Expr) -> String {
-    match expr {
-        Expr::Literal(Literal::Integer(v, _), _) => v.to_string(),
-        Expr::Literal(Literal::Boolean(v), _) => v.to_string(),
-        Expr::Unary { operand, .. } => format!("-{}", word(operand)),
-        other => panic!("unexpected bound argument {other:?}"),
-    }
-}
-
-#[test]
-fn an_omitted_builtin_parameter_is_filled_from_its_default() {
-    let mut items = builtin_program("sort", vec![named("axis", 0)]);
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_words(&items), vec!["0", "false"]);
-}
-
-#[test]
-fn a_default_lands_at_its_own_declaration_index() {
-    let mut items = builtin_program(
-        "sort",
-        vec![(
-            Some(ident("descending")),
-            Expr::Literal(Literal::Boolean(true), span()),
-        )],
-    );
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_words(&items), vec!["-1", "true"]);
-}
-
-#[test]
-fn topk_fills_its_axis_and_keeps_the_width_it_was_given() {
-    let mut items = builtin_program("topk", vec![named("k", 5)]);
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_words(&items), vec!["5", "-1"]);
-}
-
-#[test]
-fn topk_requires_its_width_to_be_named() {
-    let mut items = builtin_program("topk", vec![positional(5)]);
-    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
-    assert!(matches!(
-        errors.as_slice(),
-        [ArgumentError::MissingArgumentLabel { .. }]
-    ));
-}
-
-#[test]
-fn a_reduction_along_a_named_axis_drops_it_by_default() {
-    let mut items = builtin_program("sum", vec![named("axis", 1)]);
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_words(&items), vec!["1", "false"]);
-}
-
-#[test]
-fn keep_without_an_axis_is_reported_as_the_missing_axis() {
-    let mut items = builtin_program(
-        "max",
-        vec![(
-            Some(ident("keep")),
-            Expr::Literal(Literal::Boolean(true), span()),
-        )],
-    );
-    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [ArgumentError::MissingArgumentLabel { label, .. }] if label == "axis"
-        ),
-        "{errors:?}"
-    );
-}
-
-#[test]
-fn a_gather_binds_its_indices_and_defaults_the_axis_to_the_leading_one() {
-    let mut items = builtin_program("gather", vec![positional(7)]);
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_words(&items), vec!["7"]);
-    let mut items = builtin_program("gather", vec![positional(7), named("axis", 1)]);
-    bind_arguments(&mut items).expect("binding failed");
-    assert_eq!(bound_words(&items), vec!["7", "1"]);
-}
-
-#[test]
-fn a_missing_positional_only_argument_is_a_short_call_not_a_missing_label() {
-    let mut items = builtin_program("gather", vec![named("axis", 1)]);
-    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [ArgumentError::ArgumentCountMismatch {
-                expected: 2,
-                found: 1,
-                ..
-            }]
-        ),
-        "{errors:?}"
-    );
-}
-
-#[test]
-fn a_builtin_with_defaults_still_rejects_a_surplus_argument() {
-    // Both parameters filled, then one more. The label is what brings the call here: an
-    // all-positional call is left to the type checker, and a named argument ahead of a
-    // positional is refused as `PositionalAfterNamed` before the count is reached.
-    let mut items = builtin_program(
-        "argsort",
-        vec![positional(0), positional(1), named("descending", 2)],
-    );
-    let errors = bind_arguments(&mut items).expect_err("expected a rejection");
-    assert!(
-        matches!(
-            errors.as_slice(),
-            [ArgumentError::ArgumentCountMismatch { .. }]
-        ),
-        "{errors:?}"
-    );
-}
-
-/// `main` calling `arr[<index>].step(b: effect(), a: x)`, a reordered method call whose
-/// receiver is an indexed place.
-fn indexed_receiver_program(index: Expr, extra: Vec<Item>) -> Vec<Item> {
-    let receiver = Expr::Index {
-        object: Box::new(Expr::Identifier(ident("arr"))),
-        index: Box::new(index),
-        span: span(),
-    };
-    let mut items = extra;
-    items.push(impl_block(
-        "Counter",
-        vec![method(
-            "step",
-            Some(SelfParam::Ref),
-            vec![implicit("a"), implicit("b")],
-        )],
-    ));
-    items.push(func(
-        "main",
-        Vec::new(),
-        vec![Stmt::Expr(call(
-            Expr::FieldAccess {
-                object: Box::new(receiver),
-                field: ident("step"),
-                span: span(),
-            },
-            vec![
-                (Some(ident("b")), effect()),
-                (Some(ident("a")), Expr::Identifier(ident("x"))),
-            ],
-        ))],
-    ));
-    items
-}
-
-#[test]
-fn a_receiver_index_with_effects_runs_before_the_hoisted_arguments() {
-    // `arr[effect()].step(b: effect(), a: x)` evaluates the receiver, index included,
-    // before any argument, as the positional form does. The index is hoisted first.
-    let mut items = indexed_receiver_program(effect(), Vec::new());
-    bind_arguments(&mut items).expect("binding failed");
-    let stmts = hoisted_block(&items);
-    let names: Vec<String> = stmts
-        .iter()
-        .filter_map(|s| match s {
-            Stmt::VarDecl { name, .. } => Some(name.name.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        names,
-        vec![
-            "__nrecv0".to_string(),
-            "__narg0".to_string(),
-            "__narg1".to_string()
-        ],
-        "the receiver's index is bound ahead of the arguments: {stmts:?}"
-    );
-    let Some(Stmt::Expr(Expr::Call { func, .. })) = stmts.last() else {
-        panic!("the block must end in the bound call: {stmts:?}");
-    };
-    let Expr::FieldAccess { object, .. } = func.as_ref() else {
-        panic!("expected a method callee: {func:?}");
-    };
-    assert!(
-        matches!(object.as_ref(), Expr::Index { index, .. }
-            if matches!(index.as_ref(), Expr::Identifier(id) if id.name == "__nrecv0")),
-        "the receiver indexes through its temporary: {object:?}"
-    );
-}
-
-#[test]
-fn a_call_in_a_hoisted_receiver_index_is_bound_too() {
-    // The walk does not revisit the hoisted call itself, so a labelled call inside its
-    // receiver must reach a temporary's initializer to be bound at all.
-    let inner = call(
-        Expr::Identifier(ident("inner")),
-        vec![named("q", 2), named("p", 1)],
-    );
-    let mut items = indexed_receiver_program(
-        inner,
-        vec![func(
-            "inner",
-            vec![implicit("p"), implicit("q")],
-            Vec::new(),
-        )],
-    );
-    bind_arguments(&mut items).expect("binding failed");
-    let stmts = hoisted_block(&items);
-    let Some(Stmt::VarDecl {
-        init: Some(Expr::Call {
-            args, arg_labels, ..
-        }),
-        ..
-    }) = stmts.first()
-    else {
-        panic!("expected the index call in the first temporary: {stmts:?}");
     };
     assert!(arg_labels.is_empty(), "a label survived binding");
     let values: Vec<i128> = args

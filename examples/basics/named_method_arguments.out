@@ -1,0 +1,6 @@
+rect.area(pad: 1, scale: 2) = 24
+rect.area(2, 1)             = 24
+evaluated receiver
+evaluated scale
+evaluated pad
+make_tile(3).area(scale: 2, pad: 1) = 32

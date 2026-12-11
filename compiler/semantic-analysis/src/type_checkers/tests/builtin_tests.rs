@@ -36,7 +36,7 @@ fn panic_builtin_accepts_string_argument() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("panic"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(
             Literal::String("boom".to_string()),
@@ -57,7 +57,7 @@ fn assert_builtin_rejects_non_bool_argument() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("assert"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(Literal::Integer(1, None), Span::new(7, 8))],
         span: Span::new(0, 9),
@@ -80,7 +80,7 @@ fn unreachable_builtin_rejects_arguments() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("unreachable"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(Literal::Integer(1, None), Span::new(12, 13))],
         span: Span::new(0, 14),
@@ -117,7 +117,7 @@ fn user_function_shadows_panic_builtin() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("panic"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(Literal::Integer(7, None), Span::new(6, 7))],
         span: Span::new(0, 8),
@@ -136,7 +136,7 @@ fn println_builtin_returns_unit() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("println"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(
             Literal::String("hi".to_string()),
@@ -157,7 +157,7 @@ fn print_builtin_returns_unit() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("print"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(
             Literal::String("hi".to_string()),
@@ -177,7 +177,7 @@ fn println_builtin_rejects_non_string_argument() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("println"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(Literal::Integer(42, None), Span::new(8, 10))],
         span: Span::new(0, 11),
@@ -200,7 +200,7 @@ fn println_builtin_rejects_extra_arguments() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("println"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![
             Expr::Literal(Literal::String("a".to_string()), Span::new(8, 11)),
@@ -239,7 +239,7 @@ fn user_function_shadows_println_builtin() {
 
     let call = Expr::Call {
         func: Box::new(Expr::Identifier(make_ident("println"))),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         type_args: Vec::new(),
         args: vec![Expr::Literal(Literal::Integer(7, None), Span::new(8, 9))],
         span: Span::new(0, 10),

@@ -1874,6 +1874,11 @@ pub enum TypeError {
     /// run.
     #[error("`.backward()` {problem}")]
     BackwardUnavailable { problem: String, span: Span },
+
+    /// A method call whose named arguments do not bind to the method its receiver's type
+    /// selects. The message names the naming rule the call breaks.
+    #[error("{problem}")]
+    NamedArgument { problem: String, span: Span },
 }
 
 impl TypeError {
@@ -2161,6 +2166,7 @@ impl TypeError {
             | Self::NoGradForm { span, .. }
             | Self::GpuForm { span, .. }
             | Self::KernelForm { span, .. }
+            | Self::NamedArgument { span, .. }
             | Self::TestForm { span, .. }
             | Self::TrackCallerForm { span, .. }
             | Self::GradSignature { span, .. }

@@ -88,7 +88,7 @@ impl TypeChecker {
         if !self.may_hold_borrow(ty) {
             return;
         }
-        let value = match peel_parens(value) {
+        let value = match peel_parens(value).resolved() {
             // Under elision a method's reference comes from its receiver, not its arguments:
             // `m.get(&key)` may end a block that declares `key`.
             Expr::Call { func, args, .. } if !self.holds_function_value(ty) => {

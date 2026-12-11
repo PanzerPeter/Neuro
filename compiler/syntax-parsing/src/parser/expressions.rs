@@ -4,13 +4,13 @@ use shared_types::{Identifier, Span};
 
 use crate::errors::{ParseError, ParseResult};
 use crate::precedence::Precedence;
-use ast_types::{ClosureCapture, ClosureParam, Expr};
+use ast_types::{CallLabels, ClosureCapture, ClosureParam, Expr};
 
 use super::Parser;
 
 /// A parsed call argument list: the argument expressions, plus the call-site names of
 /// any named arguments, empty when the call named none.
-type CallArguments = (Vec<Expr>, Vec<Option<Identifier>>);
+type CallArguments = (Vec<Expr>, CallLabels);
 
 impl Parser {
     /// Parse an expression with the given precedence
@@ -286,7 +286,7 @@ impl Parser {
             if labels.iter().all(Option::is_none) {
                 labels.clear();
             }
-            Ok((args, labels))
+            Ok((args, CallLabels::new(labels)))
         })
     }
 
@@ -319,7 +319,7 @@ impl Parser {
 pub(super) fn finish_call(
     callee: Expr,
     mut args: Vec<Expr>,
-    arg_labels: Vec<Option<Identifier>>,
+    arg_labels: CallLabels,
     span: Span,
 ) -> Expr {
     let applied = arg_labels.is_empty() && args.len() == 1;

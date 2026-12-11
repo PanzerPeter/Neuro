@@ -60,6 +60,12 @@ runs:
           llvm-toolchain-$(lsb_release -cs)-23 main" \
           | sudo tee /etc/apt/sources.list.d/llvm.list
 
+        # The runner image ships a packages.microsoft.com source this job never
+        # installs from. When that repository answers 403, `apt-get update` fails
+        # outright, so drop it before updating.
+        sudo grep -rl 'packages.microsoft.com' /etc/apt/sources.list.d/ \
+          | xargs -r sudo rm -f || true
+
         apt_retry apt-get update -q
         # mlir-sys runs bindgen over the MLIR-C headers and needs a libclang whose
         # major version matches them, which the same channel ships. lld links the AMD

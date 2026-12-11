@@ -36,7 +36,6 @@ pub(crate) fn bind(
     span: Span,
 ) -> Result<Bound, ArgumentError> {
     let Expr::Call {
-        func,
         args,
         arg_labels: labels,
         ..
@@ -44,6 +43,7 @@ pub(crate) fn bind(
     else {
         return Ok(Bound::InPlace);
     };
+    let labels = &mut labels.names;
     let named_from = labels.iter().position(Option::is_some);
     if named_from.is_none() && !sig.has_required_label() {
         labels.clear();
@@ -65,13 +65,13 @@ pub(crate) fn bind(
         });
     }
 
-    // A permutation needs one argument per parameter, unless the callee is one of the
-    // builtins whose omitted parameters have a specified default: those are filled in
-    // below and only a surplus is a count error. Reporting the mismatch here rather than
-    // deferring to the type checker keeps the failure on the call that caused it: this
-    // pass returns before type checking runs at all.
-    let defaulted = sig.has_defaults();
-    if args.len() > sig.params.len() || (args.len() != sig.params.len() && !defaulted) {
+    // A permutation needs one argument per parameter, unless the callee is a tensor
+    // constructor whose trailing `dims:` may be left out: only a surplus is a count error
+    // then. Reporting the mismatch here rather than deferring to the type checker keeps
+    // the failure on the call that caused it: this pass returns before type checking
+    // runs at all.
+    let omittable = sig.omittable(sig.params.len());
+    if args.len() > sig.params.len() || (args.len() != sig.params.len() && !omittable) {
         return Err(ArgumentError::ArgumentCountMismatch {
             callee: callee.to_string(),
             expected: sig.params.len(),
@@ -123,33 +123,29 @@ pub(crate) fn bind(
         slots[target] = Some(index);
     }
 
-    // An unfilled slot is an omission. The parameter's default covers it when it has one;
-    // otherwise naming the missing parameter is more useful than reporting the count.
+    // An unfilled slot is an omission. Naming the missing parameter is more useful than
+    // reporting the count.
     let mut order = Vec::with_capacity(slots.len());
-    let mut defaults = Vec::new();
     for (index, slot) in slots.iter().enumerate() {
         match slot {
             Some(from) => order.push(*from),
-            None => match &sig.params[index].default {
-                Some(default) => defaults.push((index, default.clone())),
-                None if sig.omittable(index) => {}
-                // A positional-only parameter has no label to ask for: the call is short.
-                None if sig.params[index].name.is_none() => {
-                    return Err(ArgumentError::ArgumentCountMismatch {
-                        callee: callee.to_string(),
-                        expected: sig.params.len(),
-                        found: args.len(),
-                        span,
-                    });
-                }
-                None => {
-                    return Err(ArgumentError::MissingArgumentLabel {
-                        callee: callee.to_string(),
-                        label: sig.params[index].name.clone().unwrap_or_default(),
-                        span,
-                    });
-                }
-            },
+            None if sig.omittable(index) => {}
+            // A positional-only parameter has no label to ask for: the call is short.
+            None if sig.params[index].name.is_none() => {
+                return Err(ArgumentError::ArgumentCountMismatch {
+                    callee: callee.to_string(),
+                    expected: sig.params.len(),
+                    found: args.len(),
+                    span,
+                });
+            }
+            None => {
+                return Err(ArgumentError::MissingArgumentLabel {
+                    callee: callee.to_string(),
+                    label: sig.params[index].name.clone().unwrap_or_default(),
+                    span,
+                });
+            }
         }
     }
 
@@ -157,13 +153,7 @@ pub(crate) fn bind(
     // every later stage evaluates them where it finds them. That is invisible while the
     // arguments only read values; when one of them carries an effect, the call is
     // rewritten instead into a block that runs them in the order they were written.
-    //
-    // A call with a filled-in default is never hoisted: a default is a constant the
-    // specification writes, so it carries no effect to order against anything.
-    if defaults.is_empty()
-        && hoisting::reorders_effects(&order, args)
-        && hoisting::callee_allows_hoisting(func)
-    {
+    if hoisting::reorders_effects(&order, args) {
         hoisting::hoist(call, &order, sig);
         return Ok(Bound::Hoisted);
     }
@@ -172,13 +162,6 @@ pub(crate) fn bind(
     for from in order {
         if let Some(arg) = taken.get_mut(from).and_then(Option::take) {
             args.push(arg);
-        }
-    }
-    // The slots the caller filled were collected in declaration order, so a default
-    // belongs at its own declaration index once they are in place.
-    for (index, default) in defaults {
-        if index <= args.len() {
-            args.insert(index, default);
         }
     }
     labels.clear();

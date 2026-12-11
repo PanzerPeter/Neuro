@@ -145,7 +145,7 @@ impl TypeChecker {
         if self.temporary_views.is_empty() || !ty.is_some_and(|t| self.type_holds_reference(t)) {
             return;
         }
-        let parts: Vec<&Expr> = match expr {
+        let parts: Vec<&Expr> = match expr.resolved() {
             Expr::Paren(inner, _) => vec![inner.as_ref()],
             Expr::Call { args, .. } => args.iter().collect(),
             Expr::StructLiteral { fields, .. } | Expr::EnumStructLiteral { fields, .. } => {
@@ -300,16 +300,23 @@ impl TypeChecker {
                 span,
             } => self.check_cast_expr(expr, target_type, span),
 
-            // `arg_labels` is empty by the time the type checker runs: the
-            // argument-binding pass has permuted the arguments into the callee's
-            // declaration order and dropped the names, so a call is positional here.
+            // A function call's labels are gone by now: the argument-binding pass bound
+            // them. A method call's are bound here, once its receiver's type picks the
+            // method, and the positional form recorded for it is what is checked.
             Expr::Call {
                 func,
                 type_args,
                 args,
+                arg_labels,
                 span,
-                ..
             } => {
+                match self.bind_method_call(func, type_args, args, arg_labels, *span) {
+                    super::named_methods::MethodBinding::AsWritten => {}
+                    super::named_methods::MethodBinding::Bound(bound) => {
+                        return self.check_expr(bound, expected);
+                    }
+                    super::named_methods::MethodBinding::Refused => return Some(Type::Unknown),
+                }
                 if let Some(bound) = self.kernel_call_binding_temporaries(func, args, *span) {
                     return self.check_expr(&bound, expected);
                 }

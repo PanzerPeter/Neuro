@@ -356,7 +356,7 @@ mod tests {
                 func: var("make"),
                 type_args: vec![],
                 args: vec![],
-                arg_labels: vec![],
+                arg_labels: Default::default(),
                 span: Span::new(0, 1),
             }),
             index: Box::new(Expr::Literal(Literal::Integer(0, None), Span::new(0, 1))),

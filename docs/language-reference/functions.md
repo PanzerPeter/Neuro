@@ -144,7 +144,7 @@ Closures, the panic builtins, enum variants and newtype constructors declare no 
 | Two parameters of one function with the same call-site name (reported at the declaration) | `two parameters share the call-site name 'x'; a named argument must identify exactly one parameter` |
 | A label on a closure, panic builtin, enum variant or newtype constructor | `named arguments are not available here: 'panic' has no declared parameter names` |
 
-Arguments are bound to parameters before type checking, and are evaluated in the order they are written, exactly as a positional call evaluates them left to right. Naming them therefore changes which parameter each value reaches, never when it is computed:
+Arguments are evaluated in the order they are written, exactly as a positional call evaluates them left to right. Naming them therefore changes which parameter each value reaches, never when it is computed:
 
 ```neuro
 func bump(r: &mut i32) -> i32 { *r = *r + 1
@@ -162,9 +162,34 @@ func main() -> i32 {
 
 A call that only passes values costs nothing at runtime: it produces exactly the IR the equivalent positional call produces. A call that reorders arguments carrying effects binds each of them to a temporary first, which is one binding per argument and no other cost.
 
-### Limitation
+### Methods
 
-A method call is matched on the method name alone, because the receiver's type is not yet known when arguments are bound. If two different types declare a method of the same name with *different* parameter names, a named argument on that method is rejected with ``named arguments cannot be used with 'm': more than one type declares a method of that name with different parameter names, so `x:` does not identify one parameter``. Write the call positionally, or rename one of the methods. Positional calls are never affected.
+A method call binds its labels against the method its receiver's type selects, so two types may declare one method name with different parameter names:
+
+```neuro
+struct Rect { w: i32, h: i32 }
+struct Tile { side: i32 }
+
+impl Rect {
+    func area(&self, scale: i32, pad: i32) -> i32 { (self.w + pad) * (self.h + pad) * scale }
+}
+impl Tile {
+    func area(&self, pad: i32, scale: i32) -> i32 { (self.side + pad) * (self.side + pad) * scale }
+}
+
+func main() -> i32 {
+    val r = Rect { w: 2, h: 3 }
+    val t = Tile { side: 2 }
+    // Each `area` call binds `pad:` and `scale:` to its own type's parameters.
+    return r.area(pad: 1, scale: 2) - t.area(pad: 1, scale: 2)   // 24 - 18
+}
+```
+
+The receiver is evaluated first, then the arguments in the order they are written. That holds when the receiver is a call (`make().m(second: b(), first: a())` runs `make`, `b`, `a`) and when it indexes (`items[i].m(...)` checks `i` before any argument runs).
+
+When the receiver's type cannot say which method a call reaches, the labels must agree across every declaration of that name, or the call is rejected with ``named arguments cannot be used with 'm' here: more than one type declares a method of that name with different parameter names, and the receiver's type does not say which, so `x:` does not identify one parameter``. Write the call positionally there.
+
+A method that returns a borrow of its receiver cannot take named arguments in a different order from its declaration when the receiver is computed by a call, because the receiver is then released when the call ends. Bind the receiver to a variable first.
 
 ## Return Values
 

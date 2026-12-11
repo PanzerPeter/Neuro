@@ -339,8 +339,8 @@ func main() -> i32 {
     assert_exit("range_values_own_range.nr", source, 12);
 }
 
-/// The prelude's `step` shares its name with a program's own: a labelled call binds the
-/// program's labels, and a positional one reaches whichever method its receiver has.
+/// The prelude's `step` shares its name with a program's own: each call binds to the
+/// method its receiver's type has, the program's with its required labels.
 #[test]
 fn a_program_step_method_coexists_with_the_range_one() {
     let source = r#"
@@ -353,7 +353,7 @@ impl Acc {
 func main() -> i32 {
     mut acc = Acc { total: 1 }
     acc.step(times: 5, add: 8)
-    acc.step(1, 2)
+    acc.step(add: 1, times: 2)
     for x in (0..7).step(3) { acc.total += x }
     acc.total
 }

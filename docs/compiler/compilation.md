@@ -12,8 +12,8 @@ Every command runs the same front half in the same order, so none can skip a ste
 | 2 | [Lexical analysis](components/lexical-analysis.md) | `syntax_parsing::parse` | A token stream |
 | 3 | [Parsing](components/syntax-parsing.md) | `syntax_parsing::parse` | An AST for each file |
 | 4 | [Module resolution](components/module-resolution.md) | `module_resolution::resolve_program` | One flat item list covering every reachable module and the standard library. |
-| 5 | [Argument binding](components/argument-binding.md) | `argument_binding::bind_arguments` | The same list with each named call in declaration order and no labels |
-| 6 | [Semantic analysis](components/semantic-analysis.md) | `semantic_analysis::type_check` | A pass or the full set of type errors, plus lint warnings. The AST is not annotated. |
+| 5 | [Argument binding](components/argument-binding.md) | `argument_binding::bind_arguments` | The same list with each named function call in declaration order and no labels. Method calls keep theirs for stage 6. |
+| 6 | [Semantic analysis](components/semantic-analysis.md) | `semantic_analysis::type_check` | A pass or the full set of type errors, plus lint warnings. The AST is not annotated, except that each named method call records its bound form. |
 | 7 | [HIR lowering](components/hir-lowering.md) | `hir_lowering::lower_program` | Typed HIR (`neuro-hir`), where every expression carries its type and every tensor operation is outlined into a function of its own |
 | 8 | [MLIR bodies](components/mlir-backend.md) | `mlir_backend::lower_for_link`, and `lower_for_gpu` for GPU code | Bodies for the outlined tensor functions, passed to the LLVM backend as external bodies it links in place of its own. GPU bodies are built only for a program with a `@gpu` or `@kernel` function, or a tensor operation that follows its operands, for the `--gpu-arch` chip. |
 | 9 | [LLVM backend](components/llvm-backend.md) | `llvm_backend::compile_executable`, `compile` under `--emit obj`, or `compile_to_ir` under `--emit llvm-ir` | Object code, written to a temporary `.o` or `.obj` |

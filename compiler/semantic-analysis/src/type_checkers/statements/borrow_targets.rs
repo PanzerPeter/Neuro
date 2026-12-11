@@ -115,7 +115,7 @@ impl Carried {
 /// receiver's, by how the method takes it.
 pub(super) fn carried_by(checker: &TypeChecker, value: &Expr, ty: &Type) -> Carried {
     let mut carried = Carried::default();
-    match peel_parens(value) {
+    match peel_parens(value).resolved() {
         Expr::Call { func, args, .. } if matches!(ty, Type::Reference { .. }) => {
             let flow = checker.callee_flow(func);
             for (index, arg) in args.iter().enumerate() {
@@ -157,9 +157,11 @@ pub(super) fn tail_borrow_targets<'a>(
     followed: &mut Vec<&'a str>,
     carried: &mut Carried,
 ) {
-    let mut expr = expr;
+    // A bound method call is read in the positional form its arguments were bound into,
+    // where an argument's index is its parameter's.
+    let mut expr = expr.resolved();
     while let Expr::Paren(inner, _) = expr {
-        expr = inner;
+        expr = inner.resolved();
     }
     if let Some(target) = borrow_target_of(expr) {
         carried.places.push(target);

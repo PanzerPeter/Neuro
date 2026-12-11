@@ -116,6 +116,7 @@ mod move_semantics;
 mod multi_gpu;
 mod mutable_borrows;
 mod named_arguments;
+mod named_method_binding;
 mod nested_block_comments;
 mod nested_generics;
 mod newtype;

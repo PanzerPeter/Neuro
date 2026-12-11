@@ -267,6 +267,7 @@ impl TypeChecker {
     }
 
     fn check_escaping_borrows(&mut self, expr: &Expr, escape: Escape<'_>) {
+        let expr = expr.resolved();
         // A `.slice` view borrows its receiver exactly as `&receiver` does.
         if matches!(expr, Expr::Call { .. })
             && let Some((place, _)) = borrow_target_of(expr)

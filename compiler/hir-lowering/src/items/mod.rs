@@ -231,7 +231,7 @@ impl Lowerer {
             func: Box::new(func.clone()),
             type_args: Vec::new(),
             args: bound_args,
-            arg_labels: Vec::new(),
+            arg_labels: Default::default(),
             span,
         }));
         Some(Expr::Block { stmts, span })

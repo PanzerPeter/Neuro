@@ -86,7 +86,10 @@ func main() -> i32 {
     let path = test.write_source("one_instance.nr", source);
     let exe = test.compile(&path).expect("compiles");
     let output = std::process::Command::new(&exe).output().expect("runs");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "drop 1.5\nsum 5\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "drop 1.5\nsum 5\n"
+    );
     assert_eq!(output.status.code(), Some(10));
 }
 

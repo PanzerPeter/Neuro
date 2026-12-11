@@ -7,7 +7,7 @@ Semantic analysis type-checks the merged AST and enforces the language's static 
 
 ## Overview
 
-The checker validates types but does not annotate the tree. A successful run returns the lint warnings. A failed run returns every error it found, and the warnings are dropped. [HIR lowering](hir-lowering.md) re-derives each expression's type afterwards, so no later stage depends on this slice's `Type`.
+The checker validates types but does not annotate the tree. The one exception is a method call with named arguments: the checker binds it once the receiver's type is known and records the positional form on the call, which HIR lowering then lowers. A successful run returns the lint warnings. A failed run returns every error it found, and the warnings are dropped. [HIR lowering](hir-lowering.md) re-derives each expression's type afterwards, so no later stage depends on this slice's `Type`.
 
 ## Architecture
 

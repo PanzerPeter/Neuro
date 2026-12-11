@@ -38,7 +38,7 @@ pub(super) fn apply_stage(stage: Expr, value: Expr) -> Result<Expr, Span> {
         func,
         type_args,
         args: vec![value],
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         span,
     })
 }
@@ -87,7 +87,7 @@ pub(super) fn apply_composition(callee: Expr, value: Expr) -> Expr {
                 func: Box::new(other),
                 type_args: Vec::new(),
                 args: vec![value],
-                arg_labels: Vec::new(),
+                arg_labels: Default::default(),
                 span,
             }
         }

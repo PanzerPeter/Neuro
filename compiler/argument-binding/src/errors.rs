@@ -55,15 +55,6 @@ pub enum ArgumentError {
 
     #[error("named arguments are not available here: '{callee}' has no declared parameter names")]
     LabelsUnsupported { callee: String, span: Span },
-
-    #[error(
-        "named arguments cannot be used with '{callee}': more than one type declares a method of that name with different parameter names, so `{label}:` does not identify one parameter"
-    )]
-    AmbiguousMethodLabels {
-        callee: String,
-        label: String,
-        span: Span,
-    },
 }
 
 impl ArgumentError {
@@ -76,8 +67,7 @@ impl ArgumentError {
             | ArgumentError::MissingArgumentLabel { span, .. }
             | ArgumentError::ArgumentCountMismatch { span, .. }
             | ArgumentError::SuppressedLabel { span, .. }
-            | ArgumentError::LabelsUnsupported { span, .. }
-            | ArgumentError::AmbiguousMethodLabels { span, .. } => *span,
+            | ArgumentError::LabelsUnsupported { span, .. } => *span,
         }
     }
 }

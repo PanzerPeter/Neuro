@@ -28,7 +28,7 @@ Workspace layout (`compiler/`):
 | `lexical-analysis` | Tokenizer (logos) |
 | `syntax-parsing` | Pratt expression parser + statement parser |
 | `module-resolution` | Multi-file program loading |
-| `argument-binding` | Named/positional argument binding |
+| `argument-binding` | Named argument binding for function calls (methods bind in type checking) |
 | `semantic-analysis` | Type checking, scope resolution |
 | `hir-lowering` | AST → typed HIR |
 | `llvm-backend` | Codegen via inkwell (LLVM 23) |

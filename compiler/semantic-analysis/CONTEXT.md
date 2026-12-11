@@ -373,6 +373,32 @@ consults the enum's `impl_methods` first and falls through to the compiler-known
 `Result` surface for anything the impl does not declare; `Enum::name(args)` is an associated
 call when `Enum__name` is registered and a variant construction otherwise.
 
+**Named arguments on a method call are bound here** (`type_checkers/named_methods.rs`), because
+only the receiver's type says which method a call reaches, and two types may declare one
+method name with different parameter names. `MethodLabels` (built in `check_program`) holds
+each `impl` method's labels by its `impl_methods` key (`record_key`), the labels per method
+name when every declaration of it agrees (impls, traits, the prelude and the tensor builtins
+alike), the names some declaration requires a label on, and the tensor builtins' own labels
+and defaults. `bind_method_call` runs in the `Expr::Call` arm and records the call's
+positional form on its `CallLabels`; the arm then checks that form, and lowering lowers it.
+The form keeps the order the program wrote, receiver first, then the arguments left to right:
+- A pure place receiver is typed by a quiet probe (`receiver_type`, its diagnostics and moves
+  discarded), and its labels come from that type: an impl method, a trait method through a
+  bound or a `dyn`, a tensor builtin. An unknown type falls back to the agreed by-name labels;
+  a conflicting name is refused. The arguments are permuted in place, or bound to `__narg`
+  temporaries in source order when two with effects would swap.
+- A place that computes an index binds the index to a `__nrecv` temporary first, then binds
+  the call on the place that computes nothing.
+- A computed receiver (a call, say) keeps the call permuted in place when the agreed by-name
+  labels bind it and no effect moves. Otherwise it is bound to `{ mut __nself = recv;
+  __nself.m(...) }`, and the inner call is bound by its type. That receiver is then dropped at
+  the end of the block, not of the statement, so a method returning a borrow of it is refused.
+
+An all-positional call is bound only when its method name requires a label. A form the
+checker built is marked `CallLabels::positional()` and is never bound twice. Walkers that read
+a call's arguments by index (`borrow_targets.rs`, `scope_borrows.rs`, `returns.rs`,
+`propagate_temporary_view`) call `Expr::resolved()` first, so they see the bound form.
+
 An `impl` for a generic type that names the declaration's parameters in order
 (`impl<T> W<T>` for `struct W<T>`) covers every instance and is checked against the template.
 Any other argument list is a pattern (`impl Tr for W<i32>`, `impl<T> Pair<T, T>`,
@@ -1787,8 +1813,7 @@ arms' bindings take `Unknown` from the refused program instead of the enum's own
   are unnamed, a new extent not being the axis the old name documented. A `Param` extent has
   no element count, so `.reshape` / `.flatten` report `TensorShapeCastSymbolicExtent` inside a
   shape-generic definition while the two reordering methods still work. The label in
-  `.flatten(dims: ...)` is bound by the `argument-binding` slice, whose seeded builtin
-  signature is the one method entry it carries.
+  `.flatten(dims: ...)` is bound by the checker's named-method binding (`named_methods.rs`).
 - **Tensor reductions, in `type_checkers/tensor_reduce.rs`.** `.sum()`, `.mean()`,
   `.max()`, `.min()` and the positions `.argmax()` / `.argmin()` reach `check_tensor_reduce`
   from the builtin arm, matched on the REFERENT rather than on `recv`: a reduction reads the
@@ -1809,7 +1834,7 @@ arms' bindings take `Unknown` from the refused program instead of the enum's own
   `TensorReduceEmpty` rather than each inventing an identity. Every extent must be a number
   here: an extent parameter or a splice is reduced per instance, and a dynamic axis is reduced at
   run time, where its run length decides whether the reduction has a value. The `axis:` and
-  `keep:` labels are bound by the `argument-binding` slice's seeded builtin signatures.
+  `keep:` labels are bound by the checker's named-method binding (`named_methods.rs`).
 - **Element casts, `check_tensor_cast` in `type_checkers/expressions/builtins.rs`.**
   `t.cast::<U>()` reads its turbofish like `.to_checked` (`calls.rs` lists it among the methods
   that do) and answers `Tensor<U, S>`. It takes the receiver as a shape cast does: an owned one is
@@ -1823,8 +1848,8 @@ arms' bindings take `Unknown` from the refused program instead of the enum's own
   and accepts `&Tensor<T, S>`. `.sort` answers the receiver's own type, `.argsort` the same
   shape at `i32`, and `.topk` a `(values, indices)` tuple whose selected axis is `k` long and
   unnamed, a truncated axis no longer being the thing its name documented. The arguments
-  arrive in declaration order because `argument-binding` fills an omitted one from its
-  default. An all-positional call is left as written, so `.sort` / `.argsort` count their own
+  arrive in declaration order because the named-method binding fills an omitted one from
+  its default. An all-positional call is left as written, so `.sort` / `.argsort` count their own
   arguments (`ArgumentCountMismatch` past two). All of them are read as syntax rather than as values: an axis may be
   a dimension NAME, and `k:` and `descending:` decide the result's shape and the comparator
   before any element exists (`TensorSortArgNotConstant`). The element must be an integer or a

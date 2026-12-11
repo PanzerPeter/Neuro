@@ -78,6 +78,9 @@ pub(crate) struct TypeChecker {
     ///
     /// The mangled key follows the convention `StructName__methodName`.
     impl_methods: HashMap<String, HashMap<String, String>>,
+    /// The parameter names each method declares, which a call's named arguments bind to
+    /// once the receiver's type picks the method.
+    method_labels: named_methods::MethodLabels,
     /// Mangled keys of `&mut self` methods. Calling one takes an exclusive
     /// borrow of the receiver, so the receiver must be a mutable place and must not
     /// already be borrowed; checked at the call site like a `&mut place` borrow.
@@ -552,6 +555,7 @@ mod literals;
 mod loop_adapters;
 mod matches;
 mod moves;
+mod named_methods;
 mod numeric_bounds;
 pub(crate) mod operator_traits;
 mod os_intrinsics;
@@ -600,6 +604,7 @@ impl TypeChecker {
             hashable_structs: HashSet::new(),
             drop_structs: HashSet::new(),
             impl_methods: HashMap::new(),
+            method_labels: Default::default(),
             mut_self_methods: HashSet::new(),
             consuming_self_methods: HashSet::new(),
             generic_funcs: HashMap::new(),
@@ -1239,6 +1244,7 @@ impl TypeChecker {
         self.check_attribute_names(items);
         self.check_parameter_splices(items);
         self.library_modules = os_intrinsics::library_modules(items);
+        self.method_labels = named_methods::MethodLabels::collect(items);
 
         // Pass 0a: pre-register newtype NAMES so a newtype used as a struct
         // field, enum payload, or another newtype's inner resolves regardless of

@@ -36,6 +36,7 @@ basics/function_call.nr        8
 basics/greeting.nr             5
 basics/hello.nr                26
 basics/named_arguments.nr      40
+basics/named_method_arguments.nr 56
 basics/type_inference.nr       42
 basics/unit_tests.nr           10
 

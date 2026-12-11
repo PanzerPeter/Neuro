@@ -78,7 +78,7 @@ fn call_path(qualifier: &str, member: &str) -> Stmt {
         }),
         type_args: Vec::new(),
         args: Vec::new(),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         span: Span::new(0, 0),
     })
 }
@@ -89,7 +89,7 @@ fn call_bare(callee: &str) -> Stmt {
         func: Box::new(Expr::Identifier(ident(callee))),
         type_args: Vec::new(),
         args: Vec::new(),
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         span: Span::new(0, 0),
     })
 }

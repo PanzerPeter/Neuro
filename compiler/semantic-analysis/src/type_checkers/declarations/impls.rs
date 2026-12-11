@@ -191,6 +191,7 @@ impl TypeChecker {
             if let Some(own) = own_generics {
                 self.generic_methods.insert(mangled.clone(), own);
             }
+            self.method_labels.record_key(&mangled, &method.params);
             method_entries.push((method.name.name.clone(), mangled));
         }
 

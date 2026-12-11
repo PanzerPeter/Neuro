@@ -14,9 +14,6 @@ use crate::signatures::Signature;
 /// symbols, so a program cannot collide with one by accident.
 const TEMP_PREFIX: &str = "__narg";
 
-/// The prefix of a hoisted receiver index temporary: see [`hoist_receiver_indices`].
-const RECEIVER_PREFIX: &str = "__nrecv";
-
 /// Whether binding `args` in `order` would evaluate two effect-carrying arguments in an
 /// order the program can tell apart from the one it wrote.
 ///
@@ -43,38 +40,6 @@ fn is_inert(expr: &Expr) -> bool {
         Expr::Literal(_, _) | Expr::Path { .. } => true,
         Expr::Paren(inner, _) => is_inert(inner),
         Expr::Cast { expr, .. } => is_inert(expr),
-        _ => false,
-    }
-}
-
-/// Whether a call's callee can be left where it is while its arguments are hoisted ahead
-/// of it.
-///
-/// A free function and an associated function are named, not evaluated. A method's
-/// receiver *is* evaluated, and it runs before the arguments do: hoisting them ahead of
-/// an expression receiver would invert that pair to fix the argument pair, so a call with
-/// one keeps the binding it has today. A place receiver (`obj.m(...)`, `a.b.m(...)`)
-/// resolves to an address rather than a value, so nothing observable happens to it,
-/// once `hoist` has bound any index it computes (`arr[next()].m(...)`) ahead of the
-/// arguments.
-pub(crate) fn callee_allows_hoisting(func: &Expr) -> bool {
-    match func {
-        Expr::Identifier(_) | Expr::Path { .. } => true,
-        Expr::FieldAccess { object, .. } => is_place(object),
-        _ => false,
-    }
-}
-
-/// Whether an expression denotes a place (a variable, or a projection out of one) rather
-/// than a computed value.
-fn is_place(expr: &Expr) -> bool {
-    match expr {
-        Expr::Identifier(_) => true,
-        Expr::Paren(inner, _) => is_place(inner),
-        Expr::FieldAccess { object, .. }
-        | Expr::TupleIndex { object, .. }
-        | Expr::Index { object, .. } => is_place(object),
-        Expr::Deref { operand, .. } => is_place(operand),
         _ => false,
     }
 }
@@ -107,14 +72,11 @@ pub(crate) fn hoist(call: &mut Expr, order: &[usize], sig: &Signature) {
         slot_of_source[source] = slot;
     }
 
-    let mut func = func.clone();
+    let func = func.clone();
     let type_args = type_args.clone();
-    arg_labels.clear();
+    arg_labels.names.clear();
 
     let mut stmts: Vec<Stmt> = Vec::with_capacity(args.len() + 1);
-    if let Expr::FieldAccess { object, .. } = func.as_mut() {
-        hoist_receiver_indices(object, &mut stmts);
-    }
     let mut bound: Vec<Option<Expr>> = Vec::with_capacity(args.len());
     for (source, arg) in args.drain(..).enumerate() {
         if is_inert(&arg) {
@@ -144,7 +106,7 @@ pub(crate) fn hoist(call: &mut Expr, order: &[usize], sig: &Signature) {
         func,
         type_args,
         args: ordered,
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         span: call_span,
     }));
 
@@ -152,44 +114,6 @@ pub(crate) fn hoist(call: &mut Expr, order: &[usize], sig: &Signature) {
         stmts,
         span: call_span,
     };
-}
-
-/// Bind each index a place receiver computes to a temporary, in the order the receiver
-/// evaluates them, and index through the temporary instead.
-///
-/// The receiver runs before the arguments, so an index with an effect
-/// (`arr[next()].m(b: f(), a: g())`) must too. Left in the trailing call it would run
-/// after every hoisted argument, and the walk, which does not revisit that call, would
-/// never bind a labelled call inside it. An inert index and a variable read stay put:
-/// the index is an integer, and reading one is not an effect.
-fn hoist_receiver_indices(place: &mut Expr, stmts: &mut Vec<Stmt>) {
-    match place {
-        Expr::Paren(inner, _) => hoist_receiver_indices(inner, stmts),
-        Expr::FieldAccess { object, .. } | Expr::TupleIndex { object, .. } => {
-            hoist_receiver_indices(object, stmts);
-        }
-        Expr::Deref { operand, .. } => hoist_receiver_indices(operand, stmts),
-        Expr::Index { object, index, .. } => {
-            hoist_receiver_indices(object, stmts);
-            if is_inert(index) || matches!(index.as_ref(), Expr::Identifier(_)) {
-                return;
-            }
-            let span = index.span();
-            let name = Identifier {
-                name: format!("{RECEIVER_PREFIX}{}", stmts.len()),
-                span,
-            };
-            let init = std::mem::replace(index.as_mut(), Expr::Identifier(name.clone()));
-            stmts.push(Stmt::VarDecl {
-                ty: None,
-                init: Some(init),
-                mutable: false,
-                span,
-                name,
-            });
-        }
-        _ => {}
-    }
 }
 
 /// The name of the temporary holding the argument written at `source`.

@@ -1,5 +1,6 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::fmt;
+use std::rc::Rc;
 
 use shared_types::{FormatSpec, Identifier, Literal, Span};
 
@@ -36,16 +37,9 @@ pub enum Expr {
         /// callee's generic parameter list.
         type_args: Vec<GenericArg>,
         args: Vec<Expr>,
-        /// The call-site names of named arguments, one entry per argument,
-        /// or empty when nothing was named, which is every call in a program that does
-        /// not use the feature.
-        ///
-        /// A label is surface syntax with no meaning of its own: matching one against a
-        /// parameter needs the callee, which the parser does not know. The
-        /// `argument-binding` pass permutes `args` into the callee's declaration order
-        /// and empties this, so type checking, HIR lowering, and the backends only ever
-        /// see the positional call, which is why a named argument costs nothing.
-        arg_labels: Vec<Option<Identifier>>,
+        /// The call-site names of named arguments, and, for a method call, the
+        /// positional call the type checker bound them into. See [`CallLabels`].
+        arg_labels: CallLabels,
         span: Span,
     },
     Unary {
@@ -303,6 +297,76 @@ pub enum InterpPart {
     },
 }
 
+/// The call-site names of a call's arguments, one entry per argument, or empty when
+/// nothing was named, which is every call in a program that does not use the feature.
+///
+/// A label is surface syntax with no meaning of its own: matching one against a parameter
+/// needs the callee. A free or associated function is named by its call, so the
+/// `argument-binding` pass permutes `args` into declaration order and empties the names
+/// before type checking. A method is picked by its receiver's type, which only the body
+/// check knows, so the checker binds a method call and records the result here: the call
+/// with its arguments in declaration order, or a block that evaluates them in source order
+/// first. Lowering lowers the recorded form, and a pass that reads arguments by position
+/// reads it through [`Expr::resolved`].
+///
+/// The record is shared by clones of the node (`Rc`), since the checker checks a copy of
+/// some calls (a kernel call's bound arguments) that lowering reaches through the
+/// original. `argument-binding` gives every labelled method call a cell of its own first,
+/// so the copies of a trait's default body in each `impl` stay independent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallLabels {
+    pub names: Vec<Option<Identifier>>,
+    bound: Rc<OnceCell<Expr>>,
+    /// Set on the positional call the checker binds a labelled one into: its arguments
+    /// already sit in declaration order, so it is not matched against the labels again.
+    positional: bool,
+}
+
+impl CallLabels {
+    /// The labels a call was written with.
+    pub fn new(names: Vec<Option<Identifier>>) -> Self {
+        Self {
+            names,
+            bound: Rc::default(),
+            positional: false,
+        }
+    }
+
+    /// The labels of a call the checker produced with its arguments in declaration order.
+    pub fn positional() -> Self {
+        Self {
+            positional: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this is a call the checker produced in declaration order.
+    pub fn is_positional(&self) -> bool {
+        self.positional
+    }
+
+    /// Whether the call named nothing.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The positional form the checker bound the call into, once it has.
+    pub fn bound(&self) -> Option<&Expr> {
+        self.bound.get()
+    }
+
+    /// Record the positional form. The first record stands: a node checked twice binds
+    /// to the same callee both times.
+    pub fn record(&self, bound: Expr) {
+        let _ = self.bound.set(bound);
+    }
+
+    /// Stop sharing the record with the node this one was cloned from.
+    pub fn detach(&mut self) {
+        self.bound = Rc::default();
+    }
+}
+
 /// Which captures a closure literal takes by value: all of them under `move`, otherwise
 /// the ones its body moves out and every `Fn` value it only reads.
 ///
@@ -524,6 +588,19 @@ impl Pattern {
 }
 
 impl Expr {
+    /// This expression with a bound method call replaced by the positional form the checker
+    /// recorded for it (see [`CallLabels`]), so a reader that pairs arguments with
+    /// parameters by position pairs the right ones. Any other expression is itself.
+    pub fn resolved(&self) -> &Expr {
+        match self {
+            Expr::Call { arg_labels, .. } => match arg_labels.bound() {
+                Some(bound) => bound.resolved(),
+                None => self,
+            },
+            _ => self,
+        }
+    }
+
     /// Get the span of this expression
     pub fn span(&self) -> Span {
         match self {

@@ -11,6 +11,30 @@ means.
 
 ## [Unreleased]
 
+## [5.79.0] - 2026-12-11
+
+### Added
+
+- Named arguments on a method call bind by the receiver's type, so two types may declare one
+  method name with different parameter names: `rect.area(pad: 1, scale: 2)` and
+  `tile.area(pad: 1, scale: 2)` each reach their own type's parameters, and a call through a
+  bound `T: Trait` or a `dyn Trait` uses the trait's. Before, such a named call was rejected.
+  Example: `examples/basics/named_method_arguments.nr`.
+
+### Changed
+
+- A method whose parameter is declared with a required external label must be called with that
+  label, the prelude's method names included. A positional call to one used to slip through when
+  a prelude method shared its name.
+
+### Fixed
+
+- A named method call runs its receiver first, then its arguments in the order they are written:
+  `mk().m(second: b(), first: a())` runs `mk`, `b`, `a` (it ran `a` before `b`), and
+  `items[i].m(...)` checks `i` against the bounds before any argument runs.
+- CI: the Linux job drops the Microsoft apt source before `apt-get update`, which failed on its
+  403 answer; a Windows test compared stdout without normalizing CRLF line endings.
+
 ## [5.78.0] - 2026-12-11
 
 ### Added

@@ -108,7 +108,7 @@ impl Parser {
             }),
             type_args: Vec::new(),
             args: Vec::new(),
-            arg_labels: Vec::new(),
+            arg_labels: Default::default(),
             span,
         })
     }

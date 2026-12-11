@@ -2,57 +2,22 @@
 
 use std::collections::HashMap;
 
-use ast_types::{
-    Expr, GenericArg, GenericParam, ImplDef, Item, PRELUDE_MODULE, Parameter, TraitDef, Type,
-};
-use shared_types::{Literal, Span};
+use ast_types::{GenericArg, GenericParam, ImplDef, Item, Parameter, Type};
 
-/// The label `.sum` / `.mean` / `.max` / `.min` take their reduction axis under, and
-/// `.sort` / `.argsort` / `.topk` their sorted axis.
+/// The label `Tensor::concat` / `Tensor::stack` take their axis under.
 const AXIS_LABEL: &str = "axis";
 
 /// The run-time extents of a tensor constructor's open axes: `zeros(dims: [n])`.
 const DIMS_LABEL: &str = "dims";
 
-/// The label `.sort` / `.argsort` take their direction under.
-const DESCENDING_LABEL: &str = "descending";
-
-/// The label a reduction along an axis keeps that axis at extent 1 under.
-const KEEP_LABEL: &str = "keep";
-
-/// The label `.split_at` takes the position it splits at under.
-const AT_LABEL: &str = "at";
-
-/// The label `.topk` takes its selection width under.
-const K_LABEL: &str = "k";
-
-/// One optionally-named builtin parameter, with the expression bound when a call leaves
-/// it out.
-fn optional(label: &str, default: Option<Expr>) -> ParamBinding {
+/// One optionally-named builtin parameter.
+fn optional(label: &str) -> ParamBinding {
     ParamBinding {
         name: Some(label.to_string()),
         internal: label.to_string(),
         required: false,
         ty: None,
-        default,
     }
-}
-
-/// The default `axis:` of the order-based selections: `-1`, the last axis, which is how
-/// the specification spells "along the row".
-fn last_axis() -> Expr {
-    let span = Span::new(0, 0);
-    Expr::Unary {
-        op: ast_types::UnaryOp::Negate,
-        operand: Box::new(Expr::Literal(Literal::Integer(1, None), span)),
-        span,
-    }
-}
-
-/// The default `false` of `.sort` / `.argsort`'s `descending:` (ascending order) and of a
-/// reduction's `keep:` (the reduced axis is dropped).
-fn literal_false() -> Expr {
-    Expr::Literal(Literal::Boolean(false), Span::new(0, 0))
 }
 
 /// What one parameter accepts at a call site.
@@ -71,10 +36,6 @@ pub(crate) struct ParamBinding {
     /// argument to, so the argument is still typed by its parameter rather than by
     /// itself. `None` leaves the temporary to inference, which is always sound.
     pub(crate) ty: Option<Type>,
-    /// The expression bound when a call omits this parameter, for the compiler-known
-    /// methods whose specification gives one. A declared function has none: the language
-    /// has no default-argument syntax, so only the builtins seeded below carry these.
-    pub(crate) default: Option<Expr>,
 }
 
 /// A callee's parameters in declaration order: the order arguments are bound into.
@@ -93,24 +54,9 @@ impl Signature {
                     internal: p.name.name.clone(),
                     required: p.label.is_required(),
                     ty: annotatable_type(&p.ty, generics),
-                    default: None,
                 })
                 .collect(),
         }
-    }
-
-    /// The same signature with every parameter type dropped.
-    ///
-    /// A method is matched by name across every `impl` and `trait` declaring it, and two
-    /// declarations that agree on their parameter *names* need not agree on their types.
-    /// Keeping the types would either make such a pair disagree (rejecting a named
-    /// argument that binds correctly today) or annotate a temporary with the wrong
-    /// type, so a method signature carries none.
-    fn without_types(mut self) -> Self {
-        for param in &mut self.params {
-            param.ty = None;
-        }
-        self
     }
 
     /// Whether any parameter must be named, which is what forces an all-positional
@@ -124,13 +70,6 @@ impl Signature {
         self.params
             .iter()
             .position(|p| p.name.as_deref() == Some(label))
-    }
-
-    /// Whether any parameter can be left out of a labelled call and filled in from its
-    /// specified default, which is what lets a builtin be called with one of its two
-    /// labels rather than both.
-    pub(crate) fn has_defaults(&self) -> bool {
-        self.params.iter().any(|p| p.default.is_some()) || self.omittable(self.params.len())
     }
 
     /// Whether the parameter at `index` may be left out with no value in its place: a
@@ -153,46 +92,12 @@ impl Signature {
     }
 }
 
-/// What is known about an instance method reached by name alone.
-///
-/// A receiver's type is not available before type checking, so a method call is matched
-/// on the method name across every `impl` and `trait` in the program. That is exact
-/// while one set of parameter names answers to the name, and deliberately gives up
-/// otherwise rather than guessing at a receiver.
-#[derive(Debug, Clone, PartialEq)]
-enum MethodEntry {
-    Agreed(Signature),
-    Conflicting,
-    /// The program's methods agree on the name and a prelude method disagrees with them. A
-    /// labelled call binds against the program's names, which displace the prelude's as a
-    /// program declaration does; a positional call is left alone, since it may be the
-    /// prelude method's.
-    OverPrelude(Signature),
-}
-
-/// Every call-site naming rule the program declares, indexed the three ways a call can
-/// name its callee.
+/// Every call-site naming rule the program declares for a callee a call names: a free
+/// function, or an associated function by its type's path.
 #[derive(Debug, Default)]
 pub(crate) struct SignatureTable {
     functions: HashMap<String, Signature>,
     assoc: HashMap<(String, String), Signature>,
-    methods: HashMap<String, MethodEntry>,
-    /// The prelude's instance methods, recorded after the program's own: the prelude
-    /// declares `step` on its ranges, and a program's `step(add:, times:)` keeps its labels.
-    prelude_methods: Vec<(String, Signature)>,
-}
-
-/// What a lookup found for a call site.
-pub(crate) enum Lookup<'a> {
-    /// The callee's parameters are known.
-    Known(&'a Signature),
-    /// Nothing in the program declares parameter names under this callee: a closure,
-    /// a builtin, an enum variant, a newtype constructor.
-    Unknown,
-    /// Several methods answer to the name with different parameter names.
-    Ambiguous,
-    /// The program's own parameter names, binding a labelled call only.
-    LabelsOnly(&'a Signature),
 }
 
 impl SignatureTable {
@@ -202,17 +107,6 @@ impl SignatureTable {
         // A program's own declarations are collected second so one that declares its
         // own `Tensor` overwrites the builtin entry rather than fighting it.
         table.collect(items);
-        let taken: Vec<String> = table.methods.keys().cloned().collect();
-        for (name, sig) in std::mem::take(&mut table.prelude_methods) {
-            if !taken.contains(&name) {
-                table.record_method(&name, sig);
-            } else if let Some(MethodEntry::Agreed(own)) = table.methods.get(&name)
-                && *own != sig
-            {
-                let own = own.clone();
-                table.methods.insert(name, MethodEntry::OverPrelude(own));
-            }
-        }
         table
     }
 
@@ -232,16 +126,9 @@ impl SignatureTable {
                 internal: "rng".to_string(),
                 required: false,
                 ty: None,
-                default: None,
             })
-            .chain(labels.into_iter().map(|name| ParamBinding {
-                name: Some(name.to_string()),
-                internal: name.to_string(),
-                required: false,
-                ty: None,
-                default: None,
-            }))
-            .chain(std::iter::once(optional(DIMS_LABEL, None)))
+            .chain(labels.into_iter().map(optional))
+            .chain(std::iter::once(optional(DIMS_LABEL)))
             .collect();
             self.assoc.insert(
                 ("Tensor".to_string(), constructor.to_string()),
@@ -254,7 +141,7 @@ impl SignatureTable {
             self.assoc.insert(
                 ("Tensor".to_string(), constructor.to_string()),
                 Signature {
-                    params: vec![optional(DIMS_LABEL, None)],
+                    params: vec![optional(DIMS_LABEL)],
                 },
             );
         }
@@ -270,112 +157,12 @@ impl SignatureTable {
                             internal: "parts".to_string(),
                             required: false,
                             ty: None,
-                            default: None,
                         },
-                        optional(AXIS_LABEL, None),
+                        optional(AXIS_LABEL),
                     ],
                 },
             );
         }
-        // `tensor.flatten(dims: [...])` is compiler-known too, and is the one builtin
-        // *method* spelled with a label. It goes through `record_method` rather than a
-        // direct insert so a program declaring its own `flatten` with different
-        // parameter names is reported as the ambiguity it is, instead of silently
-        // binding against this entry.
-        self.record_method(
-            "flatten",
-            Signature {
-                params: vec![ParamBinding {
-                    name: Some("dims".to_string()),
-                    internal: "dims".to_string(),
-                    required: false,
-                    ty: None,
-                    default: None,
-                }],
-            },
-        );
-        // The four tensor reductions take their axis under a label in the
-        // specification (`matrix.sum(axis: 1)`), and are compiler-known for the same
-        // reason `flatten` is. `keep:` defaults to `false`; `axis:` has no default, so a
-        // `keep:` written without it is reported as the missing `axis:` it is.
-        for reduction in ["sum", "mean", "max", "min"] {
-            self.record_method(
-                reduction,
-                Signature {
-                    params: vec![
-                        optional(AXIS_LABEL, None),
-                        optional(KEEP_LABEL, Some(literal_false())),
-                    ],
-                },
-            );
-        }
-        // `.argmax` / `.argmin` take only an axis, which the type checker requires.
-        for position in ["argmax", "argmin"] {
-            self.record_method(
-                position,
-                Signature {
-                    params: vec![optional(AXIS_LABEL, None)],
-                },
-            );
-        }
-        // `.gather(ids, axis: 0)`: the index tensor positionally, the axis under its label,
-        // along the leading axis when the call names none.
-        self.record_method(
-            "gather",
-            Signature {
-                params: vec![
-                    ParamBinding {
-                        name: None,
-                        internal: "ids".to_string(),
-                        required: false,
-                        ty: None,
-                        default: None,
-                    },
-                    optional(
-                        AXIS_LABEL,
-                        Some(Expr::Literal(Literal::Integer(0, None), Span::new(0, 0))),
-                    ),
-                ],
-            },
-        );
-        // `.split_at(axis:, at:)`: both are constants the type checker requires.
-        self.record_method(
-            "split_at",
-            Signature {
-                params: vec![optional(AXIS_LABEL, None), optional(AT_LABEL, None)],
-            },
-        );
-        // The order-based selections take two labels each, and the specification spells
-        // calls that give only one of them (`.argsort(axis: -1)`, `.topk(k: 5)`). The
-        // omitted one is filled from the default recorded here, so the type checker only
-        // ever sees the complete argument list in declaration order and never has to
-        // rediscover which label was written.
-        for selection in ["sort", "argsort"] {
-            self.record_method(
-                selection,
-                Signature {
-                    params: vec![
-                        optional(AXIS_LABEL, Some(last_axis())),
-                        optional(DESCENDING_LABEL, Some(literal_false())),
-                    ],
-                },
-            );
-        }
-        self.record_method(
-            "topk",
-            Signature {
-                params: vec![
-                    ParamBinding {
-                        name: Some(K_LABEL.to_string()),
-                        internal: K_LABEL.to_string(),
-                        required: true,
-                        ty: None,
-                        default: None,
-                    },
-                    optional(AXIS_LABEL, Some(last_axis())),
-                ],
-            },
-        );
     }
 
     fn collect(&mut self, items: &[Item]) {
@@ -388,7 +175,6 @@ impl SignatureTable {
                     );
                 }
                 Item::Impl(def) => self.collect_impl(def),
-                Item::Trait(def) => self.collect_trait(def),
                 // Inline blocks are lifted into the flat item list before this pass runs;
                 // descending anyway keeps the table correct for any caller that has not.
                 Item::Module(def) => self.collect(&def.items),
@@ -399,66 +185,20 @@ impl SignatureTable {
 
     fn collect_impl(&mut self, def: &ImplDef) {
         for method in &def.methods {
-            let sig = Signature::from_params(&method.params, &def.generics);
-            match method.self_param {
-                None => {
-                    self.assoc
-                        .insert((def.type_name.name.clone(), method.name.name.clone()), sig);
-                }
-                Some(_) if def.module == PRELUDE_MODULE => self
-                    .prelude_methods
-                    .push((method.name.name.clone(), sig.without_types())),
-                Some(_) => self.record_method(&method.name.name, sig.without_types()),
+            if method.self_param.is_none() {
+                let sig = Signature::from_params(&method.params, &def.generics);
+                self.assoc
+                    .insert((def.type_name.name.clone(), method.name.name.clone()), sig);
             }
         }
     }
 
-    fn collect_trait(&mut self, def: &TraitDef) {
-        for method in &def.methods {
-            if method.self_param.is_some() {
-                self.record_method(
-                    &method.name.name,
-                    Signature::from_params(&method.params, &[]).without_types(),
-                );
-            }
-        }
+    pub(crate) fn function(&self, name: &str) -> Option<&Signature> {
+        self.functions.get(name)
     }
 
-    fn record_method(&mut self, name: &str, sig: Signature) {
-        match self.methods.get(name) {
-            None => {
-                self.methods
-                    .insert(name.to_string(), MethodEntry::Agreed(sig));
-            }
-            Some(MethodEntry::Agreed(existing)) if *existing == sig => {}
-            Some(_) => {
-                self.methods
-                    .insert(name.to_string(), MethodEntry::Conflicting);
-            }
-        }
-    }
-
-    pub(crate) fn function(&self, name: &str) -> Lookup<'_> {
-        match self.functions.get(name) {
-            Some(sig) => Lookup::Known(sig),
-            None => Lookup::Unknown,
-        }
-    }
-
-    pub(crate) fn assoc_function(&self, type_name: &str, member: &str) -> Lookup<'_> {
-        match self.assoc.get(&(type_name.to_string(), member.to_string())) {
-            Some(sig) => Lookup::Known(sig),
-            None => Lookup::Unknown,
-        }
-    }
-
-    pub(crate) fn method(&self, name: &str) -> Lookup<'_> {
-        match self.methods.get(name) {
-            Some(MethodEntry::Agreed(sig)) => Lookup::Known(sig),
-            Some(MethodEntry::Conflicting) => Lookup::Ambiguous,
-            Some(MethodEntry::OverPrelude(sig)) => Lookup::LabelsOnly(sig),
-            None => Lookup::Unknown,
-        }
+    pub(crate) fn assoc_function(&self, type_name: &str, member: &str) -> Option<&Signature> {
+        self.assoc.get(&(type_name.to_string(), member.to_string()))
     }
 }
 

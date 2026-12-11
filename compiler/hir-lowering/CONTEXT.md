@@ -1126,11 +1126,12 @@ compiler bug, not a diagnostic.
   hole's own expression decides its type, and the rendering follows from that.
 
 ### Two guards against a wrong program
-- **A surviving argument label is refused.** Lowering rejects an `Expr::Call` whose `arg_labels`
-  is non-empty. Every label is bound to a parameter by `argument-binding` before type checking;
-  one surviving to here would mean that pass never reached the call, and the arguments would then
-  lower in the order they were *written* rather than the callee's: a wrong program rather than a
-  failed build. The check costs one `is_empty` per call.
+- **A labelled call lowers the form the checker recorded, or is refused.** A function call's
+  labels are emptied by `argument-binding`. A method call's survive to here, and the type
+  checker has recorded its positional form on them (`CallLabels::bound`), a permuted call or a
+  block of source-order temporaries; lowering lowers that form instead of the call. A labelled
+  call with no record is `Malformed`: neither pass reached it, and lowering its arguments in
+  the order they were *written* would build a wrong program rather than fail the build.
 - **An operand the backend cannot lower is refused** (`LoweringError::UnsupportedOperand`,
   BUG-015). `binary_result_type` (`expressions/coercion.rs`) asks `has_operator_lowering` whether
   the operand type has an instruction sequence: the scalars, `string`, a `&string` slice, and a

@@ -378,7 +378,7 @@ impl Lowerer {
                     })
                 })
                 .collect(),
-            arg_labels: Vec::new(),
+            arg_labels: Default::default(),
             span,
         };
         self.lift_capture_free(params, &body, span)

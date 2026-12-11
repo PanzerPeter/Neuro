@@ -514,7 +514,7 @@ fn provided_comparison(name: &str, rhs: &Identifier, span: Span) -> Expr {
         }),
         type_args: Vec::new(),
         args: vec![Expr::Identifier(rhs.clone())],
-        arg_labels: Vec::new(),
+        arg_labels: Default::default(),
         span,
     };
     let not = |operand: Expr| Expr::Unary {

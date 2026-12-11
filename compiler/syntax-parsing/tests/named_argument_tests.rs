@@ -99,6 +99,7 @@ fn a_call_records_the_label_of_each_named_argument() {
     };
     assert_eq!(args.len(), 3);
     let written: Vec<Option<&str>> = arg_labels
+        .names
         .iter()
         .map(|l| l.as_ref().map(|i| i.name.as_str()))
         .collect();
@@ -133,7 +134,7 @@ fn a_named_argument_may_be_an_arbitrary_expression() {
     else {
         panic!("expected a call expression");
     };
-    assert_eq!(arg_labels.len(), 1);
+    assert_eq!(arg_labels.names.len(), 1);
     assert!(matches!(args[0], Expr::Binary { .. }));
 }
 

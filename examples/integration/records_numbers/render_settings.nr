@@ -1,5 +1,6 @@
 // A render pipeline configured by named arguments. Integration example: named
-// arguments with external labels and a positional-only `_` parameter, format specs, a
+// arguments with external labels and a positional-only `_` parameter, two types declaring
+// `scale` under different labels, format specs, a
 // triple-quoted block with dedent, a struct with `&self` and `&mut self` methods, an enum
 // with a payload, `Option` from the prelude, and a `for` over an array. Each named call
 // writes its arguments in a different order from the declaration, so the output is correct
@@ -43,6 +44,29 @@ impl Frame {
     func label(&self) -> string {
         return "{self.width:>4}x{self.height:>4}"
     }
+}
+
+// `Crop` declares `scale` too, with its own labels in its own order. Each call binds its
+// labels by its receiver's type.
+struct Crop {
+    side: i32
+}
+
+impl Crop {
+    func scale(&self, max cap: i32, by factor: i32) -> i32 {
+        val side = self.side * factor
+        if side > cap { cap } else { side }
+    }
+}
+
+func crop_of(frame: Frame) -> Crop {
+    println("crop of {frame.label()}")
+    return Crop { side: frame.width }
+}
+
+func traced(name: string, value: i32) -> i32 {
+    println("{name} = {value}")
+    return value
 }
 
 /* The budget rule is deliberately asymmetric, so a wrongly ordered call is
@@ -133,6 +157,12 @@ func main() -> i32 {
     // thumb is 180 px, so the very first frame is already over the 120 budget.
     if over_index != 0 { return 4 }
     if matched != 3 { return 5 }
+
+    // The receiver is built first, then `by:` and `max:` in the order they are written.
+    // hero is 12 wide, so 12 * 2 = 24 is capped at 20.
+    val crop_side = crop_of(hero).scale(by: traced("by", 2), max: traced("max", 20))
+    println("crop side = {crop_side}")
+    if crop_side != 20 { return 7 }
 
     val summary = "{matched} checks, {over_index} first over"
     println(summary)
