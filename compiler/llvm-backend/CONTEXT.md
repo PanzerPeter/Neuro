@@ -903,6 +903,18 @@ library into a module that declares any of its symbols, internal and `alwaysinli
 each at the library's symbol and refuses an overload it has no form of (a vector), then links the
 library into the body before its `-O2` run, so the calls inline before the loops vectorize.
 
+**Multiply-add without FMA.** A contraction step is `llvm.fma`, which LLVM lowers to one `fmaf` /
+`fma` library call per lane on a CPU without the instruction (`--target-cpu generic` on x86-64),
+and the loop around it stops vectorizing. `host_math::expand_fused_multiply_add` replaces every
+`llvm.fma.f32` and `llvm.fma.v<N>f32` declaration with an internal `alwaysinline`
+`__neuro_fma_f32` / `__neuro_fma_v<N>f32` when `TargetCpu::has_fma` is false (x86-64 without
+`fma`; every other host has it). The body computes the exact product in `f64`, adds the
+accumulator rounded to odd (TwoSum recovers the error; the overshoot test is `s * e < 0`, since
+SSE2 has no 64-bit compare and no step can underflow) and rounds to `f32` once: the hardware's
+bits for every input, checked against `vfmadd` on 400 million random and edge cases. It runs on
+the final module after `link_host_math`, and on a host body before its `-O2` run, so the loops
+still vectorize. An `f64` step keeps the library call.
+
 A `&Tensor` is the address of a cell holding the handle. `codegen_reference` lends a tensor place
 (a field, an element, a newtype's `.0`) through the slot `held_place_ptr` finds, which already holds
 the handle, so a reference a `&self` method returns into `self` still points at the caller's value.

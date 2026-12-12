@@ -412,6 +412,12 @@ impl TargetCpu {
         &self.features
     }
 
+    /// Whether the CPU fuses a multiply and an add in one instruction. Every AArch64 and
+    /// RISC-V application core does; an x86-64 one only from the `fma` feature on.
+    pub(crate) fn has_fma(&self) -> bool {
+        !cfg!(target_arch = "x86_64") || self.has("fma")
+    }
+
     fn has(&self, feature: &str) -> bool {
         self.required.contains(&feature)
     }

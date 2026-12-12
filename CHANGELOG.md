@@ -11,6 +11,22 @@ means.
 
 ## [Unreleased]
 
+## [5.81.2] - 2026-12-12
+
+### Fixed
+
+- An `f32` contraction built for a CPU without FMA (`--target-cpu generic` on x86-64) called the
+  C library's `fmaf` once per step and lost its vectorization, so `matmul` took 73 ms (BUG-189).
+  Each step is now an exact inline form: the product in `f64`, the sum rounded to odd, one final
+  rounding to `f32`. The bits are still the fused ones, checked against the hardware instruction
+  on 400 million inputs, and the step vectorizes on SSE2. An `f64` step still calls the library.
+
+### Changed
+
+- The benchmark harness builds Neuro, C++ and Rust for `x86-64-v3`, the CPU `neuroc` targets by
+  default, instead of the generic one, and builds C++ with `-ffp-contract=off`. The `matmul` row
+  is 2.8 ms against 3.0 ms for C++ and 3.1 ms for Rust.
+
 ## [5.81.1] - 2026-12-12
 
 ### Fixed

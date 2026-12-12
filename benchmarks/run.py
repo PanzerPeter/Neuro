@@ -29,6 +29,7 @@ a note rather than failing the run, as is a `gpu_*` benchmark when neuroc cannot
 """
 
 import argparse
+import platform
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,12 @@ BUILD = Path(__file__).resolve().parent / "build"
 # The minimum of several runs, not the mean: the fastest observed time is the
 # one least polluted by scheduling noise, and noise only ever adds.
 DEFAULT_REPS = 5
+
+# The CPU every compiled row targets: neuroc's own default on x86-64, named for C++ and Rust
+# too, so all three may use the same instructions (AVX2, FMA) and none `-march=native`.
+# Elsewhere each compiler's generic CPU.
+X86_64 = platform.machine().lower() in ("x86_64", "amd64")
+TARGET_CPU = "x86-64-v3" if X86_64 else "generic"
 
 
 def neuroc() -> Path | None:
@@ -66,7 +73,7 @@ def build_neuro(name: str, level: int) -> tuple[str, Path] | None:
     if compiler is None:
         return None
     out = BUILD / f"{name}.neuro.O{level}"
-    result = run([str(compiler), "compile", str(PROGRAMS / f"{name}.nr"), "-O", str(level), "--target-cpu", "generic", "-o", str(out)])
+    result = run([str(compiler), "compile", str(PROGRAMS / f"{name}.nr"), "-O", str(level), "--target-cpu", TARGET_CPU, "-o", str(out)])
     if result.returncode != 0:
         print(f"  ! neuroc -O{level} failed: {result.stderr.strip().splitlines()[-1:]}")
         return None
@@ -74,18 +81,19 @@ def build_neuro(name: str, level: int) -> tuple[str, Path] | None:
 
 
 def build_native(name: str, ext: str, level: int) -> tuple[str, Path] | None:
-    """C++ or Rust at `-O{level}`, the same LLVM pipeline level Neuro is built at. Both
-    target the generic CPU, as neuroc is told to: no `-march=native` on either side."""
+    """C++ or Rust at `-O{level}`, the same LLVM pipeline level Neuro is built at, for
+    `TARGET_CPU`. C++ is told not to fuse `a * b + c`, which Neuro and Rust never do."""
     source = PROGRAMS / f"{name}.{ext}"
     if not source.exists():
         return None
     out = BUILD / f"{name}.{ext}.O{level}"
     if ext == "cpp":
         compiler = cxx()
-        cmd = [compiler, f"-O{level}", str(source), "-o", str(out)] if compiler else None
+        march = [f"-march={TARGET_CPU}"] if X86_64 else []
+        cmd = [compiler, f"-O{level}", *march, "-ffp-contract=off", str(source), "-o", str(out)] if compiler else None
     else:
         compiler = "rustc" if shutil.which("rustc") else None
-        cmd = ["rustc", "--edition", "2024", "-C", f"opt-level={level}", str(source), "-o", str(out)]
+        cmd = ["rustc", "--edition", "2024", "-C", f"opt-level={level}", "-C", f"target-cpu={TARGET_CPU}", str(source), "-o", str(out)]
     if compiler is None:
         print(f"  ({ext} compiler not found, skipping its rows)")
         return None

@@ -146,6 +146,121 @@ pub(crate) fn link_host_math<'ctx>(
     Ok(())
 }
 
+/// Replace every `f32` fused multiply-add (`llvm.fma.f32`, `llvm.fma.v4f32`) with an exact
+/// inline form when `cpu` has no FMA instruction, which LLVM would otherwise lower to one
+/// `fmaf` library call per lane: a contraction step on baseline x86-64 then costs a call and
+/// its loop no longer vectorizes. `f64` steps are left to the library's `fma`.
+///
+/// The form computes in `f64`. The product of two `f32` values is exact there; the sum with
+/// the accumulator is rounded to odd (rounded to nearest, its exact error recovered by
+/// TwoSum, and the last bit forced to 1 when inexact), and the final rounding to `f32` is
+/// then correct, since `f64` carries more than two bits beyond `f32`'s significand (Boldo and
+/// Melquiond, "Emulation of FMA and correctly rounded sums: proved algorithms using rounding
+/// to odd", 2008). No step overflows or underflows `f64`, so the bits are the hardware's for
+/// every input, NaN and infinity included. It is branch-free and vectorizes on SSE2.
+///
+/// The sum overshot the exact value when it and its error have opposite signs, read as
+/// `s * e < 0`: SSE2 has no 64-bit integer compare to read the sign bits with. The product
+/// cannot underflow, because every value here is a multiple of `2^-298` (the product of two
+/// smallest `f32` subnormals), and a nonzero error makes `s` and `e` both at least that.
+pub(crate) fn expand_fused_multiply_add<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    cpu: &crate::TargetCpu,
+) -> CodegenResult<()> {
+    if cpu.has_fma() {
+        return Ok(());
+    }
+    let declarations: Vec<_> = module
+        .get_functions()
+        .filter(|function| function.count_basic_blocks() == 0)
+        .filter_map(|function| {
+            let name = function.get_name().to_str().ok()?;
+            let lanes = fma_lanes(name)?;
+            Some((function, lanes))
+        })
+        .collect();
+    let inline =
+        context.create_enum_attribute(Attribute::get_named_enum_kind_id("alwaysinline"), 0);
+    for (declaration, lanes) in declarations {
+        let symbol = match lanes {
+            None => "__neuro_fma_f32".to_string(),
+            Some(lanes) => format!("__neuro_fma_v{lanes}f32"),
+        };
+        if module.get_function(&symbol).is_none() {
+            link_ir(
+                context,
+                module,
+                &exact_fma_ir(&symbol, lanes),
+                "the exact multiply-add",
+            )?;
+        }
+        let function = module
+            .get_function(&symbol)
+            .ok_or_else(|| CodegenError::InternalError(format!("`{symbol}` did not link")))?;
+        function.set_linkage(Linkage::Internal);
+        function.add_attribute(AttributeLoc::Function, inline);
+        declaration.replace_all_uses_with(function);
+        // SAFETY: the declaration has no uses left, and nothing else holds it.
+        unsafe { declaration.delete() };
+    }
+    Ok(())
+}
+
+/// `Some(None)` for `llvm.fma.f32`, `Some(Some(n))` for `llvm.fma.v{n}f32`, `None` otherwise.
+fn fma_lanes(name: &str) -> Option<Option<u32>> {
+    let overload = name.strip_prefix("llvm.fma.")?;
+    if overload == "f32" {
+        return Some(None);
+    }
+    let lanes = overload
+        .strip_prefix('v')?
+        .strip_suffix("f32")?
+        .parse()
+        .ok()?;
+    Some(Some(lanes))
+}
+
+/// The exact multiply-add [`expand_fused_multiply_add`] describes, as a function `symbol`
+/// over `f32` (`lanes` `None`) or a vector of `lanes` of them.
+fn exact_fma_ir(symbol: &str, lanes: Option<u32>) -> String {
+    let ty = |element: &str| match lanes {
+        None => element.to_string(),
+        Some(n) => format!("<{n} x {element}>"),
+    };
+    let (float, double, int, over) = (ty("float"), ty("double"), ty("i64"), ty("i1"));
+    let one = if lanes.is_some() {
+        "splat (i64 1)"
+    } else {
+        "1"
+    };
+    format!(
+        "define {float} @{symbol}({float} %a, {float} %b, {float} %c) {{\n\
+         \x20 %ad = fpext {float} %a to {double}\n\
+         \x20 %bd = fpext {float} %b to {double}\n\
+         \x20 %p = fmul {double} %ad, %bd\n\
+         \x20 %q = fpext {float} %c to {double}\n\
+         \x20 %s = fadd {double} %p, %q\n\
+         \x20 %v = fsub {double} %s, %p\n\
+         \x20 %sv = fsub {double} %s, %v\n\
+         \x20 %ep = fsub {double} %p, %sv\n\
+         \x20 %eq = fsub {double} %q, %v\n\
+         \x20 %e = fadd {double} %ep, %eq\n\
+         \x20 %inexact = fcmp one {double} %e, zeroinitializer\n\
+         \x20 %se = fmul {double} %s, %e\n\
+         \x20 %over = fcmp olt {double} %se, zeroinitializer\n\
+         \x20 %sb = bitcast {double} %s to {int}\n\
+         \x20 %down = zext {over} %over to {int}\n\
+         \x20 %toward = sub {int} %sb, %down\n\
+         \x20 %odd = or {int} %toward, {one}\n\
+         \x20 %rb = select {over} %inexact, {int} %odd, {int} %sb\n\
+         \x20 %r = bitcast {int} %rb to {double}\n\
+         \x20 %f = fptrunc {double} %r to {float}\n\
+         \x20 ret {float} %f\n\
+         }}\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +359,55 @@ mod tests {
         assert!(ir.contains("@__neuro_exp_f32(float %x)"), "{ir}");
         assert!(ir.contains("@__neuro_erf_f64(double %d)"), "{ir}");
         assert!(!ir.contains("llvm.exp") && !ir.contains("@erf("), "{ir}");
+    }
+
+    #[test]
+    fn only_f32_multiply_adds_are_expanded() {
+        assert_eq!(fma_lanes("llvm.fma.f32"), Some(None));
+        assert_eq!(fma_lanes("llvm.fma.v4f32"), Some(Some(4)));
+        assert_eq!(fma_lanes("llvm.fma.f64"), None);
+        assert_eq!(fma_lanes("llvm.fma.v2f64"), None);
+        assert_eq!(fma_lanes("llvm.fmuladd.f32"), None);
+    }
+
+    #[test]
+    fn the_exact_multiply_add_replaces_scalar_and_vector_calls() {
+        let context = Context::create();
+        let module = context
+            .create_module_from_ir(
+                inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+                    b"declare float @llvm.fma.f32(float, float, float)\n\
+                  declare <4 x float> @llvm.fma.v4f32(<4 x float>, <4 x float>, <4 x float>)\n\
+                  declare double @llvm.fma.f64(double, double, double)\n\
+                  define float @f(float %x, <4 x float> %v, double %d) {\n\
+                    %y = call float @llvm.fma.f32(float %x, float %x, float %x)\n\
+                    %w = call <4 x float> @llvm.fma.v4f32(<4 x float> %v, <4 x float> %v, <4 x float> %v)\n\
+                    %e = call double @llvm.fma.f64(double %d, double %d, double %d)\n\
+                    ret float %y\n\
+                  }\n\0",
+                    "fma",
+                ),
+            )
+            .expect("the module parses");
+        let generic = crate::TargetCpu::parse("generic").expect("generic is a CPU");
+        expand_fused_multiply_add(&context, &module, &generic).expect("the calls expand");
+        module.verify().expect("the expanded module verifies");
+        let ir = module.print_to_string().to_string();
+        if generic.has_fma() {
+            assert!(ir.contains("@llvm.fma.f32"), "{ir}");
+            return;
+        }
+        assert!(
+            !ir.contains("llvm.fma.f32") && !ir.contains("llvm.fma.v4f32"),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("@__neuro_fma_f32(") && ir.contains("@__neuro_fma_v4f32("),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("@llvm.fma.f64"),
+            "the f64 step stays the library's: {ir}"
+        );
     }
 }

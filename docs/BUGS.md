@@ -5,32 +5,6 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-189: an `f32` or `f64` host contraction on the generic target calls the C library once per step
-
-- **Status**: open, confirmed (measured), not fixed
-- **Area**: `mlir-backend` (`schedule.rs`, the host branch of the contraction schedule), `llvm-backend`
-  (`target_cpu.rs`)
-- **Severity**: moderate. Output is correct; the `matmul` benchmark row went from 3.7 ms to 73 ms
-  on `--target-cpu generic`, where C++ and Rust take 4.2 ms
-
-**Minimal repro**
-
-`benchmarks/programs/matmul.nr`, compiled with `-O 3 --target-cpu generic` (the benchmark
-harness's setting). The object holds 64 `call fmaf`.
-
-Expected: about 4 ms. Observed on 2026-12-12: 73 ms. The same program at the default target
-(`x86-64-v3`, which has FMA) takes 3 ms.
-
-**Root cause**: since v5.69.0 every contraction step is one `fma`, rounded once, and baseline
-x86-64 has no FMA instruction, so LLVM lowers each one to a `fmaf` library call that also blocks
-vectorization.
-
-**Workaround**: leave `--target-cpu` at its default, or pass one that has FMA.
-
-**Fix sketch**: the fused step is the language's rule, so the bits cannot change. Either emulate
-`fma` inline for a target without it (an exact double-precision step for `f32`), or make the
-generic target carry FMA and say so where the benchmark table calls it generic.
-
 ## BUG-182: a `@gpu` function with a dynamic-extent result is an internal compiler error
 
 - **Status**: open, confirmed

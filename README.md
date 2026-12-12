@@ -225,8 +225,8 @@ Every row is implemented, tested and usable today. Depth lives in the
 ## Performance
 
 `neuroc compile -O 3` runs LLVM's `-O3` pipeline, the same level the C++ and Rust rows are
-built at (`clang++ -O3`, `rustc -C opt-level=3`), and all three target the generic x86-64 CPU
-(`--target-cpu generic`, where `neuroc` defaults to `x86-64-v3`) with no `-march=native`. The default is `-O 0`, checked arithmetic with no optimization, so pass
+built at (`clang++ -O3`, `rustc -C opt-level=3`), and all three target `x86-64-v3`, the CPU
+`neuroc` builds for by default, with no `-march=native`. The default is `-O 0`, checked arithmetic with no optimization, so pass
 `-O 3` before drawing any conclusion about speed.
 
 Best of five runs on one machine (Core i5-14600K, RTX 5070), lower is better. Reproduce with
@@ -238,23 +238,22 @@ vectorizes.
 
 | Benchmark | What it stresses | Neuro `-O 3` | `clang++ -O3` | `rustc -O3` | Python 3.14 | NumPy |
 |---|---|---|---|---|---|---|
-| `mandelbrot` | scalar `f64` in a tight loop | 166 ms | 166 ms | 166 ms | 4551 ms | 1248 ms |
-| `vector_sum` | `Vec` push, sweep by reference | 24 ms | 26 ms | 25 ms | 4448 ms | 144 ms |
-| `call_overhead` | recursion, call and inline cost | 51 ms | 51 ms | 54 ms | 1692 ms | |
-| `print_lines` | integer holes to standard output | 14 ms | 20 ms | 12 ms | 103 ms | |
-| `format_floats` | `f64` holes at a fixed precision | 17 ms | 107 ms | 36 ms | 192 ms | |
-| `int_divide` | guarded `/` and `%`, opaque divisor | 96 ms | 88 ms | 89 ms | 1003 ms | |
-| `matmul` | `@` on `[256, 256]` `f32` tensors | 73 ms | 4.2 ms | 4.2 ms | 570 ms | 55 ms |
+| `mandelbrot` | scalar `f64` in a tight loop | 165 ms | 166 ms | 165 ms | 4546 ms | 1267 ms |
+| `vector_sum` | `Vec` push, sweep by reference | 27 ms | 30 ms | 27 ms | 4433 ms | 128 ms |
+| `call_overhead` | recursion, call and inline cost | 51 ms | 51 ms | 51 ms | 1693 ms | |
+| `print_lines` | integer holes to standard output | 14 ms | 19 ms | 13 ms | 100 ms | |
+| `format_floats` | `f64` holes at a fixed precision | 18 ms | 106 ms | 36 ms | 189 ms | |
+| `int_divide` | guarded `/` and `%`, opaque divisor | 95 ms | 92 ms | 89 ms | 996 ms | |
+| `matmul` | `@` on `[256, 256]` `f32` tensors | 2.8 ms | 3.0 ms | 3.1 ms | 566 ms | 73 ms |
 
 Absolute times belong to the machine. Four rows are worth a word. `print_lines` beats C because
 an integer hole renders through a digit loop instead of `snprintf`, as Rust's does.
 `format_floats` beats both for the same reason: a float hole renders through Neuro's own exact
 renderer instead of the C library conversion C++ calls, more than five times faster with the same text.
 `int_divide` is the one place the compiler spends: `/` and `%` guard the operand pairs the
-hardware leaves undefined, and Rust guards the same pairs for 8% less. `matmul` runs each `@` as a register-blocked, vectorized loop nest with one fused multiply-add per
-step, the same bits as a plain loop. On the generic target this table pins, a CPU without FMA
-turns each step into a library call, so the row is far behind C++ and Rust; at `neuroc`'s default
-target the same program takes about 3 ms.
+hardware leaves undefined, and Rust guards the same pairs for 7% less. `matmul` runs each `@` as a register-blocked, vectorized loop nest with one fused multiply-add per
+step, the same bits as a plain loop. Built for a CPU without FMA (`--target-cpu generic`), each
+step is computed exactly in `f64` instead, about fifteen times slower.
 
 The GPU benchmarks run their Neuro side as `@gpu` kernels, against PyTorch on the same GPU and
 NumPy on the CPU. Each moves the same data between host and device, and start-up is taken

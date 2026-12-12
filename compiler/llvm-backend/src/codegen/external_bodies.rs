@@ -578,6 +578,8 @@ pub(crate) fn link_external_bodies<'ctx>(
         // around them are vectorized.
         super::host_math::route_library_calls(&parsed)?;
         super::host_math::link_host_math(context, &parsed)?;
+        // Before the optimizer: a library call per step would keep the loops scalar.
+        super::host_math::expand_fused_multiply_add(context, &parsed, cpu)?;
         let (machine, triple) =
             crate::host_target_machine(crate::OptimizationLevelSetting::O2, cpu)?;
         parsed.set_data_layout(&machine.get_target_data().get_data_layout());

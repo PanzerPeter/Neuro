@@ -677,6 +677,7 @@ fn build_module<'ctx>(
     }
 
     codegen::host_math::link_host_math(codegen_ctx.context, &codegen_ctx.module)?;
+    codegen::host_math::expand_fused_multiply_add(codegen_ctx.context, &codegen_ctx.module, cpu)?;
 
     // Link self-contained soft-float conversion builtins when the module uses
     // f16/bf16, so the emitted object resolves the half-precision libcalls

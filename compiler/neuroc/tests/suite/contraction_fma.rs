@@ -9,9 +9,7 @@ use crate::compile_harness::{CompileTest, run};
 
 /// The host contraction in several equivalent forms, its derivative, and the operator form,
 /// which rounds the product and the sum separately.
-#[test]
-fn contractions_fuse_their_multiply_add_in_every_form() {
-    let source = r#"
+const FUSED: &str = r#"
 func tail(a: &Tensor<f32, [1, 2]>, b: &Tensor<f32, [2, 1]>) -> Tensor<f32, [1, 1]> {
     a @ b
 }
@@ -84,7 +82,47 @@ func main() -> i32 {
     return 0
 }
 "#;
-    assert_eq!(run("contraction_fma.nr", source), 0);
+
+#[test]
+fn contractions_fuse_their_multiply_add_in_every_form() {
+    assert_eq!(run("contraction_fma.nr", FUSED), 0);
+}
+
+/// BUG-189: baseline x86-64 has no FMA instruction. Each `f32` step is then an exact inline
+/// form rather than a call to `fmaf` per lane, and it still rounds once: the same program
+/// gives the fused bits, and its IR keeps no `f32` multiply-add for LLVM to turn into a call.
+#[test]
+fn a_target_without_fma_still_fuses_without_a_library_call() {
+    let test = CompileTest::new();
+    let path = test.write_source("generic_fma.nr", FUSED);
+    let exe = path.with_extension("bin");
+    let ir_path = path.with_extension("ll");
+    for (emit, out) in [("exe", &exe), ("llvm-ir", &ir_path)] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_neuroc"))
+            .args([
+                "compile",
+                "-O",
+                "3",
+                "--target-cpu",
+                "generic",
+                "--emit",
+                emit,
+                "-o",
+            ])
+            .arg(out)
+            .arg(&path)
+            .output()
+            .expect("neuroc should start");
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(test.run_executable(&exe), Ok(0));
+    let ir = std::fs::read_to_string(&ir_path).expect("the IR is written");
+    let fused_f32 = ir.lines().any(|line| {
+        line.contains("@llvm.fma.f32") || (line.contains("@llvm.fma.v") && line.contains("f32("))
+    });
+    if cfg!(target_arch = "x86_64") {
+        assert!(!fused_f32, "an f32 step is left to the library:\n{ir}");
+    }
 }
 
 /// A `@gpu` contraction fuses as the host does, so the two agree bit for bit.

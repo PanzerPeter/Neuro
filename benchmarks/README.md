@@ -45,7 +45,9 @@ optimizer can fold into a constant measures the optimizer, not the language.
 
 The `x` column is time relative to the fastest implementation of that benchmark. Neuro, C++
 and Rust are built at the same `-O` levels, so `neuro -O3`, `clang++ -O3` and `rustc -O3` all
-run LLVM's `-O3` pipeline, for the generic CPU of the target. `neuro -O0` is expected to be
+run LLVM's `-O3` pipeline, for the same CPU: `x86-64-v3` (neuroc's default) on an x86-64 host,
+the generic CPU elsewhere. C++ is built with `-ffp-contract=off`, since Neuro and Rust never fuse
+`a * b + c` on their own. `neuro -O0` is expected to be
 slow: it selects trapping arithmetic and runs no optimization pipeline, much like `rustc -O0`
 with its debug assertions.
 
