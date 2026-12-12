@@ -127,3 +127,42 @@ func main() -> i32 {
     }
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
 }
+
+/// BUG-188: a `@gpu` product's register block reads the left operand down a column. That
+/// strided read must unroll into one scalar load per row; left as a loop it fills a vector
+/// through a dynamic index, which lives in local memory and made the kernel seven times
+/// slower. No GPU is needed: the PTX is in the emitted IR, and a kernel that keeps its
+/// block in registers has no local depot.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_product_keeps_its_register_block_out_of_local_memory() {
+    let source = r#"
+@gpu
+func product(a: &Tensor<f32, [4096, 4096]>, b: &Tensor<f32, [4096, 4096]>) -> Tensor<f32, [4096, 4096]> {
+    a @ b
+}
+
+func main() -> i32 {
+    return 0
+}
+"#;
+    let test = CompileTest::new();
+    let path = test.write_source("gpu_product_local.nr", source);
+    let ir_path = path.with_extension("ll");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_neuroc"))
+        .args(["compile", "-O", "3", "--emit", "llvm-ir", "-o"])
+        .arg(&ir_path)
+        .arg(&path)
+        .output()
+        .expect("neuroc should start");
+    assert!(output.status.success(), "{output:?}");
+    let ir = std::fs::read_to_string(&ir_path).expect("the IR is written");
+    assert!(
+        ir.contains("fma.rn.f32"),
+        "the product kernel carries its fused steps"
+    );
+    assert!(
+        !ir.contains("__local_depot"),
+        "the register block spilled to local memory"
+    );
+}

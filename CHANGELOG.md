@@ -11,6 +11,17 @@ means.
 
 ## [Unreleased]
 
+## [5.81.1] - 2026-12-12
+
+### Fixed
+
+- An `f32` `@gpu` matrix product ran about seven times slower than at v5.67 (BUG-188). The register
+  block reads the left operand down a column, a one-dimensional strided transfer that the vector
+  lowering turned into a loop filling a vector through a dynamic index, which lives in local
+  memory. The GPU pipeline now unrolls every transfer to scalars, so the block stays in registers
+  and a `[4096, 4096]` product is back to about 32 ms. A test pins that the kernel has no local
+  depot.
+
 ## [5.81.0] - 2026-12-12
 
 ### Added

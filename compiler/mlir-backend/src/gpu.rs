@@ -503,7 +503,8 @@ fn launches_every_op(function: &HirFunction) -> bool {
 ///
 /// A scheduled contraction (`schedule`) arrives as an `scf.forall` over each thread's
 /// register block, which becomes one more parallel loop to map, its vector transfers
-/// unrolled first. Inside each kernel module its tiles' subviews become index arithmetic
+/// unrolled first, down to scalars (`target-rank=0`): a strided column read left as a vector
+/// loop fills its vector through a dynamic index, which spills to local memory. Inside each kernel module its tiles' subviews become index arithmetic
 /// and its vectors convert before the vendor conversion, which handles neither.
 ///
 /// Bufferization runs before this, on its own, so that the tensor-core kernel functions a
@@ -517,7 +518,7 @@ fn launches_every_op(function: &HirFunction) -> bool {
 fn gpu_lowering_pipeline(target: &GpuTarget, tiling: Tiling, fp8: bool) -> String {
     format!(
         "builtin.module(func.func(scf-forall-to-parallel,convert-linalg-to-parallel-loops,\
-         convert-vector-to-scf{{full-unroll=true}},\
+         convert-vector-to-scf{{full-unroll=true target-rank=0}},\
          scf-parallel-loop-tiling{{parallel-loop-tile-sizes={tiles} no-min-max-bounds=true}},\
          gpu-map-parallel-loops{{mapping-policy={policy}}},convert-parallel-loops-to-gpu),\
          gpu-kernel-outlining,func.func(gpu-async-region),\

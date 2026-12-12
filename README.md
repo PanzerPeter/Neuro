@@ -238,21 +238,23 @@ vectorizes.
 
 | Benchmark | What it stresses | Neuro `-O 3` | `clang++ -O3` | `rustc -O3` | Python 3.14 | NumPy |
 |---|---|---|---|---|---|---|
-| `mandelbrot` | scalar `f64` in a tight loop | 167 ms | 166 ms | 166 ms | 6871 ms | 1213 ms |
-| `vector_sum` | `Vec` push, sweep by reference | 24 ms | 26 ms | 25 ms | 5868 ms | 128 ms |
-| `call_overhead` | recursion, call and inline cost | 53 ms | 53 ms | 51 ms | 1408 ms | |
-| `print_lines` | integer holes to standard output | 13 ms | 20 ms | 12 ms | 114 ms | |
-| `format_floats` | `f64` holes at a fixed precision | 19 ms | 109 ms | 37 ms | 218 ms | |
-| `int_divide` | guarded `/` and `%`, opaque divisor | 97 ms | 89 ms | 89 ms | 1539 ms | |
-| `matmul` | `@` on `[256, 256]` `f32` tensors | 3.7 ms | 4.1 ms | 4.0 ms | 790 ms | 55 ms |
+| `mandelbrot` | scalar `f64` in a tight loop | 166 ms | 166 ms | 166 ms | 4551 ms | 1248 ms |
+| `vector_sum` | `Vec` push, sweep by reference | 24 ms | 26 ms | 25 ms | 4448 ms | 144 ms |
+| `call_overhead` | recursion, call and inline cost | 51 ms | 51 ms | 54 ms | 1692 ms | |
+| `print_lines` | integer holes to standard output | 14 ms | 20 ms | 12 ms | 103 ms | |
+| `format_floats` | `f64` holes at a fixed precision | 17 ms | 107 ms | 36 ms | 192 ms | |
+| `int_divide` | guarded `/` and `%`, opaque divisor | 96 ms | 88 ms | 89 ms | 1003 ms | |
+| `matmul` | `@` on `[256, 256]` `f32` tensors | 73 ms | 4.2 ms | 4.2 ms | 570 ms | 55 ms |
 
 Absolute times belong to the machine. Four rows are worth a word. `print_lines` beats C because
 an integer hole renders through a digit loop instead of `snprintf`, as Rust's does.
 `format_floats` beats both for the same reason: a float hole renders through Neuro's own exact
 renderer instead of the C library conversion C++ calls, more than five times faster with the same text.
 `int_divide` is the one place the compiler spends: `/` and `%` guard the operand pairs the
-hardware leaves undefined, and Rust guards the same pairs for 8% less. `matmul` runs each `@` as a register-blocked, vectorized loop nest, level with the
-i-k-j loops the C++ and Rust versions vectorize, and with the same bits as a plain loop.
+hardware leaves undefined, and Rust guards the same pairs for 8% less. `matmul` runs each `@` as a register-blocked, vectorized loop nest with one fused multiply-add per
+step, the same bits as a plain loop. On the generic target this table pins, a CPU without FMA
+turns each step into a library call, so the row is far behind C++ and Rust; at `neuroc`'s default
+target the same program takes about 3 ms.
 
 The GPU benchmarks run their Neuro side as `@gpu` kernels, against PyTorch on the same GPU and
 NumPy on the CPU. Each moves the same data between host and device, and start-up is taken
@@ -260,16 +262,16 @@ out so the rows compare the work:
 
 | Benchmark | What it stresses | Neuro `@gpu` | PyTorch (CUDA) | NumPy (CPU) |
 |---|---|---|---|---|
-| `gpu_relax` | 200 fused element-wise steps on `[2048, 2048]` | 71 ms | 39 ms | 534 ms |
-| `gpu_reduce` | 1000 rounds of a whole and a row `.sum()` on `[2048, 2048]` | 500 ms | 44 ms | 1041 ms |
-| `gpu_matmul` | five `[2048, 2048]` `f32` products | 64 ms | 146 ms | 162 ms |
-| `gpu_mlp` | twenty batches through a two-layer perceptron | 54 ms | 156 ms | 108 ms |
-| start-up | process, imports, CUDA context, one tiny kernel; subtracted above | 197 ms | 1036 ms | 54 ms |
+| `gpu_relax` | 200 fused element-wise steps on `[2048, 2048]` | 31 ms | 57 ms | 548 ms |
+| `gpu_reduce` | 1000 rounds of a whole and a row `.sum()` on `[2048, 2048]` | 302 ms | 79 ms | 1063 ms |
+| `gpu_matmul` | five `[2048, 2048]` `f32` products | 69 ms | 162 ms | 171 ms |
+| `gpu_mlp` | twenty batches through a two-layer perceptron | 37 ms | 182 ms | 104 ms |
+| start-up | process, imports, CUDA context, one tiny kernel; subtracted above | 205 ms | 998 ms | 50 ms |
 
 Each row is the whole-program time minus that side's start-up, the last row: a program that
 only starts the process, loads its imports, creates the CUDA context and runs one tiny kernel.
 PyTorch pays most of its whole-program time there, in its import and CUDA setup. Net of it,
-PyTorch wins the element-wise and reduction rows and Neuro the two matrix products. Neuro's `f32`
+PyTorch wins the reduction row; Neuro leads the element-wise row and the two matrix products. Neuro's `f32`
 GPU results keep the host's exact bits, so a reduction folds in the host's lane order and these
 rows use no shared-memory staging and no tensor cores; [benchmarks/](benchmarks/README.md#reading-the-results)
 has the detail.
