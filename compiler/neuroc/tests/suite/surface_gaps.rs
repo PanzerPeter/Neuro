@@ -231,7 +231,7 @@ func main() -> i32 {
         words.push("ab".clone())
         for w in words.iter().step(2) { total += w.len() as i32 }
     }
-    total
+    total % 256
 }
 "#;
     // Even rounds add 3, odd rounds 3 + 2 + 1; every round adds 1 * 1 and 2.

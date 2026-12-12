@@ -11,6 +11,14 @@ means.
 
 ## [Unreleased]
 
+## [5.81.3] - 2026-12-12
+
+### Fixed
+
+- `a_rev_head_consumes_its_vec_and_releases_what_it_leaves` returned an
+  unreduced sum, so Windows (no 8-bit exit truncation) saw 375 against 119.
+  The test program now returns `total % 256`.
+
 ## [5.81.2] - 2026-12-12
 
 ### Fixed
