@@ -5,6 +5,49 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-188: an `f32` GPU matrix product runs about seven times slower than it did at v5.67
+
+- **Status**: open, confirmed (measured), not bisected
+- **Area**: `mlir-backend` (`schedule.rs`, the GPU branch of the contraction schedule), suspected
+- **Severity**: moderate. Output is correct; the `gpu_matmul` benchmark row regressed from 64 ms
+  to about 170 ms net of start-up while PyTorch's row stayed level
+
+**Minimal repro**
+
+```neuro
+@gpu
+func product(a: &Tensor<f32, [4096, 4096]>, b: &Tensor<f32, [4096, 4096]>) -> Tensor<f32, [4096, 4096]> {
+    a @ b
+}
+
+func main() -> i32 {
+    val a = Tensor::<f32, [4096, 4096]>::zeros().to(Device::GPU(0))
+    val b = Tensor::<f32, [4096, 4096]>::zeros().to(Device::GPU(0))
+    mut s: f32 = 0.0f32
+    for r in 0..5 {
+        val c = product(&a, &b)
+        s += c.sum()
+    }
+    println("{s}")
+    return 0
+}
+```
+
+Expected: about 32 ms a product on an RTX 5070, as measured on 2026-12-06 (v5.67.0). Observed on
+2026-12-12, `-O 3`: about 223 ms a product (whole run 1343 ms against 229 ms for the same program
+with no rounds). `--gpu-arch sm_120` gives the same time, so it is not driver JIT of `sm_60` PTX.
+
+**Root cause**: not found. The fused multiply-add item (v5.69.0) restructured the GPU branch of
+the schedule script, which makes it the first suspect; the PTX still carries `fma.rn.f32` steps and
+no shared-memory loads, as before.
+
+**Workaround**: none inside `f32`. A `bf16` or `f16` product with `--gpu-arch sm_80` or newer runs
+on tensor cores.
+
+**Fix sketch**: bisect from v5.67.0 to the current version with the repro, compare the emitted kernels
+(`--emit llvm-ir` carries the PTX), restore the block shape and launch grid the faster build had,
+and add the repro's product to the benchmark suite so the gate catches the next regression.
+
 ## BUG-182: a `@gpu` function with a dynamic-extent result is an internal compiler error
 
 - **Status**: open, confirmed
