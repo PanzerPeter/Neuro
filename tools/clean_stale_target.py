@@ -102,6 +102,48 @@ def attach_siblings(units: dict[str, Unit], profile: Path) -> None:
                 continue
 
 
+def dir_size(path: Path) -> int:
+    total = 0
+    for f in path.rglob("*"):
+        try:
+            if f.is_file() and not f.is_symlink():
+                total += f.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def collect_split(profile: Path) -> dict[str, Unit]:
+    """Cargo's split layout: `build/<package>/<hash>/{out,fingerprint}` per unit.
+
+    A unit is named `<package>:<target>` (target read from its `out/` files) so a
+    package's lib, test suites and build script age out independently.
+    """
+    units: dict[str, Unit] = {}
+    for pkg in (profile / "build").iterdir():
+        if not pkg.is_dir():
+            continue
+        for unit_dir in pkg.iterdir():
+            out = unit_dir / "out"
+            if not (unit_dir / "fingerprint").is_dir() or not unit_dir.is_dir():
+                continue
+            target = pkg.name
+            if out.is_dir():
+                for f in out.iterdir():
+                    parsed = parse_unit(f.name)
+                    if parsed:
+                        target = parsed[0]
+                        break
+            try:
+                mtime = unit_dir.stat().st_mtime
+            except OSError:
+                continue
+            key = f"{pkg.name}/{unit_dir.name}"
+            units[key] = Unit(name=f"{pkg.name}:{target}", key=key)
+            units[key].add(unit_dir, dir_size(unit_dir), mtime)
+    return units
+
+
 def select_stale(units: dict[str, Unit], keep: int, grace_days: float) -> list[Unit]:
     cutoff = time.time() - grace_days * 86400
     by_name: dict[str, list[Unit]] = defaultdict(list)
@@ -168,11 +210,15 @@ def main() -> int:
 
     # One level deeper too: a build given its own CARGO_TARGET_DIR inside the target
     # directory (an MLIR build usually is) keeps its profiles at <dir>/<profile>.
-    profiles = [d.parent for d in (*target.glob("*/deps"), *target.glob("*/*/deps"))]
+    profiles = {d.parent for d in (*target.glob("*/deps"), *target.glob("*/*/deps"))}
+    for build in (*target.glob("*/build"), *target.glob("*/*/build")):
+        if any((c / "fingerprint").is_dir() for p in build.glob("*/") for c in p.glob("*/")):
+            profiles.add(build.parent)
     total_freed = 0
     for profile in sorted(p for p in profiles if p.is_dir()):
-        units = collect(profile / "deps")
+        units = collect(profile / "deps") if (profile / "deps").is_dir() else {}
         attach_siblings(units, profile)
+        units.update(collect_split(profile) if (profile / "build").is_dir() else {})
         stale = select_stale(units, args.keep, args.grace_days)
         if args.max_gb is not None:
             stale = trim_to_budget(units, stale, args.max_gb)
