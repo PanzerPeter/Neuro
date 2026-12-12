@@ -349,18 +349,24 @@ impl<'ctx> CodegenContext<'ctx> {
     /// the buffer from its owner, each pass's binding owns the element it holds, and
     /// whatever no pass reached is released with the buffer when the loop is left, by
     /// `break` and `return` as much as by running out.
+    ///
+    /// A `reversed` head (`for x in v.rev()`, always by value) walks from the last element
+    /// down. Its length is read once, since the loop owns or copies the `Vec` and nothing
+    /// can resize it, and a consuming walk shrinks `len` past each element it takes, so the
+    /// release on the way out covers what is left below.
     pub(crate) fn codegen_vec_for_each(
         &mut self,
         label: Option<&str>,
         index: Option<&str>,
         iterator: &str,
         iterable: &HirExpr,
-        obj_ty: &Type,
+        reversed: bool,
         body: &[HirStmt],
     ) -> CodegenResult<()> {
         let parent_fn = self
             .current_function
             .ok_or_else(|| CodegenError::InternalError("no current function".to_string()))?;
+        let obj_ty = &Type::from_hir(&iterable.ty);
         let element_ty = collection_arg(collection_args(obj_ty)?, 0)?;
         let owner_header = self.collection_place_ptr(iterable, obj_ty)?;
         let consumes = !matches!(obj_ty, Type::Reference { .. }) && self.holds_owner(&element_ty);
@@ -389,6 +395,10 @@ impl<'ctx> CodegenContext<'ctx> {
         let step_bb = self.context.append_basic_block(parent_fn, "veach.step");
         let exit_bb = self.context.append_basic_block(parent_fn, "veach.exit");
 
+        let fixed_len = match reversed {
+            true => Some(self.load_header_field(header, FIELD_LEN, "veach.len")?),
+            false => None,
+        };
         if !self.current_block_terminated() {
             self.builder.build_unconditional_branch(cond_bb)?;
         }
@@ -398,7 +408,10 @@ impl<'ctx> CodegenContext<'ctx> {
             .builder
             .build_load(i64_ty, idx_alloca, "veach.iv")?
             .into_int_value();
-        let len = self.load_header_field(header, FIELD_LEN, "veach.len")?;
+        let len = match fixed_len {
+            Some(len) => len,
+            None => self.load_header_field(header, FIELD_LEN, "veach.len")?,
+        };
         let cond = self
             .builder
             .build_int_compare(IntPredicate::ULT, i_val, len, "veach.cmp")?;
@@ -406,9 +419,23 @@ impl<'ctx> CodegenContext<'ctx> {
             .build_conditional_branch(cond, body_bb, exit_bb)?;
 
         self.builder.position_at_end(body_bb);
-        let slot = self.vec_slot_ptr(header, &element_ty, i_val)?;
+        // `len - 1 - i` from the end; `i` itself from the front.
+        let at = match fixed_len {
+            Some(len) => {
+                let last =
+                    self.builder
+                        .build_int_sub(len, i64_ty.const_int(1, false), "veach.last")?;
+                self.builder.build_int_sub(last, i_val, "veach.at")?
+            }
+            None => i_val,
+        };
+        let slot = self.vec_slot_ptr(header, &element_ty, at)?;
         self.store_loop_element((&binding_ty, &element_ty), elem_alloca, slot, elem_llvm)?;
-        if consumes {
+        if consumes && reversed {
+            // The element now belongs to this pass's binding, so the remainder the loop
+            // still owns ends below it.
+            self.store_header_field(header, FIELD_LEN, at)?;
+        } else if consumes {
             // The element now belongs to this pass's binding, so the remainder the loop
             // still owns starts past it.
             let taken =

@@ -206,6 +206,10 @@ pub(crate) struct TypeChecker {
     /// The spans of the calls whose result borrows a temporary, which dies with its
     /// statement: `make().view()`.
     pub(crate) temporary_views: HashSet<shared_types::Span>,
+    /// The span of a `for` head's `.rev()` call while the head is checked, taken (set to
+    /// `None`) when its receiver is an array or `Vec` held by value: the head form that
+    /// walks it from the end.
+    pub(crate) rev_head: Option<shared_types::Span>,
     /// Compile-time constant names and their declared types (module and function scope).
     pub(crate) constants: HashMap<String, Type>,
     /// The same constants' value expressions, for the one place a constant is folded
@@ -637,6 +641,7 @@ impl TypeChecker {
             declared_lifetimes: HashMap::new(),
             self_borrowing_methods: HashSet::new(),
             temporary_views: HashSet::new(),
+            rev_head: None,
             constants: HashMap::new(),
             constant_values: HashMap::new(),
             local_constants: Vec::new(),

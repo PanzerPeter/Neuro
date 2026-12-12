@@ -40,6 +40,13 @@ impl Lowerer {
         let object = crate::expressions::coercion::auto_deref(object);
         let recv = object.ty.clone();
 
+        // `for x in v.rev()` over an array or `Vec` held by value: the head is the receiver,
+        // which the loop walks from the end.
+        if self.rev_head == Some(span) && crate::iteration::walks_reversed(&recv) {
+            self.rev_head = None;
+            return Ok(object);
+        }
+
         // `.chars()` is the one intrinsic that produces a value the HIR can already
         // build: the prelude declares the iterator, so the call becomes its literal and
         // no backend learns that `.chars()` exists.

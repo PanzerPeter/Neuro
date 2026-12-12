@@ -194,3 +194,33 @@ func make() -> M {{ M {{ v: Vec::new() }} }}
         expect_compile_error(&source(escape), "may outlive its statement");
     }
 }
+
+/// A view sliced out of a reference borrows the referent, so it may be returned wherever
+/// the reference could be: through a local copy of a parameter, or out of a by-value
+/// struct's reference field. A reference to a local stays refused.
+#[test]
+fn a_slice_of_a_reference_borrows_the_referent() {
+    run_expecting(
+        r#"
+struct W<'a> { items: &'a [i32] }
+func tail<'a>(xs: &'a [i32]) -> &'a [i32] {
+    val ys = xs
+    ys.slice(1..ys.len())
+}
+func rest<'a>(w: W<'a>) -> &'a [i32] {
+    w.items.slice(1..w.items.len())
+}
+func main() -> i32 {
+    val a = [1, 2, 3]
+    val t = tail(&a)
+    val r = rest(W { items: &a })
+    t[0] * 10 + r[1]
+}
+"#,
+        23,
+    );
+    expect_compile_error(
+        "func bad() -> &[i32] {\n    val a = [1, 2, 3]\n    val r = &a\n    r.slice(1..3)\n}\nfunc main() -> i32 { 0 }\n",
+        "cannot return a reference to 'a'",
+    );
+}

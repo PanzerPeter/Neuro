@@ -1,7 +1,7 @@
-//! `.map(f)`, `.filter(p)` and `.enumerate()` called on an `Iterator` value.
+//! `.map(f)`, `.filter(p)`, `.enumerate()` and `.step(n)` called on an `Iterator` value.
 //!
 //! An iterator with no method of the name gets one of the prelude adapters `Map`,
-//! `Filter` and `Enumerate`, built around it. The adapter is an ordinary struct value,
+//! `Filter`, `Enumerate` and `StepBy`, built around it. A range has its own `.step(n)`. The adapter is an ordinary struct value,
 //! so it binds, passes, returns and drives a `for` head through its own `impl Iterator`.
 //! The call consumes the receiver and stores the function, which the borrow rules see as
 //! a method call holding its arguments.
@@ -14,6 +14,7 @@ use shared_types::Span;
 
 use super::TypeChecker;
 use super::closures::closure_context;
+use super::iteration::constant_stride;
 use super::loop_adapters::{FILTER_RESULT, MAP_RESULT};
 use crate::errors::TypeError;
 use crate::types::Type;
@@ -21,6 +22,7 @@ use crate::types::Type;
 const MAP_METHOD: &str = "map";
 const FILTER_METHOD: &str = "filter";
 const ENUMERATE_METHOD: &str = "enumerate";
+const STEP_METHOD: &str = "step";
 
 /// The adapter `method` builds and how many type parameters it takes, or `None` when the
 /// method is no adapter.
@@ -29,6 +31,7 @@ fn adapter_type(method: &str) -> Option<(&'static str, usize)> {
         MAP_METHOD => Some(("Map", 3)),
         FILTER_METHOD => Some(("Filter", 2)),
         ENUMERATE_METHOD => Some(("Enumerate", 2)),
+        STEP_METHOD => Some(("StepBy", 2)),
         _ => None,
     }
 }
@@ -71,6 +74,20 @@ impl TypeChecker {
             ENUMERATE_METHOD => 0,
             _ => 1,
         };
+        if method == STEP_METHOD {
+            self.check_call_args(args, &[Type::U64], span);
+            if let Some(step) = args
+                .first()
+                .and_then(constant_stride)
+                .filter(|value| *value <= 0)
+            {
+                self.record_error(TypeError::RangeStepNotPositive {
+                    step,
+                    span: args[0].span(),
+                });
+            }
+            return Some(self.instantiate_generic(base, &[receiver, item], span));
+        }
         if args.len() != expected {
             self.record_error(TypeError::ArgumentCountMismatch {
                 expected,

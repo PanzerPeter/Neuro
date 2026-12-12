@@ -1147,6 +1147,11 @@ pub enum TypeError {
     #[error("cannot assign to immutable variable '{name}'")]
     AssignToImmutable { name: String, span: Span },
 
+    #[error(
+        "cannot assign to '{name}': it is a constant, fixed at compile time; declare a `mut` binding to hold a value that changes"
+    )]
+    AssignToConst { name: String, span: Span },
+
     #[error("integer literal {value} out of range for type {ty}")]
     IntegerLiteralOutOfRange { value: i128, ty: Type, span: Span },
 
@@ -1446,11 +1451,13 @@ pub enum TypeError {
     )]
     RangeNotAllowed { span: Span },
 
-    #[error("`.rev()` reverses a range, so its receiver must be one: write `(start..end).rev()`")]
+    #[error(
+        "`.rev()` walks a range, or the `.iter()` of an array, slice or `Vec`, from its last element: write `(start..end).rev()` or `xs.iter().rev()`, or index through a reversed range"
+    )]
     RevOnNonRange { span: Span },
 
     #[error(
-        "`.step(n)` strides over a range, so its receiver must be one: write `(start..end).step(n)`, or `(start..end).rev().step(n)` to stride down"
+        "`.step(n)` strides over an iterator, and this receiver is not one: write `xs.iter().step(n)`, `(start..end).step(n)`, or `(start..end).rev().step(n)` to stride down"
     )]
     StepOnNonRange { span: Span },
 
@@ -2087,6 +2094,7 @@ impl TypeError {
             | Self::UninitializedVariable { span, .. }
             | Self::VoidBinding { span, .. }
             | Self::AssignToImmutable { span, .. }
+            | Self::AssignToConst { span, .. }
             | Self::IntegerLiteralOutOfRange { span, .. }
             | Self::FloatLiteralOutOfRange { span, .. }
             | Self::Fp8Operation { span, .. }

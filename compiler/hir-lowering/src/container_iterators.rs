@@ -3,7 +3,7 @@
 //! exist:
 //!
 //! ```text
-//! v.iter()    =>  Iter<T> { items: &v as &[T], position: 0 }
+//! v.iter()    =>  Iter<T> { items: &v as &[T], position: 0, reversed: false }
 //! m.keys()    =>  HashKeys<K, V> { map: &m, slot: 0 }       (BTreeKeys for a BTreeMap)
 //! m.values()  =>  HashValues<K, V> { map: &m, slot: 0 }     (BTreeValues likewise)
 //! ```
@@ -80,7 +80,17 @@ impl Lowerer {
             HirType::U64,
             span,
         );
-        let fields = [(borrow_field, borrow), (cursor_field, cursor)]
+        let mut fields = vec![(borrow_field, borrow), (cursor_field, cursor)];
+        // `Iter` also says which end it takes from.
+        if base == ITER_STRUCT {
+            let forward = HirExpr::new(
+                HirExprKind::Literal(Literal::Boolean(false)),
+                HirType::Bool,
+                span,
+            );
+            fields.push(("reversed", forward));
+        }
+        let fields = fields
             .into_iter()
             .map(|(field, value)| HirFieldInit {
                 name: field.to_string(),

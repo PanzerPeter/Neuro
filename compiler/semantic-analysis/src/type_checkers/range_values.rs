@@ -25,9 +25,9 @@ const TO_U64_INTRINSIC: &str = "__to_u64";
 /// `x.__offset(k)`: `x` plus the `u64` `k`, modulo the width of `x`'s type.
 const OFFSET_INTRINSIC: &str = "__offset";
 
-/// The diagnostic for a method `struct_name` does not have. `.rev()` and `.step(n)` are
-/// defined on ranges alone, so on anything else the error names the range
-/// spelling rather than a method the language never gives that type.
+/// The diagnostic for a method `struct_name` does not have. `.rev()` is defined on ranges
+/// and container iterators and `.step(n)` on iterators, so on anything else the error names
+/// those spellings rather than a method the language never gives that type.
 pub(crate) fn missing_method(struct_name: String, method: &str, span: Span) -> TypeError {
     match method {
         REV_METHOD => TypeError::RevOnNonRange { span },

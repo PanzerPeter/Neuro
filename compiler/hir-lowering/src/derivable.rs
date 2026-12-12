@@ -543,7 +543,7 @@ impl Lowerer {
     }
 
     /// Whether a struct, enum or newtype `ty` has a method `method` of its own.
-    fn declares_method(&self, ty: &HirType, method: &str) -> bool {
+    pub(crate) fn declares_method(&self, ty: &HirType, method: &str) -> bool {
         nominal_name(ty).is_some_and(|name| {
             self.impl_methods
                 .get(name)

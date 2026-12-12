@@ -1197,6 +1197,12 @@ keeps the same mirror, so its binding is `last - j * n`. A stepped slice axis ma
 coordinate `c` to `c * step` along its walk, reflected about the range's last position when it
 is also reversed.
 
+`codegen_for_each` and `codegen_vec_for_each` take the HIR's `reversed` flag for a
+`for x in v.rev()` head and keep the ascending counter, reading element `len - 1 - i` (element
+drop flags by that real index). The `Vec` loop reads `len` once; a consuming reversed walk sets
+the header's length to the index of each element as the binding takes it, so the release after a `break`
+frees exactly the elements still below it.
+
 An unstepped inclusive range takes the same exit with a stride of one, so it leaves on `end`
 itself before adding. `250u8..=255u8` otherwise stepped 255 to 0, which `i <= 255` admits, and
 never exited; an exclusive range needs no such check, since its condition already stops short.

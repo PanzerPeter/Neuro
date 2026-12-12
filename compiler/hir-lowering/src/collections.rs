@@ -92,6 +92,16 @@ impl Lowerer {
         method: &str,
         args: &[Expr],
     ) -> Result<(Vec<HirExpr>, HirType), LoweringError> {
+        let (param_tys, result) = self.collection_method_signature(recv, method)?;
+        Ok((self.lower_args(args, &param_tys)?, result))
+    }
+
+    /// The parameter types and result of `method` on the collection `recv`.
+    pub(crate) fn collection_method_signature(
+        &mut self,
+        recv: &HirType,
+        method: &str,
+    ) -> Result<(Vec<HirType>, HirType), LoweringError> {
         let HirType::Collection { kind, args: params } = recv.referent().clone() else {
             return Err(LoweringError::UnresolvedCall {
                 target: format!("{}.{}", recv, method),
@@ -100,7 +110,7 @@ impl Lowerer {
         let key = params.first().cloned().unwrap_or(HirType::Void);
         let value = params.last().cloned().unwrap_or(HirType::Void);
 
-        let (param_tys, result): (Vec<HirType>, HirType) = match (kind, method) {
+        let signature: (Vec<HirType>, HirType) = match (kind, method) {
             (_, "len") => (vec![], HirType::U64),
             (_, "clear") => (vec![], HirType::Void),
             (HirCollectionKind::Vec, "push") => (vec![value], HirType::Void),
@@ -145,8 +155,7 @@ impl Lowerer {
                 });
             }
         };
-
-        Ok((self.lower_args(args, &param_tys)?, result))
+        Ok(signature)
     }
 
     /// The element type yielded by `v[i]` and `for x in v`, or `None` for a receiver

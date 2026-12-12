@@ -239,13 +239,15 @@ impl<'ctx> CodegenContext<'ctx> {
     /// expressions.
     ///
     /// `index` names the position binding of `arr.enumerate()`, which is the
-    /// induction variable this loop already steps.
+    /// induction variable this loop already steps. A `reversed` head (`for x in arr.rev()`)
+    /// reads element `size - 1 - i` at step `i`.
     pub(crate) fn codegen_for_each(
         &mut self,
         label: Option<&str>,
         index: Option<&str>,
         iterator: &str,
         iterable: &HirExpr,
+        reversed: bool,
         body: &[HirStmt],
     ) -> CodegenResult<()> {
         let parent_fn = self
@@ -310,13 +312,21 @@ impl<'ctx> CodegenContext<'ctx> {
             .build_conditional_branch(cond, body_bb, exit_bb)?;
 
         self.builder.position_at_end(body_bb);
+        let at = match reversed {
+            true => self.builder.build_int_sub(
+                i64t.const_int((size as u64).wrapping_sub(1), false),
+                i_val,
+                "foreach.at",
+            )?,
+            false => i_val,
+        };
         // SAFETY: this block is only reached when the loop condition proved
-        // `i_val < size`, so the indexed element is inside the array.
+        // `i_val < size`, so `at` (`i_val`, or `size - 1 - i_val`) is inside the array.
         let elem_ptr = unsafe {
             self.builder.build_in_bounds_gep(
                 arr_llvm,
                 base_ptr,
-                &[i64t.const_zero(), i_val],
+                &[i64t.const_zero(), at],
                 "foreach.elem.ptr",
             )?
         };
@@ -332,7 +342,7 @@ impl<'ctx> CodegenContext<'ctx> {
             } else {
                 self.register_owned_binding(&iter_name, elem_alloca, &element_ty)?;
             }
-            self.take_element_flags(&element_flags, i_val, &iter_name)?;
+            self.take_element_flags(&element_flags, at, &iter_name)?;
         }
         self.loop_targets.push(LoopTargets {
             label: label.map(str::to_string),

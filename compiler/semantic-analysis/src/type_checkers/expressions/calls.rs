@@ -404,6 +404,13 @@ impl TypeChecker {
                 // The receiver is read through every borrow: `r.abs()` on a `&f64` is
                 // `abs` on the `f64`, and `rr.get()` on a `&&P` dispatches on `&P`.
                 let raw_ty = self.check_expr(object, None).unwrap_or(Type::Unknown);
+                // `for x in v.rev()` over an array or `Vec` held by value: the head walks the
+                // receiver itself from the end, so the head is typed as the receiver.
+                if self.rev_head == Some(*span) && super::super::iteration::walks_reversed(&raw_ty)
+                {
+                    self.rev_head = None;
+                    return Some(raw_ty);
+                }
                 let owned_text = matches!(raw_ty, Type::String);
                 let obj_ty = raw_ty.auto_deref();
                 if matches!(obj_ty, Type::Unknown) {

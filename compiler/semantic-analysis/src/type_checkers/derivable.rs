@@ -120,6 +120,18 @@ impl TypeChecker {
         args: &[Expr],
         span: Span,
     ) -> Option<Type> {
+        let (params, ret) = self.supplied_trait_signature(receiver, method)?;
+        self.check_call_args(args, &params, span);
+        Some(ret)
+    }
+
+    /// The parameters and result of `method` when `receiver` implements its derivable
+    /// trait without an `impl`, as [`Self::check_supplied_trait_method`] types the call.
+    pub(crate) fn supplied_trait_signature(
+        &self,
+        receiver: &Type,
+        method: &str,
+    ) -> Option<(Vec<Type>, Type)> {
         let receiver = receiver.referent();
         let (trait_name, params, ret) = match method {
             super::expressions::CLONE_METHOD => (CLONE_TRAIT, Vec::new(), receiver.clone()),
@@ -155,10 +167,7 @@ impl TypeChecker {
                 (trait_name, vec![rhs], Type::Bool)
             }
         };
-        if !self.implements_without_impl(receiver, trait_name) {
-            return None;
-        }
-        self.check_call_args(args, &params, span);
-        Some(ret)
+        self.implements_without_impl(receiver, trait_name)
+            .then_some((params, ret))
     }
 }

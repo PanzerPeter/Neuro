@@ -65,6 +65,14 @@ func main() -> i32 {
     val direct = (normalize >> amplify)(120)
     println("direct       {direct}")
 
+    // A method the compiler supplies fixes the parameter like a declared one: `Vec::get`
+    // takes a `u64` position.
+    mut readings: Vec<i32> = Vec::new()
+    readings.push(130)
+    readings.push(180)
+    val nth = readings.get >> (|r| match r { Option::Some(v) => *v, Option::None => 0 }) >> normalize
+    println("nth(1)       {nth(1)}")
+
     // A total small enough to survive an exit code's one byte.
     prepare(140) + measure(45) + piped + direct
 }

@@ -117,7 +117,7 @@
       "match": "\\}"
     },
     "interpolation": {
-      "comment": "A `{expr}` hole. The lexer hands the hole's raw text to the parser, which re-lexes it as an expression with one restriction: a `\"` string literal terminates the enclosing token, so a hole may not contain one. `#interpolation_body` therefore omits the string rules rather than including `$self`.",
+      "comment": "A `{expr}` hole. The lexer hands the hole's raw text to the parser, which re-lexes it as an expression. A string literal inside a hole opens a nested string, to any depth, and the hole's `}` resumes the outer one, so `#interpolation_body` includes the string rules.",
       "name": "meta.interpolation.neuro",
       "begin": "\\{",
       "end": "\\}",
@@ -154,6 +154,12 @@
     },
     "interpolation_body": {
       "patterns": [
+        {
+          "include": "#triple_strings"
+        },
+        {
+          "include": "#strings"
+        },
         {
           "include": "#nested_braces"
         },
@@ -500,7 +506,7 @@
         {
           "comment": "Compiler-known collections and the types the prelude (`compiler/neuroc/std/prelude.nr`) declares in every program.",
           "name": "support.type.neuro",
-          "match": "\\b(Vec|HashMap|BTreeMap|StringBuilder|Tensor|Option|Result|OrderedF32|OrderedF64|ParseError|IoError|IoErrorKind|Chars|Lines|Split|Iter|HashKeys|HashValues|BTreeKeys|BTreeValues|Range|Rev|Step|Map|Filter|Enumerate|Device|PoolHandle|Rng)\\b"
+          "match": "\\b(Vec|HashMap|BTreeMap|StringBuilder|Tensor|Option|Result|OrderedF32|OrderedF64|ParseError|IoError|IoErrorKind|Chars|Lines|Split|Iter|HashKeys|HashValues|BTreeKeys|BTreeValues|Range|Rev|Step|StepBy|Map|Filter|Enumerate|Device|PoolHandle|Rng)\\b"
         },
         {
           "comment": "Lang-item traits the compiler recognises by name, operator traits included.",

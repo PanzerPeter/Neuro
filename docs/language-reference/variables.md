@@ -209,6 +209,11 @@ x = 20   // error: cannot assign to immutable variable 'x'
 ```
 
 ```neuro
+const LIMIT: i32 = 3
+LIMIT = 4   // error: cannot assign to 'LIMIT': it is a constant, fixed at compile time; declare a `mut` binding to hold a value that changes
+```
+
+```neuro
 mut y: i32 = 10
 y = 3.14   // error: type mismatch: expected i32, found f64
 ```

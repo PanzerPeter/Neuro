@@ -378,6 +378,37 @@ impl<I: Iterator<Item = A>, A> Iterator for Enumerate<I, A> {
     }
 }
 
+// `it.step(n)` on an iterator with no `step` of its own: the first element, then every `n`th
+// after it, the walk a range's `Step` takes. The compiler checks `n` at the call, so `stride`
+// is at least one here.
+//
+// ponytail: skips by calling `next` `stride - 1` times, so a stride over `Iter` costs a step
+// per element skipped; a protocol method that skips several at once (Rust's `nth`) if a
+// large stride over a container ever matters.
+export struct StepBy<I, A> {
+    inner: I,
+    stride: u64,
+    started: bool
+}
+
+impl<I: Iterator<Item = A>, A> Iterator for StepBy<I, A> {
+    type Item = A
+    func next(&mut self) -> Option<A> {
+        if self.started {
+            mut skip = self.stride - 1
+            while skip > 0 {
+                match self.inner.next() {
+                    Option::Some(_) => {}
+                    Option::None => { return Option::None }
+                }
+                skip -= 1
+            }
+        }
+        self.started = true
+        self.inner.next()
+    }
+}
+
 // The value `start..end` and `start..=end` build outside a `for` head: the integers
 // from `start` up to `end`, which `inclusive` says whether to reach.
 //
@@ -609,20 +640,41 @@ impl<'a> Iterator for Split<'a> {
 // The borrow is what keeps the walk from copying or consuming the container, and what
 // keeps the container from changing while the iterator lives. As with `Chars`, the
 // fields are private and the compiler fills them in.
+//
+// `position` counts the elements taken from the end `reversed` names (the front when it is
+// clear), so the forward walk is a plain cursor. `.rev()` narrows `items` to what is left
+// and flips the direction, so it walks the rest from the other end and returns the same type.
 export struct Iter<'a, T> {
     items: &'a [T],
-    position: u64
+    position: u64,
+    reversed: bool
 }
 
 impl<'a, T> Iterator for Iter<'a, T> {
     type Item = &'a T
     func next(&mut self) -> Option<&'a T> {
-        if self.position >= self.items.len() {
+        val length = self.items.len()
+        if self.position >= length {
             return Option::None
         }
         val at = self.position
         self.position = at + 1
+        if self.reversed {
+            return Option::Some(&self.items[length - 1 - at])
+        }
         Option::Some(&self.items[at])
+    }
+}
+
+impl<'a, T> Iter<'a, T> {
+    // The elements not yet walked, from the other end.
+    func rev(self) -> Iter<'a, T> {
+        val length = self.items.len()
+        val left = match self.reversed {
+            true => self.items.slice(0..length - self.position),
+            false => self.items.slice(self.position..length)
+        }
+        Iter { items: left, position: 0, reversed: !self.reversed }
     }
 }
 

@@ -180,12 +180,16 @@ pub enum HirStmt {
     ///
     /// `view` is set for a `m.keys()` / `m.values()` head: `iterable` is then the map
     /// itself, never consumed, and `iterator` a shared borrow of each key or value.
+    ///
+    /// `reversed` is the `v.rev()` head over an array or `Vec` held by value: the same
+    /// elements from the last down. An enumerated loop's `index` still counts up from zero.
     ForEach {
         label: Option<String>,
         index: Option<String>,
         iterator: String,
         iterable: HirExpr,
         view: Option<MapView>,
+        reversed: bool,
         body: Vec<HirStmt>,
         span: Span,
     },

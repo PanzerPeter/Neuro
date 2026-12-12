@@ -181,7 +181,7 @@ for i in (0..=5).rev() {
 
 The two spellings differ where they always do: `5` is not in `0..5`, so reversing it starts at `4`; it is in `0..=5`, so reversing that starts at `5`. An empty range is empty in either direction.
 
-`.rev()` applies to a **range only**: it reorders the bounds themselves, not an element stream. `xs.rev()` over an array or a `Vec<T>` fails with ``.rev() reverses a range, so its receiver must be one: write `(start..end).rev()` ``. It composes with everything else a head may carry, and sits innermost, beneath the adapters and `.enumerate()`:
+On a range, `.rev()` reorders the bounds themselves. It composes with everything else a head may carry, and sits innermost, beneath the adapters and `.enumerate()`:
 
 ```neuro
 for (rank, value) in (10..14).rev().enumerate() {
@@ -192,6 +192,17 @@ for (rank, value) in (10..14).rev().enumerate() {
 The position still counts iterations upward while the value descends, for the same reason it counts from zero over any other head: it is a position, not a value the range holds.
 
 A range index into a tensor takes `.rev()` too, reading that axis back to front; see [Slicing and indexing](tensors.md#slicing-and-indexing).
+
+An array or a `Vec<T>` written as a by-value head takes `.rev()` as well, walking from the last element. It binds and consumes exactly as `for x in xs` does, so a `break` releases the elements the loop did not reach. The borrowed walk is `xs.iter().rev()`, a value described under [borrowing iterator values](#borrowing-iterator-values-iter-keys-and-values):
+
+```neuro
+val digits = [1, 2, 3]
+for d in digits.rev() {
+    // 3, 2, 1
+}
+```
+
+Any other receiver without a `.rev()` of its own, a user iterator among them, fails with a message naming `(start..end).rev()` and `xs.iter().rev()`.
 
 ### Striding: `.step(n)`
 
@@ -211,7 +222,7 @@ for i in (0..10).rev().step(3) {
 }
 ```
 
-The stride is an integer of the range's own type and must be positive. A constant stride below one is a compile error (``.step(n) must be a positive integer, found 0``); a stride computed at run time is checked when the loop starts, and a zero one panics rather than looping forever. The loop never adds past its bound, so `(0u8..255u8).step(10)` ends at `250` instead of wrapping. The other order, `(a..b).step(n).rev()`, walks different values and is rejected; write `.rev().step(n)`.
+The stride is an integer of the range's own type and must be positive. A constant stride below one is a compile error (``.step(n) must be a positive integer, found 0``); a stride computed at run time is checked when the loop starts, and a zero one panics rather than looping forever. The loop never adds past its bound, so `(0u8..255u8).step(10)` ends at `250` instead of wrapping. The other order, `(a..b).step(n).rev()`, walks different values and is rejected; write `.rev().step(n)`. Beyond ranges, `.step(n)` works on any iterator value: see the [adapter values](#the-iteration-protocol).
 
 `.step(n)` sits beneath the adapters and `.enumerate()` exactly as `.rev()` does, and a tensor index takes it too (`t[(0..n).step(2)]`).
 
@@ -303,6 +314,8 @@ func roster(teams: &BTreeMap<string, i32>) -> BTreeKeys<string, i32> {
 ```
 
 Each is an ordinary `Iterator`, so it takes the [adapter values](#the-iteration-protocol), a generic `I: Iterator<Item = &T>` parameter and every `for` head, `&mut it` included. The value borrows its container and copies nothing. While it lives, the container cannot be pushed to, inserted into or moved, and one over a function's own local cannot be returned. The receiver must be a binding, a part of one or a borrow: `make().iter()` would walk a value that dies with its statement, and is refused.
+
+`it.rev()` on an `Iter<T>` returns an `Iter<T>` that walks what is left from the other end: `v.iter().rev()` yields the elements last to first, and reversing again walks forward. `.rev().step(2)` takes every other element from the back.
 
 An item borrows the container, not the iterator, so a direct `it.next()` leaves `it` free to step again and two results can be held at once: `val a = it.next()` then `val b = it.next()`. Each still keeps the container frozen while it lives.
 
@@ -502,6 +515,7 @@ func show_evens() {
 - The call consumes the iterator and moves the function in. A closure that writes what it captured can drive an adapter; one that can run only once is refused, since the adapter calls it per element.
 - `.filter`'s predicate takes `&A`, a borrow of the element it may keep. Operators read through it, so `|n| n % 2 == 0` needs no `*`.
 - `.enumerate()` yields `(u64, A)` pairs, counting from zero what it yielded. A [pair head](#pair-heads) takes them apart: `val e = it.enumerate(); for (i, x) in e`.
+- `.step(n)` returns `StepBy<I, A>`: the first element, then every `n`th after it. `n` is a `u64`; a constant below one is a compile error and a zero computed at run time panics with `range step must be positive` at the call. Skipping calls `next` on the inner iterator, so a skipped element still runs a `.map` function above it.
 - A type parameter bounded by `Iterator<Item = T>` takes the adapters too, and is a `for` head by that bound.
 - A type's own method of the same name wins. An array, a `Vec` or a range is not an iterator value, so outside a `for` head the adapters do not apply to it.
 

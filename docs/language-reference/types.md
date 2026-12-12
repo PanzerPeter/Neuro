@@ -334,7 +334,7 @@ for x in &a {  }                     // iterate over a borrow
 - **Element type**: any sized type. An array of `Copy` elements is itself `Copy`. An array holding an owner (a `string`, a non-`Copy` struct) moves rather than copies, and reading one element out moves that element. See [Ownership of an element](ownership.md#ownership-of-elements).
 - **Literals** must be homogeneous. The length is the element count, which must equal `N` when a `[T; N]` annotation is present.
 - **Bounds**: an out-of-range index panics in every build, with `panic: array index out of bounds at <file>:<line>:<col>`. Unlike integer overflow, which wraps in release builds, an index past the end has no defined result to fall back on.
-- **Iteration**: `for x in arr` and `for x in &arr` bind each element in order, and `for (i, x) in arr.enumerate()` also binds its `u64` position. `arr.iter()` is the same walk as a value, an `Iter<T>` yielding `&T` (see [Control Flow](control-flow.md#borrowing-iterator-values-iter-keys-and-values)).
+- **Iteration**: `for x in arr` and `for x in &arr` bind each element in order, `for x in arr.rev()` from the last, and `for (i, x) in arr.enumerate()` also binds its `u64` position. `arr.iter()` is the same walk as a value, an `Iter<T>` yielding `&T` (see [Control Flow](control-flow.md#borrowing-iterator-values-iter-keys-and-values)).
 
 ## Borrowed Slices (`&[T]` / `&mut [T]`)
 
@@ -571,8 +571,9 @@ func main() -> i32 {
 | `v.len()` | `u64` | Live element count |
 | `v.clear()` | nothing | Drops every element, keeping the buffer |
 | `for x in v` | nothing | Iterates the live elements in order, consuming `v` |
+| `for x in v.rev()` | nothing | The same, from the last element |
 | `for x in &v` / `&mut v` | nothing | Iterates the elements as `&T` / `&mut T`, leaving `v` usable |
-| `v.iter()` | `Iter<T>` | An iterator value yielding `&T`; holds `v` borrowed while it lives |
+| `v.iter()` | `Iter<T>` | An iterator value yielding `&T`; holds `v` borrowed while it lives. `.rev()` on it walks from the end |
 
 `for x in v` consumes `v` whatever its element type. Each pass owns the element it is handed, and leaving the loop early drops the ones it did not reach. `for x in &v` binds each element as a `&T`, read in place. `for x in &mut v` binds a `&mut T` that writes the slot. Either way `v` stays borrowed for the whole loop, so the body cannot push to it.
 

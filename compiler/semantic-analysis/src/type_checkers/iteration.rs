@@ -26,6 +26,8 @@ const INTO_ITER_METHOD: &str = "into_iter";
 pub(crate) const NEXT_METHOD: &str = "next";
 /// The `for`-head form that drives a `Chars` iterator by byte offset.
 const CHAR_INDICES_METHOD: &str = "char_indices";
+/// The adapter that walks an array or `Vec` head from the end.
+const REV_METHOD: &str = "rev";
 /// The map head forms binding one half of each entry, indexed by that half's position
 /// in the entry pair.
 pub(crate) const MAP_VIEWS: [&str; 2] = ["keys", "values"];
@@ -265,6 +267,31 @@ pub(crate) fn map_view_receiver(iterable: &Expr) -> Option<(&Expr, usize)> {
     };
     let half = MAP_VIEWS.iter().position(|view| *view == field.name)?;
     args.is_empty().then_some((object.as_ref(), half))
+}
+
+/// The receiver of a `x.rev()` `for` head, or `None` for any other iterable. Whether it
+/// is the by-value head form is decided by the receiver's type ([`walks_reversed`]).
+pub(crate) fn rev_head_receiver(iterable: &Expr) -> Option<&Expr> {
+    let Expr::Call { func, args, .. } = iterable else {
+        return None;
+    };
+    let Expr::FieldAccess { object, field, .. } = func.as_ref() else {
+        return None;
+    };
+    (field.name == REV_METHOD && args.is_empty()).then_some(object.as_ref())
+}
+
+/// Whether `.rev()` on a `for` head of type `ty` is the head form walking from the end: an
+/// array or a `Vec` held by value. Any other receiver's `.rev()` is a method call.
+pub(crate) fn walks_reversed(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Array { .. }
+            | Type::Collection {
+                kind: CollectionKind::Vec,
+                ..
+            }
+    )
 }
 
 /// The key and value types of a `HashMap` / `BTreeMap`, through any borrow of one.

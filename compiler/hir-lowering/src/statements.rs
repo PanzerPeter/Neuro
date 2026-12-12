@@ -7,6 +7,7 @@ use shared_types::Span;
 use crate::extents::variable;
 use crate::iteration::{
     LoopPosition, char_indices_receiver, map_entry_types, map_loop_item, map_view_receiver,
+    rev_head_receiver,
 };
 use crate::{LoopCtx, Lowerer, LoweringError};
 
@@ -297,9 +298,16 @@ impl Lowerer {
                     }
                     None => None,
                 };
+                let mut reversed = false;
                 let (iterable, view) = match viewed {
                     Some((receiver, view)) => (receiver, Some(view)),
-                    None => (self.lower_expr(iterable, None)?, None),
+                    None => {
+                        let rev = rev_head_receiver(iterable).is_some();
+                        self.rev_head = rev.then(|| iterable.span());
+                        let lowered = self.lower_expr(iterable, None)?;
+                        reversed = rev && self.rev_head.take().is_none();
+                        (lowered, None)
+                    }
                 };
                 let entry = map_entry_types(&iterable.ty);
                 let element_ty = match (entry, Self::collection_element(&iterable.ty)) {
@@ -346,7 +354,8 @@ impl Lowerer {
                 };
                 if !adapters.is_empty() {
                     let adapted = self.lower_adapted_for_each(
-                        label, index, iterator, iterable, view, element_ty, adapters, body, *span,
+                        label, index, iterator, iterable, view, reversed, element_ty, adapters,
+                        body, *span,
                     )?;
                     return Ok(with_loop_source(source, adapted, *span));
                 }
@@ -364,6 +373,7 @@ impl Lowerer {
                     iterator: iterator.name.clone(),
                     iterable,
                     view,
+                    reversed,
                     body,
                     span: *span,
                 };

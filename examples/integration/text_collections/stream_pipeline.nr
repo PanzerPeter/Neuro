@@ -1,7 +1,7 @@
 // The iteration protocol carrying a small stream pipeline. Integration example:
 // `IntoIterator` and `Iterator` with associated types, `.map` and `.filter` both as head
-// adapters and as adapter values a function returns, a range value strided and reversed
-// into the same adapters, an array walked by borrow with `.iter()` into an adapter chain a
+// adapters and as adapter values a function returns, a range value and a container's
+// `.iter()` strided and reversed into the same adapters, an array walked by borrow with `.iter()` into an adapter chain a
 // function returns as `impl Iterator<Item = i32>`, a bound `S: Iterator<Item = i32>`,
 // generic structs, closures in a struct field, `|>` and `>>` over every function-value
 // spelling, `Option`, and `for`-in. A source, a transform and a filter are three types,
@@ -251,6 +251,12 @@ func main() -> i32 {
     val every_other = (0..readings.samples.len()).rev().step(2)
     val alternate = every_other.map(|i| readings.samples[i])
     println("every other sample, newest first, totals {stream_total(alternate)}")
+
+    // A container's iterator reverses and strides the same way, so the walk needs no
+    // index: `.iter().rev().step(2)` yields `&i32`, which `.map` reads into the consumer's
+    // `i32`. A hole may hold string literals, so the verdict is chosen where it prints.
+    val by_borrow = readings.samples.iter().rev().step(2).map(|s| *s)
+    println("the same walk by borrow {if stream_total(by_borrow) == 29 { "matches" } else { "differs" }}")
 
     // The same samples borrowed in place rather than copied into an iterator: the chain
     // `spikes` returns reads `readings.samples` itself, through the same consumer.

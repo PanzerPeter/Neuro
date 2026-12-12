@@ -12,6 +12,7 @@ use crate::type_checkers::lifetime_flow::RECEIVER;
 use crate::types::Type;
 
 use super::borrow_target_of;
+use super::borrow_targets::sliced_reference;
 
 /// The trailing value expression of a block: the last statement when it is a
 /// bare expression. Used to follow a returned reference into the tail of an
@@ -268,6 +269,10 @@ impl TypeChecker {
 
     fn check_escaping_borrows(&mut self, expr: &Expr, escape: Escape<'_>) {
         let expr = expr.resolved();
+        if let Some(reference) = sliced_reference(self, expr) {
+            self.check_escaping_borrows(reference, escape);
+            return;
+        }
         // A `.slice` view borrows its receiver exactly as `&receiver` does.
         if matches!(expr, Expr::Call { .. })
             && let Some((place, _)) = borrow_target_of(expr)

@@ -259,7 +259,7 @@ func main() -> i32 {
         .check("step_on_array.nr", source)
         .expect_err("a stepped array head should be rejected");
     assert!(
-        error.contains("`.step(n)` strides over a range"),
+        error.contains("write `xs.iter().step(n)`"),
         "unexpected diagnostic: {error}"
     );
 }

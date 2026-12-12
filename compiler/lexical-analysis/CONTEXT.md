@@ -89,14 +89,17 @@ variant: the decoder can only decide plain-vs-interpolated after walking the con
 `decode_string_literal` splits text from holes, decoding escapes (`\{` / `\}` write literal
 braces; an unescaped `}` outside a hole is `LexError::UnescapedClosingBrace`)
 and recording each hole's raw source with its **absolute** file span, so the parser's sub-parse
-of the hole reports at real columns. Hole bounds come from brace-depth matching that skips char
-literals, so a `\u{...}` payload's brace does not close the hole. A `"` inside a hole is not
-supported (the quote ends the string token) and surfaces as
-`LexError::UnterminatedInterpolation`.
+of the hole reports at real columns. Hole bounds come from `hole_end`, a brace-depth scan that
+steps over nested string and char literals, so a `\u{...}` payload's brace does not close the hole
+and a string inside a hole (`"{if ok { "yes" } else { "no" }}"`) nests to any depth, as Python
+3.12 lexes f-strings. The string regex still matches first and stops at the first unescaped `"`;
+when the content holds a `{`, `literal_end` finds the real end and the callback bumps the lexer
+to it. A hole that never closes is `LexError::UnterminatedInterpolation`.
 
 An ordinary literal ends on its line: neither string regex admits a raw newline, so an unclosed
 `"` is reported as `UnterminatedString` on its own line instead of running on to the next `"`
-in the file. Only a block string spans lines.
+in the file. The same holds for every hole of an ordinary literal, nested strings included. Only
+a block string spans lines.
 
 A triple-quoted (block) string `"""…"""` produces the same `TokenKind::String` payload as an
 ordinary literal, so nothing downstream distinguishes the two forms. It is declared as a bare
@@ -158,8 +161,8 @@ deliberately outside CI so the workspace keeps no Node dependency.
 Three grammar rules are load-bearing and easy to break:
 - the escape rule must match `\u{...}` and `\xNN` **whole**: matching a bare `\\.` leaves the
   brace of `\u{1F600}` to the interpolation rule, which then reads the codepoint as a `{expr}` hole;
-- the interpolation rule does not include `$self`, because a hole may not contain a `"` string
-  literal;
+- `#interpolation_body` includes `#triple_strings` and `#strings`, so a string inside a hole
+  opens a nested string and the hole's `}` resumes the outer one, matching `hole_end`;
 - the block-comment rule is its own `#block_comment` repository entry that includes only *itself*,
   not `#comments`: recursing through `#comments` would let the line rule `//.*$` inside a block
   comment consume the `*/` that closes it, which the lexer does not do.

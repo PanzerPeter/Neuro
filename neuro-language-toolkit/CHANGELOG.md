@@ -3,6 +3,13 @@
 Changes to the Neuro VS Code extension. Grammar updates that follow a language change are
 listed in the [Neuro changelog](https://github.com/PanzerPeter/Neuro/blob/main/CHANGELOG.md).
 
+## 2.0.1
+
+### Changed
+
+- A string literal inside an interpolation hole highlights as a nested string, holes included, and
+  `StepBy` highlights as a prelude type.
+
 ## 2.0.0
 
 ### Changed

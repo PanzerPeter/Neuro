@@ -427,6 +427,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 iterator,
                 iterable,
                 view,
+                reversed,
                 body,
                 ..
             } => {
@@ -453,7 +454,7 @@ impl<'ctx> CodegenContext<'ctx> {
                         index.as_deref(),
                         iterator,
                         iterable,
-                        &obj_ty,
+                        *reversed,
                         body,
                     );
                 }
@@ -476,7 +477,14 @@ impl<'ctx> CodegenContext<'ctx> {
                         body,
                     );
                 }
-                self.codegen_for_each(label.as_deref(), index.as_deref(), iterator, iterable, body)
+                self.codegen_for_each(
+                    label.as_deref(),
+                    index.as_deref(),
+                    iterator,
+                    iterable,
+                    *reversed,
+                    body,
+                )
             }
             HirStmt::Break { label, value, .. } => {
                 let target = self.lookup_loop_target(label.as_deref())?;

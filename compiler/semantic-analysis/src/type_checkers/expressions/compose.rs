@@ -137,6 +137,9 @@ impl TypeChecker {
                 self.functions.get(&key).cloned()
             }
             Expr::FieldAccess { object, field, .. } => {
+                if let Some(param) = self.builtin_method_param(object, field, type_args) {
+                    return Some(param);
+                }
                 match self.bound_method_signature(object, field, type_args) {
                     Some(signature) => Some(signature),
                     None => return self.untyped_composition(span),
@@ -213,6 +216,75 @@ impl TypeChecker {
         self.quietly(|checker| {
             checker.instantiate_signature(&field.name, &sig, type_args, field.span)
         })
+    }
+
+    /// The parameter of a method the compiler supplies rather than an `impl` declares, read
+    /// from the receiver's type as its call reads it: a collection method, an integer's
+    /// wrapping, saturating or checked arithmetic, a float's `.pow`, and a derivable trait's
+    /// method (`eq`, a comparison, `fmt_debug`). `None` for every other method, and for one
+    /// the receiver's own `impl` declares, which [`Self::bound_method_signature`] reads.
+    fn builtin_method_param(
+        &mut self,
+        object: &Expr,
+        field: &Identifier,
+        type_args: &[GenericArg],
+    ) -> Option<Type> {
+        if !type_args.is_empty() {
+            return None;
+        }
+        let receiver = self.quietly(|checker| checker.check_expr(object, None))?;
+        let method = field.name.as_str();
+        let declared = match receiver.auto_deref().referent() {
+            Type::Struct(name) | Type::Enum(name) | Type::Newtype(name) => self
+                .impl_methods
+                .get(name)
+                .is_some_and(|methods| methods.contains_key(method)),
+            Type::Collection { kind, args } => {
+                return crate::type_checkers::collections::collection_method_param(
+                    *kind, args, method,
+                );
+            }
+            _ => false,
+        };
+        if declared {
+            return None;
+        }
+        // Scalar intrinsics take a value receiver, as their calls do.
+        let int_arithmetic = matches!(
+            method,
+            "wrapping_add"
+                | "wrapping_sub"
+                | "wrapping_mul"
+                | "saturating_add"
+                | "saturating_sub"
+                | "saturating_mul"
+                | "shr"
+                | "checked_add"
+                | "checked_sub"
+                | "checked_mul"
+        );
+        if (int_arithmetic && self.is_integral(&receiver))
+            || (method == "pow" && self.is_floating(&receiver))
+        {
+            return Some(receiver);
+        }
+        if let (Type::Tensor { element, .. }, "pow") = (receiver.referent(), method)
+            && self.is_floating(element)
+        {
+            return Some((**element).clone());
+        }
+        // `register_with_pool` belongs to a `pool`, never to a composition.
+        if method == crate::type_checkers::pools::REGISTER_WITH_POOL_METHOD {
+            return None;
+        }
+        match self
+            .supplied_trait_signature(&receiver, method)?
+            .0
+            .as_slice()
+        {
+            [param] => Some(param.clone()),
+            _ => None,
+        }
     }
 
     fn untyped_composition(&mut self, span: Span) -> Option<Type> {

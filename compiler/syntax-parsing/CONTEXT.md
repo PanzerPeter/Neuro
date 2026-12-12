@@ -365,7 +365,7 @@ the tuple-index parse, so it needs no expression grammar of its own.
   beneath the whole adapter chain into `Stmt::ForRange`'s `reversed` field, and
   `index_argument_from` (`expr_index.rs`) peels the same call off an index axis into
   `TensorIndexArg::Range`'s. On any other receiver it stays a method call: a `Range` value has a
-  `.rev()` of its own, and the type checker names the range spelling on a receiver that has
+  `.rev()` of its own, and the type checker names the range and `.iter()` spellings on a receiver that has
   none. `AdapterTakesNoArguments` covers `.rev(x)` on a literal and `.enumerate(x)` alike.
 - **`.step(n)` sits directly above `.rev()`.** `strip_step` peels it off a range literal, reversed
   or not, before `strip_rev` runs, into `Stmt::ForRange`'s `step`, and `expr_index.rs` does the

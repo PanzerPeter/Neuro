@@ -232,7 +232,7 @@ fn a_range_value_needs_integer_bounds() {
 
 /// Striding down from the top and reversing an upward stride visit different values, and
 /// only the first is written `.rev().step(n)`: a `Step` has no `.rev()`, as a value or in
-/// a head.
+/// a head. Striding a stride is an ordinary iterator `.step(n)`.
 #[test]
 fn rev_after_step_is_refused() {
     for (name, body) in [
@@ -243,32 +243,33 @@ fn rev_after_step_is_refused() {
         assert_check_error(
             &format!("range_values_rev_{name}.nr"),
             &format!("func main() -> i32 {{\n    {body}\n    0\n}}\n"),
-            "`.rev()` reverses a range, so its receiver must be one",
+            "write `(start..end).rev()` or `xs.iter().rev()`",
         );
     }
-    assert_check_error(
+    assert_exit(
         "range_values_step_twice.nr",
-        "func main() -> i32 {\n    val s = (0..9).step(3).step(2)\n    0\n}\n",
-        "`.step(n)` strides over a range, so its receiver must be one",
+        "func main() -> i32 {\n    mut t = 0\n    for x in (0..9).step(3).step(2) { t = t * 10 + x }\n    t\n}\n",
+        6,
     );
 }
 
-/// The range-only methods keep their diagnostic on every other receiver, in a head and
-/// outside one alike.
+/// On a receiver that is neither a range nor an iterator, `.rev()` and `.step(n)` name the
+/// spellings that work, outside a head and (for `.step`) in one. A by-value array head's
+/// `.rev()` is the reversed walk, covered with the other surface gaps.
 #[test]
 fn rev_and_step_on_a_non_range_name_the_range_spelling() {
-    for body in ["for x in xs.rev() { }", "val r = xs.rev()"] {
+    for body in ["for x in (&xs).rev() { }", "val r = xs.rev()"] {
         assert_check_error(
             "range_values_array_rev.nr",
             &format!("func main() -> i32 {{\n    val xs = [1, 2]\n    {body}\n    0\n}}\n"),
-            "`.rev()` reverses a range, so its receiver must be one",
+            "write `(start..end).rev()` or `xs.iter().rev()`",
         );
     }
     for body in ["for x in xs.step(2) { }", "val r = xs.step(2)"] {
         assert_check_error(
             "range_values_array_step.nr",
             &format!("func main() -> i32 {{\n    val xs = [1, 2]\n    {body}\n    0\n}}\n"),
-            "`.step(n)` strides over a range, so its receiver must be one",
+            "write `xs.iter().step(n)`",
         );
     }
 }

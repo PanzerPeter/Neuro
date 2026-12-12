@@ -506,6 +506,31 @@ pub(crate) fn map_view_receiver(iterable: &ast_types::Expr) -> Option<(&ast_type
     args.is_empty().then_some((object.as_ref(), view))
 }
 
+/// The receiver of a `x.rev()` `for` head, or `None` for any other iterable. Whether it
+/// is the by-value head form is decided by the receiver's type ([`walks_reversed`]).
+pub(crate) fn rev_head_receiver(iterable: &ast_types::Expr) -> Option<&ast_types::Expr> {
+    let ast_types::Expr::Call { func, args, .. } = iterable else {
+        return None;
+    };
+    let ast_types::Expr::FieldAccess { object, field, .. } = func.as_ref() else {
+        return None;
+    };
+    (field.name == "rev" && args.is_empty()).then_some(object.as_ref())
+}
+
+/// Whether `.rev()` on a `for` head of type `ty` is the head form walking from the end: an
+/// array or a `Vec` held by value.
+pub(crate) fn walks_reversed(ty: &HirType) -> bool {
+    matches!(
+        ty,
+        HirType::Array { .. }
+            | HirType::Collection {
+                kind: HirCollectionKind::Vec,
+                ..
+            }
+    )
+}
+
 /// The key and value types of a `HashMap` / `BTreeMap`, through any borrow of one.
 pub(crate) fn map_entry_types(ty: &HirType) -> Option<(HirType, HirType)> {
     match ty.referent() {

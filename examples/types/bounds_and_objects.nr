@@ -121,7 +121,6 @@ func main() -> i32 {
 
     val inside = Thermometer { celsius: 21 }
     val outside = Thermometer { celsius: 14 }
-    val first: &dyn Reading<Unit = i32> = &outside
-    val second: &dyn Reading<Unit = i32> = &inside
-    warmest([first, second]) + total([1, 2, 3], 0)
+    // Each borrow in the literal coerces to the array's trait object.
+    warmest([&outside, &inside]) + total([1, 2, 3], 0)
 }

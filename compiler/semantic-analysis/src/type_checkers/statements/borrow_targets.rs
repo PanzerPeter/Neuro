@@ -163,6 +163,10 @@ pub(super) fn tail_borrow_targets<'a>(
     while let Expr::Paren(inner, _) = expr {
         expr = inner.resolved();
     }
+    if let Some(reference) = sliced_reference(checker, expr) {
+        tail_borrow_targets(checker, reference, blocks, followed, carried);
+        return;
+    }
     if let Some(target) = borrow_target_of(expr) {
         carried.places.push(target);
         return;
@@ -366,6 +370,18 @@ pub(super) fn block_tail_borrow_targets<'a>(
 /// so the checker treats the call exactly like an `&receiver` for provenance and
 /// aliasing; `register_slice_borrow` records the matching transient borrow, which this
 /// promotes to a persistent one when the call initializes a binding.
+/// The reference a `.slice` view is cut from, when its receiver is one (`xs.slice(r)` with
+/// `xs: &[T]`, or a field holding one). Such a view borrows the referent, not the place
+/// holding the reference, so it carries whatever that reference holds.
+pub(super) fn sliced_reference<'a>(checker: &TypeChecker, expr: &'a Expr) -> Option<&'a Expr> {
+    if !matches!(expr, Expr::Call { .. }) {
+        return None;
+    }
+    let base = TypeChecker::slice_borrow_base(expr);
+    let is_reference = matches!(checker.projection_type(base), Some(Type::Reference { .. }));
+    (!std::ptr::eq(base, expr) && is_reference).then_some(base)
+}
+
 pub(super) fn slice_receiver_of(expr: &Expr) -> Option<String> {
     if !matches!(expr, Expr::Call { .. }) {
         return None;

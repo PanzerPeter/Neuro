@@ -154,9 +154,13 @@ impl TypeChecker {
         match place {
             Place::Var(target) => {
                 let Some(symbol) = self.symbols.lookup(&target.name) else {
-                    self.record_error(TypeError::UndefinedVariable {
-                        name: target.name.clone(),
-                        span: target.span,
+                    let name = target.name.clone();
+                    let span = target.span;
+                    let constant =
+                        self.constants.contains_key(&name) || self.const_scope.contains_key(&name);
+                    self.record_error(match constant {
+                        true => TypeError::AssignToConst { name, span },
+                        false => TypeError::UndefinedVariable { name, span },
                     });
                     return None;
                 };

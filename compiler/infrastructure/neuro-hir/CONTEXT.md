@@ -253,6 +253,8 @@ a counted loop already computes the position it would yield. `HirStmt::ForRange`
 `reversed: bool` for the same reason: `.rev()` reorders the bounds a counted loop already holds.
 An enumerated reversed loop counts its position up while its binding counts down. `step:
 Option<Box<HirExpr>>` is `.step(n)`, a positive stride of the range's own type evaluated once.
+`HirStmt::ForEach` carries `reversed: bool` too, the `for x in v.rev()` head over an array or a
+`Vec` held by value: the same counted walk, reading element `len - 1 - i`.
 `HirStmt::ForEach::view: Option<MapView>` is the `m.keys()` / `m.values()` head form over a map:
 `iterable` is the map, never consumed, and the binding a shared borrow of the named half.
 

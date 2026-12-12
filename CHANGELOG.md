@@ -11,6 +11,41 @@ means.
 
 ## [Unreleased]
 
+## [5.81.0] - 2026-12-12
+
+### Added
+
+- A string literal inside an interpolation hole opens a string of its own, to any depth:
+  `"{if ok { "yes" } else { "no" }}"` and `"{names.get("ann") ?? 0}"` work in ordinary and block
+  strings. An ordinary literal and its holes still end on their line. The editor grammar highlights
+  the nested string.
+- `.step(n)` on any iterator value returns `StepBy<I, A>`, the first element and then every `n`th:
+  `v.iter().step(2)`, `words.chars().step(3)`. `n` is a `u64`; a constant below one is a compile
+  error and a zero computed at run time panics at the call.
+- `v.iter().rev()` walks an array, slice or `Vec` from the last element, returning an `Iter<T>` that
+  walks what is left from the other end. `for x in v.rev()` over an array or `Vec` held by value
+  walks from the end and consumes it as `for x in v` does, releasing what a `break` leaves.
+- A method the compiler supplies can be the first stage of `>>`: `readings.get >> first_or_zero`,
+  `n.wrapping_add >> double`, `x.pow >> round`, and a derived `eq` or comparison.
+- An array literal of borrows coerces to an array of trait objects: `val shapes: [&dyn Shape; 2] =
+  [&square, &rect]`, and the same literal passed to a `[&dyn Shape; 2]` parameter.
+  Example: `examples/control_flow/reverse_and_step.nr`.
+- Benchmark `reverse_walk`: a `Vec` swept from the end with `.iter().rev()` against C++ reverse
+  iterators.
+
+### Changed
+
+- Assigning to a `const` reports ``cannot assign to 'N': it is a constant``, with a hint to use a
+  `mut` binding, instead of calling `N` an undefined variable.
+- `.rev()` and `.step(n)` on a receiver that has neither name the `.iter()` spellings alongside the
+  range ones.
+
+### Fixed
+
+- A slice taken from a reference (`xs.slice(1..n)` with `xs: &[T]` a local copy of a parameter, or a
+  reference field of a by-value struct) was refused when returned, as if it borrowed the local
+  holding the reference. It now borrows what the reference points at.
+
 ## [5.80.0] - 2026-12-11
 
 ### Added

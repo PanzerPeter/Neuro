@@ -437,6 +437,7 @@ impl TypeChecker {
                 body,
                 span: _,
             } => {
+                let mut reversed = false;
                 // `m.keys()` / `m.values()` over a map place is a head form: it borrows the
                 // map for the loop and binds a shared borrow of each key or value.
                 let view = super::iteration::map_view_receiver(iterable).filter(|(receiver, _)| {
@@ -453,7 +454,19 @@ impl TypeChecker {
                     (None, Some(receiver)) => {
                         self.check_char_indices_head(receiver, iterable.span())
                     }
-                    (None, None) => self.check_expr(iterable, None).unwrap_or(Type::Unknown),
+                    (None, None) => {
+                        let rev = super::iteration::rev_head_receiver(iterable);
+                        self.rev_head = rev.map(|_| iterable.span());
+                        let ty = self.check_expr(iterable, None).unwrap_or(Type::Unknown);
+                        reversed = rev.is_some() && self.rev_head.take().is_none();
+                        ty
+                    }
+                };
+                // A reversed head is its receiver, walked from the end: the receiver is
+                // what the loop consumes or copies.
+                let iterable = match super::iteration::rev_head_receiver(iterable) {
+                    Some(receiver) if reversed => receiver,
+                    _ => iterable,
                 };
                 let entry = super::iteration::map_entry_types(&iterable_ty);
                 // A borrowed tensor head lends a row (or element) that lives for one step.

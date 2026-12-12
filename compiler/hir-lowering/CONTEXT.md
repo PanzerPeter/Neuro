@@ -427,6 +427,11 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
   (`map_loop_item`). For `m.keys()` / `m.values()` over a map (`map_view_receiver`) the
   iterable is the map itself and `HirStmt::ForEach::view` names the half bound, which an
   adapter chain carries through (`lower_adapted_for_each` takes the view).
+  A `for x in v.rev()` head over an array or a `Vec` held by value is a counted `ForEach` with
+  `reversed` set. The loop sets `rev_head` to the head's span before lowering the iterable, and
+  `lower_method_call` answers the receiver itself when the span matches and `walks_reversed`
+  holds, clearing the field; a field still set afterwards means the `.rev()` was an ordinary
+  call. The checker decides the same way, so the two cannot disagree on which heads reverse.
   A `LoopPosition` picks where the position binding's value comes from. `Step` is the counter
   above; `ByteOffset` is what a `text.char_indices()` head takes (`char_indices_receiver`
   recognises it on the AST iterable, ahead of lowering it): the loop samples the iterator's own
@@ -450,8 +455,10 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
   no method of the name to `lower_iterator_adapter`, which builds a `StructLiteral` of the
   prelude's `Map` / `Filter` / `Enumerate` instance (`instantiate_generic_struct` at the
   receiver, its `protocol_item_type` and the function's result) holding the receiver and the
-  function, lowered through `lower_function_arg` with the element as its hint. No backend sees
-  an adapter: the instance's own `impl Iterator` drives it through the protocol path above.
+  function, lowered through `lower_function_arg` with the element as its hint. `.step(n)`
+  (`lower_step_by`) builds a block that holds the receiver and then the stride in source order,
+  guards `stride != 0` with the `range step must be positive` panic, and ends in the `StepBy`
+  literal. No backend sees an adapter: the instance's own `impl Iterator` drives it through the protocol path above.
 - **Range values** (`range_values.rs`). An `Expr::Range` reaching `lower_expr` becomes a
   `StructLiteral` of the prelude's `Range` instance at the bounds' type (`lower_range_bounds`,
   shared with `ForRange`; a `Range<T>` expectation types an unsuffixed literal), with a stride of
@@ -463,7 +470,7 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
   an array, slice or `Vec` and `.keys()` / `.values()` on a map to `lower_container_iterator`,
   ahead of every other builtin: a `StructLiteral` of the prelude's `Iter` (the receiver borrowed
   shared and unsized to `&[T]` with `SliceCoerce`) or map view (the map borrowed shared), with its
-  cursor at zero. The view's walk calls the map intrinsics `__slot_count`, `__slot_live`,
+  cursor at zero (`Iter` also starts with `reversed` clear). The view's walk calls the map intrinsics `__slot_count`, `__slot_live`,
   `__key_at` and `__value_at`, which `lower_collection_method` types like any collection method.
 - **Traits.** The parser has already injected each trait's default methods into the matching
   `impl Trait for Type` blocks, so trait impls and their inherited defaults lower through the
@@ -666,7 +673,10 @@ a `HirExprKind::Variable` of `HirType::Function`).
 
 A composition arrives as the closure the parser built (`ast_types::COMPOSE_PARAM`); the only
 lowering of its own is `compose_param`, which types that parameter from the first stage's
-signature when the hint leaves it open, as the checker's `compose_param` does.
+signature when the hint leaves it open, as the checker's `compose_param` does. A bound builtin
+method as the first stage reads its parameter from `builtin_method_param` (`closures.rs`), the
+mirror of the checker's, with `collection_method_signature` split out of
+`lower_collection_method` so both read one table.
 `lower_function_value` lowers a function named as a value (`val f = square`, BUG-071), an
 associated path (`Point::scale`), a non-generic enum's tuple variant (`Error::Io`, signature from
 `variant_constructor_signature`, which `assoc_signature` falls back to), a generic enum's tuple

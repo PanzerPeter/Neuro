@@ -167,6 +167,7 @@ mod struct_by_value;
 mod struct_shorthand_update;
 mod structs;
 mod supertraits;
+mod surface_gaps;
 mod system_io;
 mod tail_if_return;
 mod target_cpu;

@@ -57,9 +57,20 @@ impl TypeChecker {
             };
         }
 
-        let element_ty = self
+        let first_ty = self
             .check_expr(&elements[0], expected_element.as_ref())
             .unwrap_or(Type::Unknown);
+        // An annotated element type the first element coerces to (`&Sq` to `&dyn Shape`,
+        // `&[i32; 3]` to `&[i32]`) is the array's, so each element coerces as a `let` would.
+        let element_ty = match expected_element {
+            Some(expected)
+                if !first_ty.is_compatible_with(&expected)
+                    && self.assignable(&first_ty, &expected) =>
+            {
+                expected
+            }
+            _ => first_ty,
+        };
         // The array takes ownership of a non-`Copy` element, so `[s, s]` is a double
         // move of `s` rather than two copies of one buffer. Recorded as each element
         // is checked, so the second read of a moved binding is the one reported.
@@ -76,7 +87,7 @@ impl TypeChecker {
             }
             if !matches!(element_ty, Type::Unknown)
                 && !matches!(el_ty, Type::Unknown)
-                && !el_ty.is_compatible_with(&element_ty)
+                && !self.assignable(&el_ty, &element_ty)
             {
                 self.record_error(TypeError::Mismatch {
                     expected: element_ty.clone(),

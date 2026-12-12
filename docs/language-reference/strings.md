@@ -67,7 +67,7 @@ val version: i32 = 3
 val message = "Welcome to {name} v{version}, next is {version + 1}"
 ```
 
-A hole holds any expression: a call, a field access, an `if`, or a block. Two limits apply. A hole cannot contain a `"` literal, because the quote ends the enclosing literal and the hole is reported as ``interpolation hole opened with `{` is never closed``. An interpolated literal is not a constant, so it cannot appear in a pattern. Write a literal brace as `\{` or `\}`. An unescaped `}` outside a hole is a lexical error.
+A hole holds any expression: a call, a field access, an `if`, or a block. A string literal inside a hole opens a string of its own, which may hold holes too, so `"{if ok { "yes" } else { "no" }}"` and `"{names.get("ann") ?? 0}"` work. An ordinary literal and every hole in it stay on one line. An interpolated literal is not a constant, so it cannot appear in a pattern. Write a literal brace as `\{` or `\}`. An unescaped `}` outside a hole is a lexical error.
 
 An optional `:spec` after the expression chooses the rendering. The shape is `[< > ^] [+] [0] [width] [.precision] [kind]`, where *kind* is one of `? e d x X b o`:
 

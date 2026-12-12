@@ -416,7 +416,7 @@ val ready = prepare(reading)
 val batch = other |> prepare
 ```
 
-Both operands are function values, spelled the same ways as a `|>` target. The first operand types the composition. A later stage is called with the output of the stage before it, so generics and closure parameters infer from there. A generic first operand needs a turbofish (`identity::<i32> >> double`). A stage that cannot take the previous stage's output fails at that stage, for example `type mismatch: expected string, found i32` when the output is `i32` and the next stage takes `string`.
+Both operands are function values, spelled the same ways as a `|>` target. The first operand types the composition. A later stage is called with the output of the stage before it, so generics and closure parameters infer from there. A generic first operand needs a turbofish (`identity::<i32> >> double`). A method the compiler supplies, bound to its receiver, may come first too, its parameter read from the method: `readings.get >> first_or_zero` takes a `u64` position, and `n.wrapping_add >> double` an `i32`. A stage that cannot take the previous stage's output fails at that stage, for example `type mismatch: expected string, found i32` when the output is `i32` and the next stage takes `string`.
 
 - **Associativity.** Left to right: `f >> g >> h` applies `f` first.
 - **Precedence.** Tighter than `|>`, looser than everything else, so `x |> f >> g` applies the composed function to `x`. A composition called in place needs no name: `(f >> g)(x)`.

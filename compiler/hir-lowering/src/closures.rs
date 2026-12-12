@@ -431,6 +431,9 @@ impl Lowerer {
                         .1;
                     return params.into_iter().next().ok_or_else(unresolved);
                 }
+                if let Some(param) = self.builtin_method_param(&receiver.ty, &field.name)? {
+                    return Ok(param);
+                }
                 let owner = match receiver.ty.referent() {
                     HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. } => {
                         name
@@ -454,6 +457,56 @@ impl Lowerer {
             _ => return Err(unresolved()),
         };
         params.into_iter().next().ok_or_else(unresolved)
+    }
+
+    /// The parameter of a method the compiler supplies rather than an `impl` declares, read
+    /// as the checker reads it: a collection method, an integer's wrapping, saturating or
+    /// checked arithmetic, a float's `.pow`, a comparison method and `fmt_debug`. `None`
+    /// for any other method and for one the receiver's own `impl` declares.
+    fn builtin_method_param(
+        &mut self,
+        receiver: &HirType,
+        method: &str,
+    ) -> Result<Option<HirType>, LoweringError> {
+        let referent = receiver.referent();
+        if self.declares_method(referent, method) {
+            return Ok(None);
+        }
+        if matches!(referent, HirType::Collection { .. }) {
+            let (params, _) = self.collection_method_signature(receiver, method)?;
+            return Ok(<[HirType; 1]>::try_from(params).ok().map(|[param]| param));
+        }
+        let int_arithmetic = matches!(
+            method,
+            "wrapping_add"
+                | "wrapping_sub"
+                | "wrapping_mul"
+                | "saturating_add"
+                | "saturating_sub"
+                | "saturating_mul"
+                | "shr"
+                | "checked_add"
+                | "checked_sub"
+                | "checked_mul"
+        );
+        let param = match (referent, method) {
+            _ if int_arithmetic && crate::is_integer(receiver) => receiver.clone(),
+            (_, "pow") if crate::is_float(receiver) => receiver.clone(),
+            (HirType::Tensor { element, .. }, "pow") => (**element).clone(),
+            (_, "fmt_debug") => HirType::Reference {
+                inner: Box::new(HirType::Collection {
+                    kind: neuro_hir::HirCollectionKind::StringBuilder,
+                    args: Vec::new(),
+                }),
+                mutable: true,
+            },
+            _ if crate::operator_traits::comparison_op(method).is_some() => HirType::Reference {
+                inner: Box::new(referent.clone()),
+                mutable: false,
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(param))
     }
 
     /// Lift `body`, over `params`, into a closure item that captures nothing, and hand

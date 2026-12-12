@@ -60,6 +60,10 @@ func main() -> i32 {
     passed += check("ready={ready} grade={grade}", "ready=true grade=A")
     passed += check("{name:?} {grade:?}", "\"Neuro\" 'A'")
 
+    // A hole may hold string literals, nested interpolations included: each inner string
+    // closes inside the hole and the hole's `}` resumes the outer one.
+    passed += check("{if ready { "on v{version}" } else { "off" }}", "on v3")
+
     // `\{` and `\}` write literal braces; an unescaped `}` outside a hole is an error.
     passed += check("\{not a hole\}", "\{not a hole\}")
 

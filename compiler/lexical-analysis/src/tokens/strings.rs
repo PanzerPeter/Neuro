@@ -19,8 +19,17 @@ use super::{InterpChunk, StringValue, TRIPLE_QUOTE, TokenKind};
 pub(super) fn decode_string_literal(
     lex: &mut logos::Lexer<TokenKind>,
 ) -> Result<StringValue, LexError> {
-    let raw = lex.slice();
     let base = lex.span().start;
+    // The regex stops at the first unescaped `"`, which may open a string inside a hole
+    // (`"{f("x")}"`): the scan that follows holes finds the real end. A literal it cannot
+    // close keeps the regex's end, and the chunk decoder reports the open hole.
+    if lex.slice().contains('{')
+        && let Some(end) = literal_end(lex.source().as_bytes(), base)
+        && end > lex.span().end
+    {
+        lex.bump(end - lex.span().end);
+    }
+    let raw = lex.slice();
     let whole = Span::new(base, base + raw.len());
     let content = &raw[1..raw.len() - 1];
     // Most literals hold no escape and no brace, and decode to their own text: skip
@@ -51,11 +60,12 @@ pub(super) fn decode_triple_quoted_string(
     let body_start = lex.span().end;
     let rest = lex.remainder();
 
-    let Some(close_offset) = find_triple_quote_close(rest) else {
+    let Some(end) = literal_end(source.as_bytes(), open) else {
         return Err(LexError::UnterminatedTripleQuotedString {
             span: Span::new(open, source.len()),
         });
     };
+    let close_offset = end - TRIPLE_QUOTE.len() - body_start;
     lex.bump(close_offset + TRIPLE_QUOTE.len());
 
     let whole = Span::new(open, body_start + close_offset + TRIPLE_QUOTE.len());
@@ -64,26 +74,88 @@ pub(super) fn decode_triple_quoted_string(
     decode_chunks(source, &indexed, whole)
 }
 
-/// Byte offset of the `"""` that closes a block string, or `None` when it never closes.
+/// Byte offset just past the string literal opening at `open` in `src` (`"` or `"""`),
+/// following each `{...}` hole into the string and char literals it holds, to any depth,
+/// as Python 3.12 lexes f-strings. `None` when it never closes; an ordinary literal, and
+/// every hole inside one, must close on the line it opens.
 ///
 /// Scanning bytes rather than chars is sound because every non-ASCII UTF-8 byte is
-/// `>= 0x80` and so can never be mistaken for `\` or `"`.
-pub(super) fn find_triple_quote_close(body: &str) -> Option<usize> {
-    let bytes = body.as_bytes();
-    let mut at = 0usize;
-    while at < bytes.len() {
-        // An escape is opaque: `\"""` is a quote followed by the delimiter, not a
-        // delimiter, and `\\` must not shield the quote that follows it.
-        if bytes[at] == b'\\' {
-            at += 2;
-            continue;
+/// `>= 0x80` and so can never be mistaken for `\`, a quote or a brace.
+pub(super) fn literal_end(src: &[u8], open: usize) -> Option<usize> {
+    let triple = src[open..].starts_with(TRIPLE_QUOTE.as_bytes());
+    let mut at = open + if triple { TRIPLE_QUOTE.len() } else { 1 };
+    while at < src.len() {
+        match src[at] {
+            // An escape is opaque: `\"""` is a quote followed by the delimiter, not a
+            // delimiter, and `\\` must not shield the quote that follows it.
+            b'\\' => at += 2,
+            b'\n' if !triple => return None,
+            b'"' if !triple => return Some(at + 1),
+            b'"' if src[at..].starts_with(TRIPLE_QUOTE.as_bytes()) => {
+                return Some(at + TRIPLE_QUOTE.len());
+            }
+            b'{' => at = hole_end(src, at, triple)? + 1,
+            _ => at += 1,
         }
-        if bytes[at..].starts_with(TRIPLE_QUOTE.as_bytes()) {
-            return Some(at);
+    }
+    None
+}
+
+/// Byte offset of the `}` closing the hole whose `{` sits at `open`, tracking brace
+/// depth and stepping over nested string and char literals, whose braces and quotes are
+/// data (`"{'\u{7D}'}"`, `"{m["}"]}"`). `None` when the hole never closes, or reaches a
+/// newline inside an ordinary literal (`multiline` false).
+pub(super) fn hole_end(src: &[u8], open: usize, multiline: bool) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = open;
+    while at < src.len() {
+        match src[at] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            b'"' => {
+                at = literal_end(src, at)?;
+                continue;
+            }
+            b'\'' => {
+                at = char_literal_end(src, at);
+                continue;
+            }
+            b'\n' if !multiline => return None,
+            _ => {}
         }
         at += 1;
     }
     None
+}
+
+/// Byte offset just past the closing `'` of the char literal starting at `open`.
+/// Backslash-skips honor escapes; a `\u{...}` payload may itself contain quotes or
+/// braces (`'\u{7D}'`), so the whole escape is jumped rather than two bytes. An
+/// unterminated literal consumes the remainder, and the caller reports the enclosing
+/// hole as unterminated, which is the correct diagnosis regardless.
+fn char_literal_end(src: &[u8], open: usize) -> usize {
+    let mut at = open + 1;
+    while at < src.len() {
+        match src[at] {
+            b'\\' => {
+                at += 2;
+                if src.get(at - 1) == Some(&b'u') {
+                    while at < src.len() && src[at] != b'}' {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+            }
+            b'\'' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    src.len()
 }
 
 /// Strip the closing delimiter's indentation from every content line of a block
@@ -178,6 +250,12 @@ pub(super) fn decode_chunks(
     indexed: &[(usize, char)],
     whole: Span,
 ) -> Result<StringValue, LexError> {
+    // Holes are scanned in the source, stopping where the literal's content does.
+    let delimiter = match source[whole.start..].starts_with(TRIPLE_QUOTE) {
+        true => TRIPLE_QUOTE.len(),
+        false => 1,
+    };
+    let content = &source.as_bytes()[..whole.end - delimiter];
     let mut parts: Vec<InterpChunk> = Vec::new();
     let mut text = String::new();
     let mut has_hole = false;
@@ -280,7 +358,9 @@ pub(super) fn decode_chunks(
 
         if ch == '{' {
             has_hole = true;
-            let close_j = scan_hole_close(indexed, i)
+            let close_j = hole_end(content, abs_off, true)
+                .and_then(|close| indexed[i..].iter().position(|(at, _)| *at == close))
+                .map(|offset| i + offset)
                 .ok_or(LexError::UnterminatedInterpolation { span: whole })?;
 
             if !text.is_empty() {
@@ -317,63 +397,4 @@ pub(super) fn decode_chunks(
         parts.push(InterpChunk::Text(text));
     }
     Ok(StringValue::Interp(parts))
-}
-
-/// Find the index of the `}` closing the hole whose `{` sits at `open`, tracking
-/// brace depth and skipping char literals so their escape braces do not count
-/// (`"{'\u{7D}'}"`). Returns `None` when the hole never closes.
-pub(super) fn scan_hole_close(indexed: &[(usize, char)], open: usize) -> Option<usize> {
-    let mut depth = 1usize;
-    let mut j = open + 1;
-    while j < indexed.len() {
-        match indexed[j].1 {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(j);
-                }
-            }
-            // A char literal's braces are data, not structure (`'\u{7D}'`).
-            // Only `'` is reachable here: an unescaped `"` ends the string token
-            // itself, so it never survives into a hole's content.
-            '\'' => {
-                // `skip_nested_literal` already lands one past the closing quote,
-                // so re-enter the loop without the trailing bump.
-                j = skip_nested_literal(indexed, j);
-                continue;
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-    None
-}
-
-/// Return the index just past the closing `'` of the char literal starting at
-/// `open`. Backslash-skips honor escapes; a `\u{...}` payload may itself contain
-/// quotes or braces (`'\u{7D}'`), so the whole escape is jumped rather than two
-/// characters. An unterminated literal consumes the remainder, and the caller
-/// reports the enclosing hole as unterminated, which is the correct diagnosis
-/// regardless.
-pub(super) fn skip_nested_literal(indexed: &[(usize, char)], open: usize) -> usize {
-    let mut k = open + 1;
-    while k < indexed.len() {
-        let c = indexed[k].1;
-        if c == '\\' {
-            k += 2;
-            if indexed.get(k - 1).map(|(_, c)| *c) == Some('u') {
-                while k < indexed.len() && indexed[k].1 != '}' {
-                    k += 1;
-                }
-                k += 1;
-            }
-            continue;
-        }
-        if c == '\'' {
-            return k + 1;
-        }
-        k += 1;
-    }
-    indexed.len()
 }

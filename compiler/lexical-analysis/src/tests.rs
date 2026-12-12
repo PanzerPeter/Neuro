@@ -475,12 +475,60 @@ fn unterminated_hole_is_lex_error() {
     assert!(matches!(err, LexError::UnterminatedInterpolation { .. }));
 }
 
+/// A string literal inside a hole opens a nested string, and the hole's `}` resumes the
+/// outer one, so the whole is one token with the inner literal in the hole's source.
 #[test]
-fn nested_string_inside_hole_is_rejected() {
-    // A `"` inside a hole closes the enclosing literal, leaving the hole open.
-    // Reported as an unterminated hole rather than silently mis-lexed.
-    let err = tokenize(r#""pre {"inner"} post""#).unwrap_err();
-    assert!(matches!(err, LexError::UnterminatedInterpolation { .. }));
+fn string_literal_inside_a_hole_nests() {
+    let result = tokenize(r#""pre {"inner"} post""#).unwrap();
+    assert_eq!(result.len(), 2, "one string token and EOF: {result:?}");
+    let chunks = interp_chunks(&result[0].kind);
+    assert_eq!(chunks[0], InterpChunk::Text("pre ".to_string()));
+    match &chunks[1] {
+        InterpChunk::Hole { source, span } => {
+            assert_eq!(source, r#""inner""#);
+            assert_eq!(*span, Span::new(6, 13));
+        }
+        other => panic!("expected hole chunk, got {:?}", other),
+    }
+    assert_eq!(chunks[2], InterpChunk::Text(" post".to_string()));
+}
+
+/// Nesting goes to any depth, and a brace or quote inside a nested literal is its data.
+#[test]
+fn nested_interpolations_reach_any_depth() {
+    let src = r#""a{if ok { "b{if n { "c\}" } else { "{d}" }}" } else { "e" }}f" next"#;
+    let result = tokenize(src).unwrap();
+    let chunks = interp_chunks(&result[0].kind);
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[2], InterpChunk::Text("f".to_string()));
+    assert_eq!(result[1].kind, TokenKind::Identifier("next".to_string()));
+}
+
+/// A block string's holes nest the same way, and may hold a newline.
+#[test]
+fn block_string_holes_nest() {
+    let result = tokenize("\"\"\"\n    x {f(\"\\\"\")}\n    {g(\n    \"y\")}\n    \"\"\"").unwrap();
+    let holes: Vec<&str> = interp_chunks(&result[0].kind)
+        .iter()
+        .filter_map(|chunk| match chunk {
+            InterpChunk::Hole { source, .. } => Some(source.as_str()),
+            InterpChunk::Text(_) => None,
+        })
+        .collect();
+    assert_eq!(holes, [r#"f("\"")"#, "g(\n    \"y\")"]);
+}
+
+/// An ordinary literal still closes on its line, nested ones included, and a nested
+/// literal that never closes leaves the hole open.
+#[test]
+fn unclosed_nested_literal_leaves_the_hole_open() {
+    for src in [r#""{"a" + "b}""#, "\"{f(\"x\n)}\""] {
+        let err = tokenize(src).unwrap_err();
+        assert!(
+            matches!(err, LexError::UnterminatedInterpolation { .. }),
+            "{src:?}: {err:?}"
+        );
+    }
 }
 
 #[test]

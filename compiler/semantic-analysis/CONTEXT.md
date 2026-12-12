@@ -575,9 +575,13 @@ loop.
   for `.rev()`, and the checker reads neither. A reversal changes the order values arrive in,
   not the bounds, the element type, or a slice's surviving extent, so there is no rule here to
   state. The parser folds `.rev()` and `.step(n)` only off a range literal; on any other receiver
-  they stay calls, and one that declares no such method is `RevOnNonRange` / `StepOnNonRange`
-  (`range_values::missing_method`, used by all three `MethodNotFound` sites in
-  `check_call_expr`).
+  they stay calls. One exception: `for x in v.rev()` over an array or a `Vec` held by value walks
+  it from the end. `check_for_each` sets `rev_head` to the head's span when `rev_head_receiver`
+  finds a `.rev()` call, and the method-call path answers the receiver itself when the span
+  matches and `walks_reversed` holds for the receiver's type, so the receiver is checked once and
+  binds exactly as the forward by-value head does. A receiver that declares no such method and
+  is not an iterator is `RevOnNonRange` / `StepOnNonRange` (`range_values::missing_method`, used
+  by all three `MethodNotFound` sites in `check_call_expr`); both name the `.iter()` spelling.
 
 - **Stepped heads.** A `.step(n)` stride is checked by `check_range_step` (`iteration.rs`) in
   the enclosing scope: an integer (`InvalidForRangeType`) of the range's own type (`Mismatch`),
@@ -599,7 +603,9 @@ loop.
 - **Adapter values.** `type_checkers/iterator_adapters.rs`. Outside a `for` head, `.map(f)`,
   `.filter(p)` and `.enumerate()` on a receiver that implements `Iterator` and declares no
   method of the name type as the prelude's `Map<I, A, B>`, `Filter<I, A>` and
-  `Enumerate<I, A>`, instantiated at the receiver `I`, its element `A` and `f`'s result `B`.
+  `Enumerate<I, A>`, instantiated at the receiver `I`, its element `A` and `f`'s result `B`, and
+  `.step(n)` as `StepBy<I, A>`: its stride is `u64`, and a constant below one is
+  `RangeStepNotPositive` (lowering guards a run-time zero).
   `check_call_expr` asks `check_iterator_adapter` just before it would report
   `MethodNotFound`, for a struct receiver and for a type parameter, whose element comes from its
   `Iterator<Item = T>` bound (`bound_iterator_item`; an open `Item` is
@@ -627,7 +633,8 @@ loop.
   `BTreeKeys` / `BTreeValues<K, V>`, each yielding a shared borrow. The call registers the same
   transient borrow `.slice` does, and the call-result walk makes a binding hold it. A receiver
   that is neither a place nor a borrow is `CannotBorrowValue`; a program without the prelude's
-  struct gets no method. `views_builtin_receiver` tells `result_borrows_owned_receiver` that these
+  struct gets no method. `Iter<T>` declares its own `rev(self) -> Iter<T>`, which walks what is
+  left from the other end. `views_builtin_receiver` tells `result_borrows_owned_receiver` that these
   and the text iterators (`.chars()`, `.lines()`, `.split(sep)`) point into an owned receiver, so one over a local cannot be returned or stored
   through a reference. The views step with four map intrinsics, `__slot_count`, `__slot_live`
   (hashed only), `__key_at` and `__value_at`, typed in the prelude only by `check_map_intrinsic`
@@ -821,7 +828,7 @@ leaves an axis standing is `AssignToTensorSlice` because a slice is a fresh tens
 storage. A tuple element is peeled to one `&` like a field; a newtype's `.0` reads but is
 `AssignToNewtypeInner` as a target, since the language rebuilds a newtype rather than writing
 into it. Everything else inherits the mutability of `Place::root()`, the binding the place bottoms
-out at.
+out at. A root naming a `const` (module or value parameter) is `AssignToConst`.
 
 **Borrow exclusivity** (`symbol_table.rs` plus the `Expr::Reference` arm). Each binding tracks
 borrows taken against its place: persistent counts (a borrow held by a reference binding via
@@ -954,8 +961,10 @@ call: reference-typed parameters (single-input elision applies the input lifetim
 plus `self` for an instance method. It is rebuilt per function/method and cleared on exit. At each
 `return` and trailing implicit return whose type is a reference, `check_returned_reference` walks
 the returned expression (`check_escaping_borrows`, shared with the store-through-reference
-check): a `&place` or `.slice` view whose root place is local emits `ReturnsReferenceToLocal`;
-a returned binding is flagged when any place it holds a borrow of (`borrowed_places`) is local.
+check): a `&place` or `.slice` view whose root place is local emits `ReturnsReferenceToLocal`,
+except that a view cut from a reference (`sliced_reference`: a binding or field of type `&[T]` or
+`&string`) borrows the referent, so it is checked as that reference is (`tail_borrow_targets`
+follows the same rule); a returned binding is flagged when any place it holds a borrow of (`borrowed_places`) is local.
 The walk follows `if`/`else` arms, bare and `unsafe` blocks, `match` scrutinees and arm bodies,
 parts of a value, `?`, `??`, struct and enum literals, tuples, arrays, and a call's arguments
 and what its receiver holds. It runs when the return type only *holds* a reference too
@@ -1603,10 +1612,12 @@ instance the same way. A composition reaches the checker as the closure the
 parser built, so captures, modes and the scope-bound rule are the closure rules. `check_closure`
 asks `compose_param` for that closure's parameter type when no context fixes it: the first
 stage's first parameter, read from its signature without checking it (errors from that read are
-dropped, the call in the body reports them). A generic stage without a turbofish, or a bound
-method with no declared signature (a builtin receiver's, or a trait method supplied without an
-`impl`; one of the receiver's `impl`, a `&dyn`'s trait or a type parameter's bound has one), is
-`ComposeParamUntyped`, and the body is then
+dropped, the call in the body reports them). A bound builtin method has no declared signature,
+so `builtin_method_param` reads its parameter from the tables that type the call: a collection
+method (`collection_method_param`), integer wrapping, saturating and checked arithmetic and
+`shr`, float `.pow`, and a derivable trait method supplied without an `impl`
+(`supplied_trait_signature`). A generic stage without a turbofish, or a bound method none of
+these covers (`register_with_pool`), is `ComposeParamUntyped`, and the body is then
 not checked, since it would only repeat the error. Later stages are ordinary calls, so a generic
 or an unannotated closure there infers from the stage before it. `check_closure_call`
 (`expressions/calls.rs`) checks a closure literal called in place with an unannotated parameter:
@@ -1709,7 +1720,9 @@ arms' bindings take `Unknown` from the refused program instead of the enum's own
 - **Arrays.** `resolve_type` resolves `[T; N]`, rejecting a literal `N` past `u32::MAX`
   (`ArrayLengthTooLarge`: LLVM counts array elements in 32 bits, so the backend would truncate
   it); `check_expr` handles array literals (homogeneous,
-  length vs annotation) and indexing (`NotIndexable` / `IndexNotInteger`); `array.len()` is `u64`;
+  length vs annotation; when the first element coerces to an annotated element type rather than
+  matching it, as `&a` does to `&dyn Shape` or `&[i32]`, the literal takes the annotated type and
+  the rest are checked with `assignable`, lowering coercing each element) and indexing (`NotIndexable` / `IndexNotInteger`); `array.len()` is `u64`;
   `Stmt::ForEach` binds by the head's receiver mode (`counted_loop_item`): a BY-VALUE
   head binds the element and, when the head is move-tracked, records a move of it, so the array
   owns nothing after the loop; `for x in &arr` binds `&T` and `for x in &mut arr` `&mut T`, for

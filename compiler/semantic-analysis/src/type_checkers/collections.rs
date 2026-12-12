@@ -434,6 +434,19 @@ impl ResultShape {
     }
 }
 
+/// The one parameter `method` of a `kind` collection over `args` takes, or `None` when it
+/// is no method of that collection or takes another number of arguments.
+pub(crate) fn collection_method_param(
+    kind: CollectionKind,
+    args: &[Type],
+    method: &str,
+) -> Option<Type> {
+    match collection_method(kind, method)?.params {
+        [slot] => Some(slot.resolve(args)),
+        _ => None,
+    }
+}
+
 /// One entry of the compiler-known collection method surface.
 struct MethodSpec {
     params: &'static [ParamSlot],

@@ -474,6 +474,10 @@ struct Lowerer {
     /// protocol desugar introduces (`__iter_N` / `__iter_pos_N`), so nested loops over
     /// two iterators never shadow each other.
     protocol_counter: usize,
+    /// The span of a `for` head's `.rev()` call while the head is lowered, taken (set to
+    /// `None`) when its receiver is an array or `Vec` held by value, which the loop then
+    /// walks from the end. Mirrors the checker's field of the same name.
+    rev_head: Option<shared_types::Span>,
     /// Monotonic counter naming the position binding each `.flat(i)` on a tensor of rank
     /// two or more introduces (`__flat_N`), since every axis reads it.
     flat_counter: usize,
@@ -707,6 +711,7 @@ impl Lowerer {
             extent_sigs: HashMap::new(),
             struct_extents: HashMap::new(),
             protocol_counter: 0,
+            rev_head: None,
             flat_counter: 0,
             grad_params: HashMap::new(),
             grad_specializations: Vec::new(),

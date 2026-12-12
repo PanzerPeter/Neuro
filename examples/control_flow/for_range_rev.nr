@@ -1,6 +1,6 @@
-// `.rev()` on a range: the same bounds walked from the top down. `.rev()` applies to a
-// range, not a sequence, and changes only the order: `(0..5).rev()` starts at 4,
-// `(0..=5).rev()` at 5.
+// `.rev()` on a range: the same bounds walked from the top down. It changes only the
+// order: `(0..5).rev()` starts at 4, `(0..=5).rev()` at 5. Arrays and `Vec`s reverse too,
+// shown in `reverse_and_step.nr`.
 
 func main() -> i32 {
     mut exclusive = ""

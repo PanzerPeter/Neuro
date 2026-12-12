@@ -227,25 +227,26 @@ func main() -> i32 {
     assert_eq!(exit, 1111 % 256);
 }
 
-/// `.rev()` is scoped to ranges. The receiver is checked where the head is parsed,
-/// so the diagnostic names the spelling that works rather than a missing method.
+/// Beyond ranges, `.rev()` as a head walks an array or `Vec` held by value; on a borrow
+/// it is a method call, and the diagnostic names the spellings that work.
 #[test]
-fn rev_on_a_sequence_head_is_reported() {
+fn rev_on_a_borrowed_sequence_head_is_reported() {
     let test = CompileTest::new();
     let source = r#"
 func main() -> i32 {
     val a: [i32; 3] = [1, 2, 3]
-    for x in a.rev() {
-        return x
+    val r = &a
+    for x in r.rev() {
+        return *x
     }
     0
 }
 "#;
     let error = test
         .check("rev_on_array.nr", source)
-        .expect_err("a reversed array head should be rejected");
+        .expect_err("a reversed borrowed head should be rejected");
     assert!(
-        error.contains("`.rev()` reverses a range"),
+        error.contains("write `(start..end).rev()` or `xs.iter().rev()`"),
         "unexpected diagnostic: {error}"
     );
 }

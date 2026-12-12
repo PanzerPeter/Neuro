@@ -71,7 +71,7 @@ strings/string_char_slice.nr     19
 strings/string_chars.nr          31
 strings/string_clone.nr          5
 strings/string_concat.nr         10
-strings/string_interpolation.nr  20
+strings/string_interpolation.nr  21
 strings/string_len.nr            0
 strings/string_parse.nr          42
 strings/string_slice.nr          0
@@ -160,6 +160,7 @@ control_flow/panic_assert.nr          7
 control_flow/pattern_matching.nr      209
 control_flow/product_patterns.nr      42
 control_flow/range_values.nr          30
+control_flow/reverse_and_step.nr      141
 control_flow/unsafe_block.nr          24
 control_flow/val_else.nr              61
 control_flow/while_true_lint.nr       7

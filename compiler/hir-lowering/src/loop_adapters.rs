@@ -298,6 +298,7 @@ impl Lowerer {
         iterator: &Identifier,
         iterable: HirExpr,
         view: Option<MapView>,
+        reversed: bool,
         element_ty: HirType,
         adapters: &[LoopAdapter],
         body: &[Stmt],
@@ -316,6 +317,7 @@ impl Lowerer {
                 iterator: plan.element.clone(),
                 iterable,
                 view,
+                reversed,
                 body: loop_body,
                 span,
             };

@@ -570,6 +570,8 @@ func measure(s: &dyn Shape) -> i32 { s.area() }
 // measure(&square) and measure(&rect) both coerce to &dyn Shape.
 ```
 
+An array literal of borrows coerces element by element when its type says so: `val shapes: [&dyn Shape; 2] = [&square, &rect]`, or the same literal passed where a `[&dyn Shape; 2]` parameter expects it, holds two trait objects that each dispatch to their own type.
+
 A trait object is unsized, so it appears only behind a reference, `&dyn Trait` or `&mut dyn Trait`. A bare `dyn Shape` is rejected with ``` `dyn Shape` is unsized and must appear behind a reference ```. A `&mut self` method requires a `&mut dyn Trait` receiver, and a call through a `&dyn` receiver is rejected.
 
 A trait object reaches its supertraits' methods as well: the table behind a `&dyn Priced` carries `Named`'s methods after `Priced`'s own, so `item.name()` works. A `&dyn Priced` also coerces to a `&dyn Named` wherever one is expected (an argument, an annotated binding, a return), at any depth of the supertrait chain, and a `&mut dyn` likewise. The coercion keeps the data pointer and swaps in `Named`'s table, which `Priced`'s table stores, so it costs one load. The reverse direction is an error.
