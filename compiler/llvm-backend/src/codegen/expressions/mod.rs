@@ -33,7 +33,7 @@ use inkwell::values::*;
 use neuro_hir::{HirExpr, HirExprKind, HirType};
 
 use crate::codegen::context::{BuiltinMethod, CodegenContext, DropTarget, resolve_builtin_method};
-use crate::codegen::drops::{builds_its_own_buffer, is_pure_place};
+use crate::codegen::drops::is_pure_place;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
@@ -582,7 +582,7 @@ impl<'ctx> CodegenContext<'ctx> {
         ) {
             let value = self.codegen_expr(operand)?;
             // A `string` built for the borrow has no owner but its statement.
-            if super::drops::is_fresh_string(operand) {
+            if self.is_fresh_string(operand) {
                 let slot = self.entry_alloca(value.get_type(), "borrow.str")?;
                 self.builder.build_store(slot, value)?;
                 self.hold_to_statement_end(slot, DropTarget::HeapString)?;
@@ -612,7 +612,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 let handle = self.codegen_expr(operand)?;
                 let cell = self.entry_alloca(handle.get_type(), "borrow.cell")?;
                 self.builder.build_store(cell, handle)?;
-                if builds_its_own_buffer(operand) && self.pool_depth == 0 {
+                if self.builds_its_own_buffer(operand) && self.pool_depth == 0 {
                     self.hold_to_statement_end(cell, DropTarget::TensorBuffer)?;
                 }
                 Ok(cell.into())
@@ -632,10 +632,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 }
                 None => {
                     let value = self.codegen_expr(operand)?;
-                    let slot = self.entry_alloca(value.get_type(), "borrow.temp")?;
-                    self.builder.build_store(slot, value)?;
-                    self.hold_unbound_temporary(operand, slot)?;
-                    Ok(slot.into())
+                    Ok(self
+                        .stash_unbound_temporary(operand, value, "borrow.temp")?
+                        .into())
                 }
             },
         }

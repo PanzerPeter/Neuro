@@ -280,22 +280,63 @@ func main() -> i32 { 0 }
 }
 
 #[test]
-fn an_enum_may_not_implement_drop() {
-    // Only a struct binding runs a user destructor, so the impl would never be called.
+fn an_enum_with_a_drop_impl_moves_even_with_copy_payloads() {
+    // Its destructor runs once per value, so a copy would run it twice.
     let errors = semantic_errors(
         r#"
 enum Handle { Open(i32), Closed }
 impl Drop for Handle {
     func drop(&mut self) { }
 }
-func main() -> i32 { 0 }
+func main() -> i32 {
+    val a = Handle::Open(1)
+    val b = a
+    val c = a
+    0
+}
 "#,
     );
     assert!(
-        errors.iter().any(
-            |e| matches!(e, TypeError::InvalidDropImpl { type_name, .. } if type_name == "Handle")
-        ),
-        "expected the Drop impl on an enum to be refused; got {errors:?}"
+        !errors
+            .iter()
+            .any(|e| matches!(e, TypeError::InvalidDropImpl { .. })),
+        "an enum may implement Drop; got {errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e, TypeError::UseOfMovedValue { name, .. } if name == "a")),
+        "expected the second read of `a` to be a use of a moved value; got {errors:?}"
+    );
+}
+
+#[test]
+fn an_owning_field_of_a_drop_temporary_cannot_be_moved_out() {
+    let errors = semantic_errors(
+        r#"
+struct Holder { v: Vec<i32>, n: i32 }
+impl Drop for Holder {
+    func drop(&mut self) { }
+}
+struct Outer { h: Holder }
+func make() -> Holder { Holder { v: Vec::new(), n: 1 } }
+func outer() -> Outer { Outer { h: make() } }
+func main() -> i32 {
+    val n = make().n
+    val len = make().v.len()
+    val v = outer().h.v
+    0
+}
+"#,
+    );
+    let refused: Vec<_> = errors
+        .iter()
+        .filter(|e| matches!(e, TypeError::CannotMoveOutOfDrop { .. }))
+        .collect();
+    assert_eq!(
+        refused.len(),
+        1,
+        "only the by-value read is refused: {errors:?}"
     );
 }
 

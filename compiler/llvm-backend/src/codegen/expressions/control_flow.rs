@@ -184,8 +184,16 @@ impl<'ctx> CodegenContext<'ctx> {
         self.pool_routed.push(routed.iter().cloned().collect());
         self.pool_exits.push(exit);
         // The pool's tail stays a yielded value: its arena is released below, and a value
-        // the tail built there is reclaimed with it rather than by a drop.
-        let result = self.codegen_block_expr(stmts, true);
+        // the tail built there is reclaimed with it rather than by a drop. A `PoolAware`
+        // one still joins the release list, as a temporary statement does.
+        let mut result = self.codegen_block_expr(stmts, true);
+        if let (Ok(value), Some(HirStmt::Expr(tail))) = (&result, stmts.last())
+            && !self.current_block_terminated()
+            && self.is_fresh_value(tail)
+            && let Err(error) = self.register_pool_temporary(&Type::from_hir(&tail.ty), *value)
+        {
+            result = Err(error);
+        }
         let _ = self.pool_exits.pop();
         let _ = self.pool_locals.pop();
         let _ = self.pool_routed.pop();

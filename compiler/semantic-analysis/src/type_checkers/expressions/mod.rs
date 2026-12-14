@@ -345,11 +345,18 @@ impl TypeChecker {
                 ty
             }
 
+            // A unit variant (`E::B`) builds a value the way a call or a literal does.
             Expr::Path {
                 type_name,
                 member,
                 span,
-            } => self.check_path_expr(type_name, member, span, expected),
+            } => {
+                let ty = self.check_path_expr(type_name, member, span, expected);
+                if let Some(ty @ Type::Enum(_)) = &ty {
+                    self.check_pool_construction(ty, None, *span);
+                }
+                ty
+            }
 
             Expr::Paren(inner, _) => {
                 // Propagate expected type through parentheses
@@ -374,7 +381,12 @@ impl TypeChecker {
                 variant,
                 fields,
                 span,
-            } => Some(self.check_enum_struct_literal(enum_name, variant, fields, *span, expected)),
+            } => {
+                let ty =
+                    self.check_enum_struct_literal(enum_name, variant, fields, *span, expected);
+                self.check_pool_construction(&ty, None, *span);
+                Some(ty)
+            }
 
             Expr::FieldAccess {
                 object,

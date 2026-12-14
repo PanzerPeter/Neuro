@@ -64,15 +64,18 @@ impl<'ctx> CodegenContext<'ctx> {
                             .any(|(_, f)| self.holds_owner_besides_functions(f))
                     })
             }
-            Type::Enum(name) => self
-                .type_mapper
-                .enum_payload_types(name)
-                .is_some_and(|variants| {
-                    variants
-                        .iter()
-                        .flatten()
-                        .any(|f| self.holds_owner_besides_functions(f))
-                }),
+            Type::Enum(name) => {
+                self.drop_types.contains(name)
+                    || self
+                        .type_mapper
+                        .enum_payload_types(name)
+                        .is_some_and(|variants| {
+                            variants
+                                .iter()
+                                .flatten()
+                                .any(|f| self.holds_owner_besides_functions(f))
+                        })
+            }
             Type::Array { element, size } => {
                 *size > 0 && self.holds_owner_besides_functions(element)
             }

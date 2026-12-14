@@ -169,6 +169,14 @@ impl<'ctx> CodegenContext<'ctx> {
                 .get(struct_name)
                 .and_then(|def| def.get(idx))
                 .is_some_and(|(_, ty)| self.drop_target_of(ty).is_some());
+            // Unless the temporary has a destructor, which reads every field: the checker
+            // lets its reader only borrow the field, so the whole value lives to the end
+            // of the statement and is destroyed there, destructor first.
+            let object_ty = Type::from_hir(&object.ty);
+            if field_owns && self.runs_user_drop(&object_ty) && self.pool_depth == 0 {
+                self.stash_unbound_temporary(object, aggregate, "drop.tmp")?;
+                return Ok(field);
+            }
             let moved = field_owns.then_some(TakenPosition::Named(field_name));
             self.drop_temporary_except(object, aggregate, moved)?;
             return Ok(field);

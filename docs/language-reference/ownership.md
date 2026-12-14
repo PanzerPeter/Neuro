@@ -412,11 +412,12 @@ func main() -> i32 {
 - Destructors run **only on normal scope exit**: fall-through, `return`, `break`, and `continue`. A panic aborts the process without running any destructor, because there is no stack unwinding.
 - When several owned values leave the same scope, they are dropped in **reverse declaration order** (LIFO).
 - A value moved out (rebound, returned, passed by value, or stored into a struct) is dropped exactly once, by its final owner.
-- Only a struct may implement `Drop`. An enum that does is refused: ``an enum may not implement `Drop`; only a struct may``.
+- A struct or an enum may implement `Drop`. An enum's `drop` runs before the active variant's payload is released, and an enum with a `Drop` impl moves even when every payload is `Copy`, so its destructor runs once per value.
 - The `drop` method must be exactly `drop(&mut self)`: no extra parameters and no return type. An `impl Drop` block may contain no other methods.
 - Reassigning a `mut` binding runs the displaced value's destructor at the assignment. The new value is built first, so the reassignment may read the value it replaces. A value already moved out is not destroyed a second time.
 - A holder owns what it holds. When a value is destroyed, so is every owner inside it: a struct field, an array or tuple element, an enum payload, and a newtype's inner value. The holder's own `drop` runs first, then its fields in declaration order, and each position is destroyed exactly once.
 - A position given up first is destroyed on its own path instead. Moving `p.field` into another binding leaves its siblings owned by `p`, and assigning to `p.field` destroys the value it displaces there.
+- A value whose type implements `Drop` gives up no owning part, since its `drop` reads every field. Moving an owning field out of one, or binding an owning payload out of one in a pattern, is a compile error, whether the value is a binding or a temporary (`take(make().items)`). Borrow or clone the part instead. A field read off a temporary (`make().items.len()`) keeps the whole temporary alive to the end of the statement, where its destructor runs.
 - Inside a `pool` block, a type with a destructor must implement `PoolAware` to be owned there. See [Pool blocks](control-flow.md#pool-blocks).
 
 ## See also

@@ -57,6 +57,10 @@ impl<'ctx> CodegenContext<'ctx> {
         storage_ptr: PointerValue<'ctx>,
         enum_name: &str,
     ) -> CodegenResult<()> {
+        // The destructor reads the payload of whichever variant is active, so it runs first.
+        if self.drop_types.contains(enum_name) {
+            self.emit_user_drop_call(storage_ptr, enum_name)?;
+        }
         let variants = self
             .type_mapper
             .enum_payload_types(enum_name)

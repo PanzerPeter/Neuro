@@ -229,31 +229,3 @@ func main() -> i32 {
         "the diagnostic must name the clash: {error}"
     );
 }
-
-#[test]
-fn an_enum_drop_impl_is_rejected() {
-    let test = CompileTest::new();
-    let error = test
-        .check(
-            "enum_drop.nr",
-            r#"
-enum Handle {
-    Open(i32),
-    Closed
-}
-
-impl Drop for Handle {
-    func drop(&mut self) {}
-}
-
-func main() -> i32 {
-    return 0
-}
-"#,
-        )
-        .expect_err("only a struct runs a user destructor");
-    assert!(
-        error.contains("an enum may not implement `Drop`"),
-        "the diagnostic must say why: {error}"
-    );
-}

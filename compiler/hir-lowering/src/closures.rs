@@ -317,6 +317,14 @@ impl Lowerer {
             | HirType::DynObject(..)
             | HirType::Slice(_) => false,
             HirType::Struct(name) => self.struct_is_copy(name),
+            // A destructor runs once per value, so an enum with one moves.
+            HirType::Enum(name)
+                if self
+                    .trait_impls
+                    .contains(&("Drop".to_string(), name.clone())) =>
+            {
+                false
+            }
             HirType::Enum(name) => self.enums.get(name).is_some_and(|variants| {
                 variants
                     .iter()

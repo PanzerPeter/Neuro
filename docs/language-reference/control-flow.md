@@ -1028,6 +1028,8 @@ pool scratch {
 // prints: swept 2, then swept 1
 ```
 
+A temporary the block only reads registers too, where its statement lets go of it: `peek(&Handle { id: 3 })`, `Handle { id: 4 }.id` and a `Handle { id: 5 }` statement each run `register_with_pool` there and are swept with the bindings. A temporary passed by value belongs to the function it was passed to, as a moved binding does, so the block neither registers nor sweeps it. An enum follows the same rules as a struct.
+
 A type with no destructor at all needs neither method: its memory goes back with the bulk arena free and nothing else is owed. Building the value *before* the `pool` is the other way out: it never comes from the arena, so its ordinary destructor still applies.
 
 | Type | In a `pool`? |

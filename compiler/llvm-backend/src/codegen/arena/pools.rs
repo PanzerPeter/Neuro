@@ -51,14 +51,14 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// The struct a `pool` body registers its `PoolAware` bindings through, when one is
-    /// open and `struct_name` opts in. `None` leaves the binding on the ordinary drop
+    /// The struct or enum a `pool` body registers its `PoolAware` values through, when one
+    /// is open and the type opts in. `None` leaves the binding on the ordinary drop
     /// path, which is what every type outside a pool takes.
     pub(crate) fn pool_registered_type(&self, ty: &Type) -> Option<String> {
         if self.pool_depth == 0 {
             return None;
         }
-        let Type::Struct(name) = ty else {
+        let (Type::Struct(name) | Type::Enum(name)) = ty else {
             return None;
         };
         self.pool_aware_types.contains(name).then(|| name.clone())
@@ -156,10 +156,7 @@ impl<'ctx> CodegenContext<'ctx> {
         announce: bool,
     ) -> CodegenResult<()> {
         if announce {
-            let registrar = self.pool_aware_method(struct_name, "register_with_pool")?;
-            let handle = self.emit_pool_handle()?;
-            self.builder
-                .build_call(registrar, &[storage.into(), handle.into()], "")?;
+            self.announce_pool_registration(struct_name, storage)?;
         }
         if let Some(scope) = self.drop_scopes.last_mut() {
             scope.push(DropEntry {
@@ -170,6 +167,20 @@ impl<'ctx> CodegenContext<'ctx> {
                 held: Vec::new(),
             });
         }
+        Ok(())
+    }
+
+    /// Call `type_name`'s `register_with_pool` on the value at `storage` with the innermost
+    /// open pool's handle.
+    pub(crate) fn announce_pool_registration(
+        &mut self,
+        type_name: &str,
+        storage: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let registrar = self.pool_aware_method(type_name, "register_with_pool")?;
+        let handle = self.emit_pool_handle()?;
+        self.builder
+            .build_call(registrar, &[storage.into(), handle.into()], "")?;
         Ok(())
     }
 

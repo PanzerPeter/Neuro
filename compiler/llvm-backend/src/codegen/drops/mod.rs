@@ -25,39 +25,10 @@ pub(crate) use moves::reads_through_collection_slot;
 
 pub(crate) use functions::{ENV_HEADER_FIELDS, is_pure_place};
 mod owned_strings;
-pub(crate) use owned_strings::{builds_its_own_buffer, is_fresh_string};
 
 /// The name an unbound temporary's drop entry is registered under. `__` is rejected in
 /// every declared name, so no move site can reach the entry.
 pub(crate) const UNBOUND_TEMPORARY: &str = "__unbound_temporary";
-
-/// Whether `expr` builds a value no binding owns. Anything else may be a read of a value
-/// some binding still owns. A field, tuple element or array element read off a fresh value
-/// leaves with its reader, the rest of the value being destroyed around it
-/// (`drop_temporary_except`), so it is fresh too.
-pub(crate) fn is_fresh_value(expr: &HirExpr) -> bool {
-    match &expr.kind {
-        HirExprKind::Call { .. }
-        | HirExprKind::StructLiteral { .. }
-        | HirExprKind::EnumConstruct { .. }
-        | HirExprKind::TupleLiteral { .. }
-        | HirExprKind::ArrayLiteral { .. }
-        | HirExprKind::Closure { .. }
-        // A block's tail is moved out to its reader.
-        | HirExprKind::Block { .. }
-        | HirExprKind::Unsafe { .. } => true,
-        // A newtype is its inner value, fresh when that value is.
-        HirExprKind::NewtypeConstruct { value, .. } => is_fresh_value(value),
-        HirExprKind::FieldAccess { object, .. }
-        | HirExprKind::TupleIndex { object, .. }
-        | HirExprKind::NewtypeAccess { object } => is_fresh_value(object),
-        // An element of a fresh array, not of a `Vec` or a slice, which only lend theirs.
-        HirExprKind::Index { object, .. } => {
-            matches!(object.ty, HirType::Array { .. }) && is_fresh_value(object)
-        }
-        _ => false,
-    }
-}
 
 /// The position of a fresh temporary that its reader took (`make().f`, `(a(), b()).0`,
 /// `[a(), b()][i]`), so the release of the rest leaves it alone.
@@ -69,6 +40,39 @@ pub(crate) enum TakenPosition<'a, 'ctx> {
 }
 
 impl<'ctx> CodegenContext<'ctx> {
+    /// Whether `expr` builds a value no binding owns. Anything else may be a read of a value
+    /// some binding still owns. A field, tuple element or array element read off a fresh value
+    /// leaves with its reader, the rest of the value being destroyed around it
+    /// (`drop_temporary_except`), so it is fresh too.
+    pub(crate) fn is_fresh_value(&self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::Call { .. }
+            | HirExprKind::StructLiteral { .. }
+            | HirExprKind::EnumConstruct { .. }
+            | HirExprKind::TupleLiteral { .. }
+            | HirExprKind::ArrayLiteral { .. }
+            | HirExprKind::Closure { .. }
+            // A block's tail is moved out to its reader.
+            | HirExprKind::Block { .. }
+            | HirExprKind::Unsafe { .. } => true,
+            // A newtype is its inner value, fresh when that value is.
+            HirExprKind::NewtypeConstruct { value, .. } => self.is_fresh_value(value),
+            // A field of a value with a destructor of its own stays that value's: the
+            // temporary is held whole to the end of its statement (`codegen_field_access`)
+            // and its reader only borrows the field.
+            HirExprKind::FieldAccess { object, .. } => {
+                self.is_fresh_value(object) && !self.runs_user_drop(&Type::from_hir(&object.ty))
+            }
+            HirExprKind::TupleIndex { object, .. }
+            | HirExprKind::NewtypeAccess { object } => self.is_fresh_value(object),
+            // An element of a fresh array, not of a `Vec` or a slice, which only lend theirs.
+            HirExprKind::Index { object, .. } => {
+                matches!(object.ty, HirType::Array { .. }) && self.is_fresh_value(object)
+            }
+            _ => false,
+        }
+    }
+
     /// Open a new lexical scope. Paired with [`pop_drop_scope`].
     ///
     /// The name scope rides along with the drop scope because they delimit the same
@@ -112,7 +116,8 @@ impl<'ctx> CodegenContext<'ctx> {
             Type::Struct(name) if self.drop_types.contains(name) => {
                 Some(DropTarget::UserDrop(name.clone()))
             }
-            Type::Enum(name) if self.enum_holds_owner(name) => {
+            // An enum's own destructor runs in the payload release, ahead of the switch.
+            Type::Enum(name) if self.drop_types.contains(name) || self.enum_holds_owner(name) => {
                 Some(DropTarget::EnumPayload(name.clone()))
             }
             // Owns nothing itself, but something inside it does: the work is in the
@@ -137,11 +142,32 @@ impl<'ctx> CodegenContext<'ctx> {
                         .get(name)
                         .is_some_and(|fields| fields.iter().any(|(_, f)| self.holds_owner(f)))
             }
-            Type::Enum(name) => self.enum_holds_owner(name),
+            Type::Enum(name) => self.drop_types.contains(name) || self.enum_holds_owner(name),
             Type::Array { element, size } => *size > 0 && self.holds_owner(element),
             Type::Tuple(elements) => elements.iter().any(|e| self.holds_owner(e)),
             _ => false,
         }
+    }
+
+    /// Whether `expr` reads a position out of a temporary that is held whole for its
+    /// destructor (`make().v`, `make().v.inner`): the held temporary releases it, so its
+    /// reader must not.
+    pub(crate) fn reads_a_held_temporary(&self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::FieldAccess { object, .. } => {
+                (self.runs_user_drop(&Type::from_hir(&object.ty)) && self.is_fresh_value(object))
+                    || self.reads_a_held_temporary(object)
+            }
+            HirExprKind::TupleIndex { object, .. }
+            | HirExprKind::NewtypeAccess { object }
+            | HirExprKind::Index { object, .. } => self.reads_a_held_temporary(object),
+            _ => false,
+        }
+    }
+
+    /// Whether a value of `ty` is a struct or an enum with an `impl Drop` of its own.
+    pub(crate) fn runs_user_drop(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Struct(name) | Type::Enum(name) if self.drop_types.contains(name))
     }
 
     /// Whether any variant of the named enum carries a payload field that owns something.
@@ -174,8 +200,11 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// [`Self::drop_unbound_temporary`], leaving out the position `moved` when one owning
     /// position has been moved out of the temporary (`make().f`): the reader owns that one,
-    /// and every other position is still the temporary's to release. A struct with a
-    /// destructor of its own is left whole, since its `drop` reads every field.
+    /// and every other position is still the temporary's to release. A value with a
+    /// destructor of its own never gives a position up (`codegen_field_access` holds it).
+    ///
+    /// Inside a `pool` the arena owns the temporary, and a `PoolAware` one joins the
+    /// block's release list instead.
     pub(crate) fn drop_temporary_except(
         &mut self,
         expr: &HirExpr,
@@ -183,22 +212,13 @@ impl<'ctx> CodegenContext<'ctx> {
         moved: Option<TakenPosition<'_, 'ctx>>,
     ) -> CodegenResult<()> {
         let ty = Type::from_hir(&expr.ty);
-        if !is_fresh_value(expr) || self.pool_depth > 0 || self.current_block_terminated() {
+        if !self.is_fresh_value(expr) || self.current_block_terminated() {
+            return Ok(());
+        }
+        if self.register_pool_temporary(&ty, value)?.is_some() || self.pool_depth > 0 {
             return Ok(());
         }
         if !self.temporary_drops_its_owners(&ty) {
-            return Ok(());
-        }
-        // A `string` field leaves its buffer alive until the reader releases it, so the
-        // destructor may still read it.
-        let moves_an_owner = matches!(moved, Some(TakenPosition::Named(field)) if
-            self.held_positions(&ty).iter().any(|(name, field_ty)| {
-                name == field
-                    && !matches!(field_ty, Type::String)
-                    && self.drop_target_of(field_ty).is_some()
-            })
-        );
-        if moves_an_owner && matches!(self.drop_target_of(&ty), Some(DropTarget::UserDrop(_))) {
             return Ok(());
         }
         let slot = self.entry_alloca(value.get_type(), "unbound.tmp")?;
@@ -259,13 +279,64 @@ impl<'ctx> CodegenContext<'ctx> {
         slot: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
         let ty = Type::from_hir(&expr.ty);
-        if !is_fresh_value(expr) || self.pool_depth > 0 {
+        if !self.is_fresh_value(expr) || self.pool_depth > 0 {
             return Ok(());
         }
         if !self.temporary_drops_its_owners(&ty) {
             return Ok(());
         }
         self.hold_to_statement_end(slot, DropTarget::Captured(ty))
+    }
+
+    /// Storage for the fresh value `value` of `expr` that a borrow of it may read until the
+    /// statement ends, held there by [`Self::hold_unbound_temporary`]. Inside a `pool` a
+    /// `PoolAware` temporary lives in a registration cell of the block's instead, so the
+    /// borrow reads the value the block's sweep releases.
+    pub(crate) fn stash_unbound_temporary(
+        &mut self,
+        expr: &HirExpr,
+        value: BasicValueEnum<'ctx>,
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        if self.is_fresh_value(expr)
+            && let Some(cell) = self.register_pool_temporary(&Type::from_hir(&expr.ty), value)?
+        {
+            return Ok(cell);
+        }
+        let slot = self.entry_alloca(value.get_type(), name)?;
+        self.builder.build_store(slot, value)?;
+        self.hold_unbound_temporary(expr, slot)?;
+        Ok(slot)
+    }
+
+    /// Put the fresh `PoolAware` value `value` of type `ty` into a registration cell of the
+    /// innermost open `pool` and announce it, as a binding of it is: the block's
+    /// sweep releases it in construction order. `None`, and nothing emitted, for any other
+    /// type and outside a pool body.
+    ///
+    /// A store the block routes off the arena (`total += Handle { id: 1 }.id` with `total`
+    /// declared outside) still registers: what moves out is the stored value, never a
+    /// temporary the right-hand side only read.
+    pub(crate) fn register_pool_temporary(
+        &mut self,
+        ty: &Type,
+        value: BasicValueEnum<'ctx>,
+    ) -> CodegenResult<Option<PointerValue<'ctx>>> {
+        let in_pool_body = self
+            .pool_exits
+            .last()
+            .is_some_and(|exit| exit.function == self.emitting_function());
+        let (Type::Struct(name) | Type::Enum(name)) = ty else {
+            return Ok(None);
+        };
+        if !in_pool_body || !self.pool_aware_types.contains(name) {
+            return Ok(None);
+        }
+        let type_name = name.clone();
+        let (cell, _flag) = self.pool_registration_slot(&type_name, value.get_type())?;
+        self.builder.build_store(cell, value)?;
+        self.announce_pool_registration(&type_name, cell)?;
+        Ok(Some(cell))
     }
 
     /// Register `target` at `slot` for release when the current statement ends, or at any
@@ -362,15 +433,18 @@ impl<'ctx> CodegenContext<'ctx> {
                         fields.iter().any(|(_, f)| self.may_hold_pool_aware(f))
                     })
             }
-            Type::Enum(name) => self
-                .type_mapper
-                .enum_payload_types(name)
-                .is_some_and(|variants| {
-                    variants
-                        .iter()
-                        .flatten()
-                        .any(|f| self.may_hold_pool_aware(f))
-                }),
+            Type::Enum(name) => {
+                self.pool_aware_types.contains(name)
+                    || self
+                        .type_mapper
+                        .enum_payload_types(name)
+                        .is_some_and(|variants| {
+                            variants
+                                .iter()
+                                .flatten()
+                                .any(|f| self.may_hold_pool_aware(f))
+                        })
+            }
             Type::Array { element, .. } => self.may_hold_pool_aware(element),
             Type::Tuple(elements) => elements.iter().any(|e| self.may_hold_pool_aware(e)),
             _ => false,

@@ -661,7 +661,6 @@ the prelude's `Result`; a program with its own `Option` loses `Result::ok` the s
 
 - Payloads must be sized. Any sized type is admissible, `Copy` or not: a `string`, a struct, an array, a tuple, another enum. `void` and the unsized types (`dyn Trait`, `[T]`) are rejected (`UnsupportedEnumPayload`), because a payload slot has to have a width.
 - No enum that holds itself inline, directly or through a struct, array, tuple or another enum: it would have no finite size.
-- No `impl Drop` on an enum (`InvalidDropImpl`): only a struct runs a user destructor, see [Destructors](ownership.md#destructors-impl-drop).
 - **A generic enum's tuple variant is a function value only where a function type is
   expected.** `Error::Io` passes as a function anywhere. `Option::Some` names no instance until
   something says which, so it needs a function type from its context: an annotation
@@ -683,7 +682,6 @@ the prelude's `Result`; a program with its own `Option` loses `Result::ok` the s
 | `GenericEnumNotInferable` | A construction whose type arguments no context determines |
 | `GenericArgCountMismatch` | `Option<i32, bool>`, wrong number of type arguments |
 | `ImplMemberNamesVariant` | An `impl` method or associated function named like one of the enum's variants |
-| `InvalidDropImpl` | `impl Drop` on an enum |
 
 ## See also
 

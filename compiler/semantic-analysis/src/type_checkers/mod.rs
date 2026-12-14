@@ -70,10 +70,14 @@ pub(crate) struct TypeChecker {
     /// Names of structs that derive `Hashable` (`@derive(Hashable)`): their hash folds
     /// the fields' hashes, generated with no `hash` method to call.
     hashable_structs: HashSet<String>,
-    /// Names of structs with an `impl Drop` block. A `pool` block refuses to own a value
-    /// of one unless it is also `PoolAware`: the arena releases in a single store and
+    /// Names of structs and enums with an `impl Drop` block. A `pool` block refuses to own
+    /// a value of one unless it is also `PoolAware`: the arena releases in a single store and
     /// cannot run an arbitrary destructor per object.
-    drop_structs: HashSet<String>,
+    drop_types: HashSet<String>,
+    /// Field reads off a temporary (`make().v`, `make().h.v`) that sit inside a value whose
+    /// type implements `Drop`, keyed by the read's span, with that type. A temporary has no
+    /// binding for the move rule to find, so a by-value use of one is refused through this.
+    temporary_drop_parts: HashMap<shared_types::Span, Type>,
     /// Methods per struct: struct_name → method_name → mangled function key in `functions`
     ///
     /// The mangled key follows the convention `StructName__methodName`.
@@ -606,7 +610,8 @@ impl TypeChecker {
             debug_structs: HashSet::new(),
             partial_eq_structs: HashSet::new(),
             hashable_structs: HashSet::new(),
-            drop_structs: HashSet::new(),
+            drop_types: HashSet::new(),
+            temporary_drop_parts: HashMap::new(),
             impl_methods: HashMap::new(),
             method_labels: Default::default(),
             mut_self_methods: HashSet::new(),
@@ -875,6 +880,7 @@ impl TypeChecker {
             Type::Tensor { .. } => false,
             // An enum is structural like a tuple: it holds an owner exactly when one of
             // its payloads does, and then it moves rather than copies.
+            Type::Enum(name) if self.drop_types.contains(name) => false,
             Type::Enum(name) => {
                 if visiting.contains(name) {
                     return true;
@@ -997,6 +1003,9 @@ impl TypeChecker {
             // duplicate every buffer inside it.
             Type::Array { element, .. } => self.tracked_within(element, visiting),
             Type::Tuple(elements) => elements.iter().any(|e| self.tracked_within(e, visiting)),
+            // A destructor runs once per value, so an enum with one moves even when every
+            // payload copies.
+            Type::Enum(name) if self.drop_types.contains(name) => true,
             Type::Enum(name) => {
                 if visiting.contains(name) {
                     return false;

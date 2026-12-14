@@ -647,7 +647,8 @@ tag test and its payload bindings.
 prefix is a reserved generated-symbol marker the checker forbids in user names), collected in
 `closure_items` and appended after the monomorphization worklists. Captures are the body's free
 variables that resolve to an enclosing **local** binding (`lookup_local` excludes module
-constants), in first-seen order. `collect_captures` settles each as the checker does: a `Copy`
+constants), in first-seen order. `collect_captures` settles each as the checker does (`is_copy`
+mirrors the checker's rule, an enum with a `Drop` impl moving whatever its payloads): a `Copy`
 value the body does not write (`FreeVars::writes`: an assignment root, a `&mut` operand, a call of
 a method whose name some `&mut self` method has) is copied, a capture `ClosureCapture::by_value`
 answers for (every one under `move`, plus each the checker recorded: a move out, or an `Fn` value

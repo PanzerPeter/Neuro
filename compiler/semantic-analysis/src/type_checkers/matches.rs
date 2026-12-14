@@ -558,6 +558,7 @@ impl TypeChecker {
             return;
         };
         let form = info.form;
+        let first_new = bindings.len();
         // Clone the field list so the immutable borrow of `self` ends before we bind.
         let mut fields: Vec<(Option<String>, Type)> = info.fields.clone();
         // A scrutinee that failed to type reaches a generic enum's template, whose payload
@@ -614,6 +615,15 @@ impl TypeChecker {
                     span,
                 });
             }
+        }
+        // An enum's destructor reads the active payload, after an owner bound out of it may
+        // have released it: the struct pattern's rule above.
+        let enum_ty = Type::Enum(enum_name.to_string());
+        let binds_owner = bindings[first_new..]
+            .iter()
+            .any(|(_, ty, _)| self.is_type_move_tracked(ty));
+        if binds_owner && self.type_implements_trait(&enum_ty, "Drop") {
+            self.record_error(TypeError::CannotMoveOutOfDrop { ty: enum_ty, span });
         }
     }
 

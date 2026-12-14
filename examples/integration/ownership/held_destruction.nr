@@ -1,9 +1,10 @@
 // A value held inside another value is destroyed with its holder. Integration
 // example: `Drop` announcing each destruction, with a struct field, an array element, a
-// tuple element, an enum payload and a newtype's inner value as holders, plus a `Vec<i32>`
-// field and a `match` over a non-scalar payload. A holder owns what it holds. When the
-// holder goes, its contents go too, in declaration order and exactly once. A value given up
-// first, by a move or an assignment, is destroyed on its own path instead.
+// tuple element, an enum payload and a newtype's inner value as holders, an enum with a
+// `Drop` of its own, plus a `Vec<i32>` field and a `match` over a non-scalar payload. A
+// holder owns what it holds. When the holder goes, its contents go too, in declaration
+// order and exactly once. A value given up first, by a move or an assignment, is destroyed
+// on its own path instead.
 
 struct Handle {
     id: i32,
@@ -26,6 +27,22 @@ newtype Session = Handle
 enum Slot {
     Live(Handle),
     Empty,
+}
+
+// An enum with a destructor of its own: it runs first, then the active variant's payload
+// is destroyed, as a struct's fields are after its `drop`.
+enum Lease {
+    Held(Handle),
+    Free,
+}
+
+impl Drop for Lease {
+    func drop(&mut self) {
+        match self {
+            Lease::Held(_) => println("  ended a held lease"),
+            Lease::Free => println("  ended a free lease")
+        }
+    }
 }
 
 // A struct owning a heap buffer rather than another `Drop` value. The buffer follows
@@ -85,6 +102,12 @@ func main() -> i32 {
         for round in 0..CHANNELS {
             current = Session(Handle { id: 15 + round })
         }
+    }
+
+    println("an enum with a destructor of its own:")
+    {
+        val lease = Lease::Held(Handle { id: 17 })
+        val spare = Lease::Free
     }
 
     println("a heap buffer held in a field:")

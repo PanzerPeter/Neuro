@@ -1521,8 +1521,8 @@ slot, so a call on `&dyn Sub` of a supertrait's method is summarized under `Sub`
 Static dispatch needs nothing here: `impl Trait` is monomorphized away before the HIR arrives.
 
 ## Drop ABI (deterministic destruction)
-`drops/` inserts a `{struct}__drop(&mut self)` call at each lexical scope exit for an owned
-binding of a `Drop` type. `drop_types: HashSet<String>` (filled by `compile` from `impl Drop for T`
+`drops/` inserts a `{T}__drop(&mut self)` call at each lexical scope exit for an owned
+binding of a `Drop` type, struct or enum. `drop_types: HashSet<String>` (filled by `compile` from `impl Drop for T`
 blocks) gates everything: when it is empty the scope stack stays empty and zero IR is emitted, so
 non-Drop programs are unaffected. `drop_scopes: Vec<Vec<DropEntry>>` is a stack of lexical scopes;
 each `DropEntry` records the binding name, storage `alloca`, an `i1` drop flag, and a `DropTarget`
@@ -1538,7 +1538,10 @@ an array's elements, and each position gets its own `i1` flag and a GEP taken on
 declaration, which dominates every later drop site. `Aggregate` is the target of a holder that
 releases nothing itself; `EnumPayload(enum)` is the target of an enum, whose live positions
 depend on the tag, so it switches on the tag and destroys the active variant's owning payload
-slots through `emit_value_destructor` rather than through a static path.
+slots through `emit_value_destructor` rather than through a static path. An enum with its own
+`Drop` takes the same target (`holds_owner` answers yes for it whatever its payloads), and
+`emit_enum_payload_drop` calls `{E}__drop` before the switch, as a struct's destructor runs
+before its fields'. `runs_user_drop` names both kinds.
 
 Per-position flags are what make a partial move sound. `mark_moved_for_drop` resolves the place
 an expression names (`moved_place`) into a binding plus a path, and clears that path's flag and
@@ -1574,7 +1577,10 @@ A block or `unsafe` block is fresh too, since its tail is moved out to its reade
 statement's unread value is released at the statement's end.
 A field, tuple element, newtype `.0` or array element read off a fresh value is fresh itself (`is_fresh_value`),
 so `make().inner.name` and `[a(), b()][i].name` destroy each level around the part the reader
-takes. An element of a `Vec` or a slice is not: the collection only lends it.
+takes. An element of a `Vec` or a slice is not: the collection only lends it. Nor is a field of a
+fresh value whose type has its own `Drop`: that value is held whole (below), and its reader only
+borrows the field. `reads_a_held_temporary` says the same for `collection_place_ptr`, so a
+collection field read off one is not registered as an owner of its own.
 
 A temporary something may still read through a borrow lives to the end of its statement:
 a receiver built for a `&self` call and the operand of a `&` passed to a call. `hold_to_statement_end`
@@ -1587,10 +1593,12 @@ When the field read owns something it is moved out instead (`drop_temporary_exce
 flags under that field are cleared first, so the reader keeps it and the rest is released. An
 array element read at a run-time index clears the flags of the element at that index, found from
 the element's address (`TakenPosition::Element`). A
-struct with its own `Drop` impl is left whole when a holder or typed owner other than a `string`
-is moved out, since its destructor reads every field; a `string` field read off one leaves the
-destructor to run, the buffer staying live for the reader.
-Inside a `pool` it does nothing.
+value with its own `Drop` impl gives nothing up, since its destructor reads every field: the checker
+lets an owning field read off one only be borrowed, so `codegen_field_access` stores the whole
+temporary and holds it to the statement's end (`stash_unbound_temporary`), where the destructor and
+then every field are released. A `Copy` field read off one releases it at once.
+Inside a `pool` the arena owns the temporary, and a `PoolAware` one joins the release list
+(`register_pool_temporary`, below).
 
 Every lookup of a binding's drop entry goes through `live_drop_entry`, which matches the entry's
 storage against the alloca the name resolves to now. A binding that owns nothing registers no
@@ -1751,7 +1759,7 @@ This half lives in `codegen/arena/pools.rs`.
 this half exactly as `drop_types` gates the Drop ABI: while it is empty no registry global, no
 helper, and no sweep call is emitted, and a pool's exit stays the single store above.
 
-Inside a pool body, `codegen_var_decl` gives a binding of a `PoolAware` struct its storage and
+Inside a pool body, `codegen_var_decl` gives a binding of a `PoolAware` struct or enum its storage and
 drop flag inside its own registration cell (`pool_registration_slot`, which calls
 `__neuro_pool_register(bulk_release, size)`) INSTEAD of a stack slot, and `bind_pool_registered`
 registers it in place of `register_local_drop`, so the type's `Drop` does not also run: the sweep
@@ -1776,6 +1784,15 @@ In a program whose external bodies run on a device, `codegen_pool_expr` also tak
 device's arena mark on entry (`__neuro_device_mark`) and restores it after the host arena's
 release.
 
+A temporary registers too. `register_pool_temporary` gives a fresh `PoolAware` value (struct or
+enum) that the block only reads a cell and announces it, at every site an unbound temporary is
+released or held outside a pool: a discarded statement value, the pool's own tail, a field read,
+a `&self` receiver, a `&` operand passed to a call (`stash_unbound_temporary` hands the borrow the
+cell, so it reads the value the sweep releases). It keys on the innermost `PoolExit`'s function,
+not on `pool_depth`, because a store routed off the arena (`total += Handle { id: 1 }.id`) emits
+its right-hand side at depth zero, yet the temporary it reads is the block's. A temporary passed by
+value is its receiver's, as a moved binding is, and is not registered.
+
 A jump out of a pool runs the same release. `codegen_pool_expr` pushes a `PoolExit` (the body's
 drop-scope index, both marks, the sweep's stop marker) onto `pool_exits`, and `return`, `break`
 and `continue` leave through `emit_exit_through`, which emits each scope's drops innermost first
@@ -1788,8 +1805,7 @@ device is GPU 0; a call on another GPU restores that GPU's arena before it retur
 
 **Known limits**: the chunk is reserved once and never released, an allocation that does not fit
 falls back to the heap (correct, not fast), and `Vec` / `StringBuilder` buffers and map tables stay off
-the arena for the reasons above. Registration follows bindings, so a `PoolAware` temporary is never
-registered.
+the arena for the reasons above.
 
 ## Collections ABI
 `Vec<T>`, `HashMap<K, V>`, `BTreeMap<K, V>`, and `StringBuilder` share one by-value header:

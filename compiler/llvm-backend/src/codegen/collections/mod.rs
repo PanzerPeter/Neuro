@@ -241,7 +241,8 @@ impl<'ctx> CodegenContext<'ctx> {
         // A collection read out of a value another binding holds is not a temporary that
         // owns anything: the copy aliases the holder's buffer, which the holder's own
         // drop releases.
-        let aliases_a_holder = self.reads_a_held_place(object);
+        let aliases_a_holder =
+            self.reads_a_held_place(object) || self.reads_a_held_temporary(object);
         let value = self.codegen_expr(object)?;
         let tmp = self.entry_alloca(value.get_type(), "col.tmp")?;
         self.builder.build_store(tmp, value)?;

@@ -10,7 +10,7 @@
 use neuro_hir::{HirExpr, HirMatchBinding, HirMatchTest, HirStmt};
 
 use crate::codegen::context::CodegenContext;
-use crate::codegen::drops::{UNBOUND_TEMPORARY, is_fresh_value, is_pure_place};
+use crate::codegen::drops::{UNBOUND_TEMPORARY, is_pure_place};
 use crate::codegen::expressions::matches::ArmOwnership;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
@@ -75,7 +75,7 @@ impl<'ctx> CodegenContext<'ctx> {
             }
             Some(all)
         } else if !self.shares_on_copy(scrut_sem.referent())
-            && is_fresh_value(scrutinee)
+            && self.is_fresh_value(scrutinee)
             && self.pool_depth == 0
         {
             Some(self.context.bool_type().const_int(1, false))

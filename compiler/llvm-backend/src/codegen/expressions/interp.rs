@@ -87,7 +87,7 @@ impl<'ctx> CodegenContext<'ctx> {
                     let value = self.codegen_expr(expr)?;
                     // A hole holding a fresh `string`, `"{a + b}"`, hands us its buffer when
                     // it owns one, which a `string` rendering passes straight through.
-                    let incoming = if super::super::drops::is_fresh_string(expr) {
+                    let incoming = if self.is_fresh_string(expr) {
                         PieceOwner::OwnedIf(self.string_owns(value.into_struct_value())?)
                     } else {
                         PieceOwner::Borrowed

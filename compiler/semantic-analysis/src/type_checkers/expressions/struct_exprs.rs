@@ -375,6 +375,7 @@ impl TypeChecker {
         if let Some(def) = def {
             if let Some((_, field_ty)) = def.iter().find(|(n, _)| n == &field.name) {
                 self.reject_private_field(&struct_name, &field.name, field.span);
+                self.note_temporary_drop_part(object, &obj_ty, field_ty, *span);
                 // The extent belongs to the value, not the struct type: a read sees the
                 // field at any extent its name had, and the name itself is not in scope here.
                 Some(self.anonymize_dynamic(field_ty, *span))

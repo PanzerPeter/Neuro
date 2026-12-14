@@ -370,7 +370,7 @@ impl<'ctx> CodegenContext<'ctx> {
         receiver: &HirExpr,
     ) -> CodegenResult<StructValue<'ctx>> {
         let fat = self.string_receiver_struct(receiver)?;
-        if crate::codegen::drops::is_fresh_string(receiver) {
+        if self.is_fresh_string(receiver) {
             let slot = self.entry_alloca(fat.get_type(), "viewed.str")?;
             self.builder.build_store(slot, fat)?;
             self.hold_to_statement_end(slot, crate::codegen::context::DropTarget::HeapString)?;

@@ -11,6 +11,34 @@ means.
 
 ## [Unreleased]
 
+## [5.82.0] - 2026-12-14
+
+### Added
+
+- An enum may implement `Drop`. Its `drop` runs once per value, before the active variant's
+  payload is released, for a binding, a temporary, a by-value argument, a struct field and a
+  collection element alike. An enum with a `Drop` impl moves even when every payload is `Copy`,
+  and a pattern may not bind an owner out of one. Inside a `pool`, a `Drop`-only enum is refused
+  and a `PoolAware` one is swept like a struct. Example: `examples/ownership/temporary_destructors.nr`.
+- Inside a `pool`, a `PoolAware` temporary the block only reads joins the release list:
+  `peek(&Handle { id: 1 })`, `Handle { id: 2 }.id`, a `&self` call on one and a discarded
+  `Handle { id: 3 }` statement each call `register_with_pool` and are released by the block's
+  sweep in construction order, beside its bindings. A temporary passed by value belongs to its
+  callee, as a moved binding does.
+
+### Changed
+
+- Moving an owning field out of a temporary whose type implements `Drop` is a compile error, as it
+  already was for a named value: `take(make().items)` and `val v = make().items` are refused.
+  Borrow or clone the field (`make().items.clone()`).
+
+### Fixed
+
+- A field read off a temporary whose type implements `Drop` (`make().v.len()`, `&make().v`,
+  `make().t.sum()`) skipped the destructor and leaked every field the reader did not take
+  (BUG-170). The temporary now lives to the end of its statement, where its destructor and then
+  its fields are released.
+
 ## [5.81.3] - 2026-12-12
 
 ### Fixed

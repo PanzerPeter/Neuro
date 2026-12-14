@@ -367,8 +367,8 @@ unrenderable. A statement-level `if` / `else if` / `while` condition that is
 `check_impl` binds `self` as a var of the impl's target type, struct, enum or newtype (**mutable for
 `&mut self`**, immutable for `&self`), then the remaining params, before checking the body. A
 `&mut self` body may therefore assign to `self.field`, or to `self` itself. An enum's owned
-`self` follows `is_type_copy` like any receiver, and an enum may not implement `Drop`
-(`InvalidDropImpl`: the backend runs user destructors for structs only). A method call on an enum
+`self` follows `is_type_copy` like any receiver. An enum may implement `Drop`; one that does is
+move-tracked whatever its payloads, so its destructor runs once per value. A method call on an enum
 consults the enum's `impl_methods` first and falls through to the compiler-known `Option` /
 `Result` surface for anything the impl does not declare; `Enum::name(args)` is an associated
 call when `Enum__name` is registered and a variant construction otherwise.
@@ -713,7 +713,12 @@ through a borrow owns nothing to give away and is `CannotMoveOutOfBorrow` instea
 that covers a dereferenced borrow (`val x = *r`) and `self.field` in a **borrowing** method.
 A part of a value whose type implements `Drop` cannot be moved out either
 (`CannotMoveOutOfDrop`, `destructor_holder`): its destructor reads every field, after the part's
-new owner may have released it.
+new owner may have released it. A temporary has no binding for `place_origin` to find, so
+`check_field_access_expr` records each owning field read off one that is, or sits inside, a `Drop`
+value (`note_temporary_drop_part`, keyed by the read's span in `temporary_drop_parts`), and
+`record_move_outside` refuses a move of such a read the same way: `take(make().v)` and
+`val v = outer().h.v` are errors, `make().v.len()` and `&make().v` are not. A struct or enum
+pattern that binds an owner out of a `Drop` type is refused alike.
 `self` is bound as the struct type so field access reads normally, which leaves its ownership out
 of its type; `self_is_owned`, set per method body from the `SelfParam`, carries it instead, and a
 consuming receiver's fields are the callee's to move out. `..base` moves its base when it supplies any non-`Copy` field
@@ -2142,14 +2147,15 @@ because what it watches is not a store the block writes at all. All six are iner
 `pool_stack` is empty, which is every program that writes no `pool`.
 
 One rule there is not an escape rule. `check_pool_construction` refuses a value of a `Drop`-only
-struct that the block would OWN: the arena is released in a single store and cannot run an
+struct or enum that the block would OWN: the arena is released in a single store and cannot run an
 arbitrary destructor per object. It reads THROUGH aggregates rather than at the annotation alone
 (`drop_only_within`): an array, a tuple, a newtype, an enum payload or another struct's field that
 reaches a `Drop`-only type costs the arena the same per-object destructor as a bare one, and the
 diagnostic names the inner type it found. The walk stops at a `PoolAware` type, which answers for
 everything it holds, and carries a visited set so a nominal cycle cannot recurse forever. It hangs off the two `check_expr` arms that hand the block a
-fresh owned value, `Expr::StructLiteral` and `Expr::Call`, and the call form names the callee in
-the diagnostic (`PoolDropOnlyValue`). `drop_structs` is filled by `register_drop_impl` during the
+fresh owned value, `Expr::StructLiteral`, `Expr::EnumStructLiteral`, `Expr::Call` and an enum-typed
+`Expr::Path` (a unit variant), and the call form names the callee in
+the diagnostic (`PoolDropOnlyValue`). `drop_types` is filled by `register_drop_impl` during the
 declaration pass, so it is complete before any body is checked. The opt-out is the prelude's
 `PoolAware` trait: an `impl PoolAware for T` lands in `trait_impls` through the ordinary
 conformance path, and a pair present there is accepted. `PoolAware` is therefore NOT a lang-item

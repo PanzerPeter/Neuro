@@ -1,0 +1,16 @@
+enum destructors:
+close conn 443
+close conn 0
+close conn 80
+a field read off a temporary:
+flush log of 2 lines
+flush log of 3 lines
+temporaries in a pool:
+register ticket 1
+register ticket 2
+register ticket 3
+leaving the pool
+release ticket 3
+release ticket 2
+release ticket 1
+total = 533

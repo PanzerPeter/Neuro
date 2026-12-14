@@ -131,6 +131,13 @@ impl TypeChecker {
             return;
         }
 
+        if let Some(holder) = self.temporary_drop_parts.get(&place.span()) {
+            self.record_error(TypeError::CannotMoveOutOfDrop {
+                ty: holder.clone(),
+                span: place.span(),
+            });
+            return;
+        }
         let Some((place_ty, behind_borrow)) = self.place_origin(place) else {
             return;
         };
@@ -177,6 +184,37 @@ impl TypeChecker {
             return Some(ty.referent().clone());
         }
         self.destructor_holder(object)
+    }
+
+    /// Record `object.field`, of type `field_ty`, in `temporary_drop_parts` when `object`
+    /// is a temporary (no binding roots it) that is, or sits inside, a value whose type
+    /// implements `Drop`, and the field is an owner. A by-value use of it is then refused
+    /// as a move out of that value would be; a borrow or a method call on it is not
+    /// a move, and the backend keeps the whole temporary to the end of the statement.
+    pub(crate) fn note_temporary_drop_part(
+        &mut self,
+        object: &Expr,
+        object_ty: &Type,
+        field_ty: &Type,
+        span: Span,
+    ) {
+        if matches!(object_ty, Type::Reference { .. })
+            || self.place_origin(object).is_some()
+            || !self.is_type_move_tracked(field_ty)
+        {
+            return;
+        }
+        let mut inner = object;
+        while let Expr::Paren(expr, _) = inner {
+            inner = expr;
+        }
+        let holder = match self.type_implements_trait(object_ty, "Drop") {
+            true => Some(object_ty.clone()),
+            false => self.temporary_drop_parts.get(&inner.span()).cloned(),
+        };
+        if let Some(holder) = holder {
+            self.temporary_drop_parts.insert(span, holder);
+        }
     }
 
     /// Move the value a block yields: its trailing expression, or a trailing `if` with an

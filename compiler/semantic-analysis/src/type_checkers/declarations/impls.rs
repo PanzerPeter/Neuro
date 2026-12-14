@@ -634,19 +634,10 @@ impl TypeChecker {
     /// parameters, no return, and must not also be `Copy` (a type with a
     /// destructor is moved, never duplicated). The method itself is
     /// registered by the normal `impl` path under `T__drop`; this only enforces the
-    /// lang-item shape and records `T` as a Drop type for scope-exit insertion.
+    /// lang-item shape and records `T`, a struct or an enum, as a Drop type for
+    /// scope-exit insertion.
     pub(super) fn register_drop_impl(&mut self, def: &ImplDef, struct_name: &str) {
-        // The backend runs a user destructor for a struct binding only; an enum's scope exit
-        // releases its payload and never looks for a `T__drop`, so the impl would be dead.
-        if self.enum_defs.contains_key(struct_name) {
-            self.record_error(TypeError::InvalidDropImpl {
-                type_name: struct_name.to_string(),
-                reason: "an enum may not implement `Drop`; only a struct may".to_string(),
-                span: def.type_name.span,
-            });
-            return;
-        }
-        self.drop_structs.insert(struct_name.to_string());
+        self.drop_types.insert(struct_name.to_string());
 
         if self.declares_copy(struct_name) {
             self.record_error(TypeError::DropTypeCannotBeCopy {

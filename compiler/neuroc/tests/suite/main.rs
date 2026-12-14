@@ -171,6 +171,7 @@ mod surface_gaps;
 mod system_io;
 mod tail_if_return;
 mod target_cpu;
+mod temporary_and_enum_destructors;
 mod tensor_apply;
 mod tensor_casts_positions;
 mod tensor_compound_assign;

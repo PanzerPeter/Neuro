@@ -12,80 +12,80 @@ use crate::codegen::context::CodegenContext;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
-use super::is_fresh_value;
-
 /// Bit 63 of a `string`'s stored length: set when the value owns its buffer.
 pub(crate) const STRING_OWNER_BIT: u64 = 1 << 63;
 
-/// Whether this expression shape allocates the tensor buffer it hands back, so that
-/// nothing else can still own it.
-///
-/// Deliberately a whitelist rather than "not a place": an `if`, a `match` or a block
-/// yields whatever its branch yields, which may be a buffer a binding still owns, and
-/// releasing that would free it twice. A slice qualifies because it is a copy, while an
-/// index that reads one element yields no buffer at all. A shape cast and a detach
-/// consume their receiver, so the buffer they hand on has no other owner left.
-pub(crate) fn builds_its_own_buffer(expr: &HirExpr) -> bool {
-    match expr.kind {
-        HirExprKind::TensorIndex { .. } => return matches!(expr.ty, HirType::Tensor { .. }),
-        // A newtype is its inner value, so it hands back the buffer that value built.
-        HirExprKind::NewtypeConstruct { ref value, .. } => return builds_its_own_buffer(value),
-        // Reading a tensor out of a temporary (`make().b`) moves it out and releases
-        // the rest, so the reader is its last owner.
-        HirExprKind::FieldAccess { .. }
-        | HirExprKind::TupleIndex { .. }
-        | HirExprKind::NewtypeAccess { .. }
-        | HirExprKind::Index { .. } => return is_fresh_value(expr),
-        _ => {}
-    }
-    matches!(
-        expr.kind,
-        HirExprKind::Binary { .. }
-            | HirExprKind::TensorShapeCast { .. }
-            | HirExprKind::TensorDetach { .. }
-            | HirExprKind::Call { .. }
-            | HirExprKind::TensorLiteral { .. }
-            | HirExprKind::TensorFill { .. }
-            | HirExprKind::TensorSquare { .. }
-            | HirExprKind::TensorSelect { .. }
-            | HirExprKind::TensorRandom { .. }
-            | HirExprKind::TensorReduce { .. }
-            | HirExprKind::TensorEinsum { .. }
-            | HirExprKind::TensorApply { .. }
-            | HirExprKind::TensorSort { .. }
-            | HirExprKind::TensorJoin { .. }
-            | HirExprKind::TensorGather { .. }
-            | HirExprKind::Math { .. }
-    )
-}
-
-/// Whether `expr` yields a `string` no place still holds, so whoever consumes it is its
-/// last owner: a call, a concatenation, an interpolation, or a branch, block or loop,
-/// whose yielded place was moved out. A place, a literal and anything else answer
-/// `false`; a literal owns nothing anyway, and a place is released by its own scope.
-pub(crate) fn is_fresh_string(expr: &HirExpr) -> bool {
-    if !matches!(Type::from_hir(&expr.ty), Type::String) {
-        return false;
-    }
-    match &expr.kind {
-        HirExprKind::Call { .. }
-        | HirExprKind::Binary { .. }
-        | HirExprKind::InterpString { .. }
-        | HirExprKind::If { .. }
-        | HirExprKind::Match { .. }
-        | HirExprKind::Block { .. }
-        | HirExprKind::Unsafe { .. }
-        | HirExprKind::Loop { .. } => true,
-        HirExprKind::NewtypeConstruct { value, .. } => is_fresh_string(value),
-        HirExprKind::FieldAccess { .. }
-        | HirExprKind::TupleIndex { .. }
-        | HirExprKind::NewtypeAccess { .. }
-        | HirExprKind::Index { .. } => is_fresh_value(expr),
-        _ => false,
-    }
-}
-
 impl<'ctx> CodegenContext<'ctx> {
+    /// Whether this expression shape allocates the tensor buffer it hands back, so that
+    /// nothing else can still own it.
+    ///
+    /// Deliberately a whitelist rather than "not a place": an `if`, a `match` or a block
+    /// yields whatever its branch yields, which may be a buffer a binding still owns, and
+    /// releasing that would free it twice. A slice qualifies because it is a copy, while an
+    /// index that reads one element yields no buffer at all. A shape cast and a detach
+    /// consume their receiver, so the buffer they hand on has no other owner left.
+    pub(crate) fn builds_its_own_buffer(&self, expr: &HirExpr) -> bool {
+        match expr.kind {
+            HirExprKind::TensorIndex { .. } => return matches!(expr.ty, HirType::Tensor { .. }),
+            // A newtype is its inner value, so it hands back the buffer that value built.
+            HirExprKind::NewtypeConstruct { ref value, .. } => {
+                return self.builds_its_own_buffer(value);
+            }
+            // Reading a tensor out of a temporary (`make().b`) moves it out and releases
+            // the rest, so the reader is its last owner.
+            HirExprKind::FieldAccess { .. }
+            | HirExprKind::TupleIndex { .. }
+            | HirExprKind::NewtypeAccess { .. }
+            | HirExprKind::Index { .. } => return self.is_fresh_value(expr),
+            _ => {}
+        }
+        matches!(
+            expr.kind,
+            HirExprKind::Binary { .. }
+                | HirExprKind::TensorShapeCast { .. }
+                | HirExprKind::TensorDetach { .. }
+                | HirExprKind::Call { .. }
+                | HirExprKind::TensorLiteral { .. }
+                | HirExprKind::TensorFill { .. }
+                | HirExprKind::TensorSquare { .. }
+                | HirExprKind::TensorSelect { .. }
+                | HirExprKind::TensorRandom { .. }
+                | HirExprKind::TensorReduce { .. }
+                | HirExprKind::TensorEinsum { .. }
+                | HirExprKind::TensorApply { .. }
+                | HirExprKind::TensorSort { .. }
+                | HirExprKind::TensorJoin { .. }
+                | HirExprKind::TensorGather { .. }
+                | HirExprKind::Math { .. }
+        )
+    }
+
+    /// Whether `expr` yields a `string` no place still holds, so whoever consumes it is its
+    /// last owner: a call, a concatenation, an interpolation, or a branch, block or loop,
+    /// whose yielded place was moved out. A place, a literal and anything else answer
+    /// `false`; a literal owns nothing anyway, and a place is released by its own scope.
+    pub(crate) fn is_fresh_string(&self, expr: &HirExpr) -> bool {
+        if !matches!(Type::from_hir(&expr.ty), Type::String) {
+            return false;
+        }
+        match &expr.kind {
+            HirExprKind::Call { .. }
+            | HirExprKind::Binary { .. }
+            | HirExprKind::InterpString { .. }
+            | HirExprKind::If { .. }
+            | HirExprKind::Match { .. }
+            | HirExprKind::Block { .. }
+            | HirExprKind::Unsafe { .. }
+            | HirExprKind::Loop { .. } => true,
+            HirExprKind::NewtypeConstruct { value, .. } => self.is_fresh_string(value),
+            HirExprKind::FieldAccess { .. }
+            | HirExprKind::TupleIndex { .. }
+            | HirExprKind::NewtypeAccess { .. }
+            | HirExprKind::Index { .. } => self.is_fresh_value(expr),
+            _ => false,
+        }
+    }
+
     /// The byte count of `fat`, with the owner bit masked off.
     pub(crate) fn string_len(&self, fat: StructValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {
         let raw = self
@@ -160,13 +160,13 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// Release the `string` `expr` evaluated to, once a consumer that copies the bytes
-    /// out has read it, when no place still holds it ([`is_fresh_string`]).
+    /// out has read it, when no place still holds it ([`Self::is_fresh_string`]).
     pub(crate) fn release_string_temporary(
         &self,
         expr: &HirExpr,
         value: BasicValueEnum<'ctx>,
     ) -> CodegenResult<()> {
-        if !is_fresh_string(expr) {
+        if !self.is_fresh_string(expr) {
             return Ok(());
         }
         let BasicValueEnum::StructValue(fat) = value else {
@@ -194,7 +194,7 @@ impl<'ctx> CodegenContext<'ctx> {
         if matches!(Type::from_hir(&receiver.ty), Type::Reference { .. }) {
             return Ok(());
         }
-        if !builds_its_own_buffer(receiver) {
+        if !self.builds_its_own_buffer(receiver) {
             return Ok(());
         }
         self.build_dlpack_release(handle)

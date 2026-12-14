@@ -9,7 +9,7 @@ use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
 use super::context::{CodegenContext, DropTarget};
-use super::drops::{builds_its_own_buffer, is_pure_place};
+use super::drops::is_pure_place;
 
 /// The implicit method receiver's binding name. `self` is a keyword, so nothing else
 /// in a body can be bound under it.
@@ -262,7 +262,7 @@ impl<'ctx> CodegenContext<'ctx> {
             // the method returns into it may be read until then.
             if let (Type::Tensor { .. }, BasicValueEnum::PointerValue(handle)) =
                 (Type::from_hir(&receiver.ty), self_arg)
-                && builds_its_own_buffer(receiver)
+                && self.builds_its_own_buffer(receiver)
                 && self.pool_depth == 0
             {
                 let cell = self.entry_alloca(handle.get_type(), "self.cell")?;
@@ -297,13 +297,11 @@ impl<'ctx> CodegenContext<'ctx> {
         match self.codegen_expr(receiver)? {
             BasicValueEnum::PointerValue(ptr) if !tensor_value => Ok(ptr),
             value => {
-                let slot = self.entry_alloca(value.get_type(), "self.tmp")?;
-                self.builder.build_store(slot, value)?;
-                self.hold_unbound_temporary(receiver, slot)?;
+                let slot = self.stash_unbound_temporary(receiver, value, "self.tmp")?;
                 // A tensor newtype built for the call owns a buffer nothing else does, so
                 // the statement releases it: a reference the method returns into it may
                 // be read until then.
-                if tensor_value && builds_its_own_buffer(receiver) && self.pool_depth == 0 {
+                if tensor_value && self.builds_its_own_buffer(receiver) && self.pool_depth == 0 {
                     self.hold_to_statement_end(slot, DropTarget::TensorBuffer)?;
                 }
                 Ok(slot)

@@ -924,7 +924,7 @@ impl TypeChecker {
                 {
                     return None;
                 }
-                if self.drop_structs.contains(name) {
+                if self.drop_types.contains(name) {
                     return Some(name.clone());
                 }
                 if !seen.insert(name.clone()) {
@@ -936,6 +936,15 @@ impl TypeChecker {
                     .find_map(|(_, field)| self.drop_only_within(field, seen))
             }
             Type::Enum(name) => {
+                if self
+                    .trait_impls
+                    .contains(&(POOL_AWARE_TRAIT.to_string(), name.clone()))
+                {
+                    return None;
+                }
+                if self.drop_types.contains(name) {
+                    return Some(name.clone());
+                }
                 if !seen.insert(name.clone()) {
                     return None;
                 }

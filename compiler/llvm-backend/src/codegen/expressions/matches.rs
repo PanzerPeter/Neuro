@@ -8,7 +8,6 @@
 // alternative after the one that matched. The frontend guarantees exhaustiveness, so the
 // final fall-through is `unreachable`.
 
-use crate::codegen::drops::is_fresh_value;
 use inkwell::IntPredicate;
 use inkwell::basic_block::BasicBlock;
 use inkwell::types::BasicTypeEnum;
@@ -122,7 +121,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 all = self.builder.build_and(all, *owned, "match.owned.all")?;
             }
             Some(all)
-        } else if !copies && is_fresh_value(scrutinee) && self.pool_depth == 0 {
+        } else if !copies && self.is_fresh_value(scrutinee) && self.pool_depth == 0 {
             Some(self.context.bool_type().const_int(1, false))
         } else {
             None
@@ -520,10 +519,10 @@ impl<'ctx> CodegenContext<'ctx> {
         if bound.iter().any(|path| path.is_empty()) {
             return Ok(());
         }
-        // The checker refuses a binding that takes an owner out of a struct with its own
-        // `Drop`, so a path into one only copied `Copy` fields into their slots: the whole
+        // The checker refuses a binding that takes an owner out of a struct or an enum with
+        // its own `Drop`, so a path into one only copied `Copy` fields into their slots: the whole
         // value, destructor included, is still the remainder's to release.
-        let user_drop = matches!(sem, Type::Struct(name) if self.drop_types.contains(name));
+        let user_drop = self.runs_user_drop(sem);
         if bound.is_empty() || user_drop {
             if self.holds_owner(sem) {
                 self.emit_captured_drop(place, sem)?;

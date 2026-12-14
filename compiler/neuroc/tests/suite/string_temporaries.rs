@@ -801,7 +801,7 @@ func main() -> i32 {
         mk(&a)
         println("{mk(&a).name}")
         t = t + len_of(&mk(&a)) + mk(&a).n() + mk(&a).name.len() as i32
-        val s = mkd(i).name
+        val s = mkd(i).name.clone()
         t = t + s.len() as i32 + mkm(i).name.len() as i32
         val r = mko(i).inner
         t = t + mko(i).inner.name.len() as i32 + r.name.len() as i32

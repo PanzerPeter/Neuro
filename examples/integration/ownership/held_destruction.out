@@ -21,5 +21,9 @@ a holder rotated through a loop:
   closed handle 14
   closed handle 15
   closed handle 16
+an enum with a destructor of its own:
+  ended a free lease
+  ended a held lease
+  closed handle 17
 a heap buffer held in a field:
 channels = 2, tracked = 3

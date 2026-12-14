@@ -583,7 +583,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 };
                 if let Some(value) = value {
                     self.drop_unbound_temporary(expr, value)?;
-                    if !super::drops::is_fresh_value(expr) {
+                    if !self.is_fresh_value(expr) {
                         self.release_string_temporary(expr, value)?;
                     }
                     self.drop_discarded_slot_value(expr, value)?;

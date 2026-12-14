@@ -10,7 +10,7 @@ use neuro_hir::{HirExpr, HirExprKind, HirStmt};
 use shared_types::Literal;
 
 use crate::codegen::context::{CodegenContext, DropTarget, LoopTargets};
-use crate::codegen::drops::{TakenPosition, is_fresh_value, reads_through_collection_slot};
+use crate::codegen::drops::{TakenPosition, reads_through_collection_slot};
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
@@ -117,7 +117,7 @@ impl<'ctx> CodegenContext<'ctx> {
         // An array built only to be read (`[a(), b()][i]`) owns what was moved into it, and
         // nothing else will release it. The element read leaves with its reader.
         if !matches!(obj_ty, Type::Reference { .. })
-            && is_fresh_value(object)
+            && self.is_fresh_value(object)
             && self.holds_owner(&element_ty)
         {
             let array = self.builder.build_load(
