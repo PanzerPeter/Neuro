@@ -11,6 +11,17 @@ means.
 
 ## [Unreleased]
 
+---
+
+## [5.82.1] - 2026-12-14
+
+### Fixed
+
+- `ownership/temporary_destructors.nr` returned an unreduced total (533) against an
+  expected 21, which Windows saw because it keeps the full i32 exit code. The example
+  now returns `total % 256`.
+- Removed two internal spec markers from `temporary_and_enum_destructors.rs` comments.
+
 ## [5.82.0] - 2026-12-14
 
 ### Added

@@ -122,7 +122,7 @@ func main() -> i32 {{
 }
 
 /// Taking an owning field out of a `Drop` temporary by value is the move a named value is
-/// refused (§2.1), at any depth below the value with the destructor.
+/// refused, at any depth below the value with the destructor.
 #[test]
 fn moving_an_owning_field_out_of_a_drop_temporary_is_refused() {
     let refusal = "cannot move a field out of 'Holder', which implements Drop";
@@ -201,7 +201,7 @@ func main() -> i32 {{
 }
 
 /// A destructor would run once per copy, so an enum with one moves even when every
-/// payload is `Copy` (§3.5).
+/// payload is `Copy`.
 #[test]
 fn a_drop_enum_with_copy_payloads_moves() {
     assert_check_error(

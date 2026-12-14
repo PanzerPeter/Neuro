@@ -87,5 +87,5 @@ func main() -> i32 {
         println("leaving the pool")
     }
     println("total = {total}")
-    total
+    total % 256
 }
