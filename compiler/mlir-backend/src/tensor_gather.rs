@@ -119,7 +119,7 @@ pub(crate) fn build_gather<'c, 'a>(
         &body,
         arith::cmpi(context, CmpiPredicate::Uge, position, bound, location),
     )?;
-    lowering.index_check(&body, outside, gather.span.start)?;
+    let outside = lowering.index_check(&body, outside, gather.span.start)?;
 
     let skip = Block::new(&[]);
     scf_yield(&skip, location, &[body.argument(0)?.into()])?;

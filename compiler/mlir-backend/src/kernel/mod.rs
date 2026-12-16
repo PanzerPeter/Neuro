@@ -17,7 +17,7 @@ use neuro_hir::{HirFunction, HirItem, HirProgram, HirTarget, HirType};
 use crate::{
     errors::KernelRefusal,
     gpu::GpuTarget,
-    guards::{Guard, MAX_SITES, Overflow, STATUS_BITS},
+    guards::{Guard, Overflow, SITE_BITS_MARK, STATUS_BITS, site_bits},
     lower::DEVICE_SYMBOL_PREFIX,
 };
 
@@ -164,9 +164,7 @@ fn follows_operands(
         result,
         guards,
     } = outlined_launch(program, function, guard, overflow).ok()??;
-    if guards.len() > MAX_SITES {
-        return None;
-    }
+    let region = region.replace(SITE_BITS_MARK, &site_bits(guards.len()).to_string());
     // The status word sits between the parameters and the result, where the caller passes
     // it to a `linalg` body too. The result keeps its positional name.
     let result_name = format!("%arg{}", params.len());

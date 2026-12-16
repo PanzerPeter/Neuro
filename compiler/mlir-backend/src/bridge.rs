@@ -1,12 +1,17 @@
 use crate::{
     context::new_context,
     errors::MlirError,
-    guards::{Guard, Overflow, Side},
+    guards::{Guard, Overflow, Side, expand_checks},
     lower::{admits_any, build_linkable_module, build_module},
     schedule,
 };
 
-use melior::{Context, ir::Module, pass::PassManager, utility::parse_pass_pipeline};
+use melior::{
+    Context,
+    ir::{Module, operation::OperationLike},
+    pass::PassManager,
+    utility::parse_pass_pipeline,
+};
 use neuro_hir::{HirFunction, HirItem, HirProgram, HirTarget, HirType};
 
 /// The route from the dialects this slice builds in down to the `llvm` dialect.
@@ -55,18 +60,36 @@ fn llvm_lowering_pipeline() -> String {
     )
 }
 
-/// Tensor values into buffers, with the boundary the LLVM backend calls across.
-///
-/// `linalg-fuse-elementwise-ops` first folds each operation whose one use is the next
-/// into it, so `(a + b) * c` is one loop nest (one kernel on a GPU) and its sum never
-/// becomes a buffer. The fused body runs the same operations in the same order, and
-/// neither backend contracts a multiply and an add without fast-math flags, so the
-/// bits are the unfused ones.
+/// Tensor values into buffers, with the boundary the LLVM backend calls across. [`fuse`]
+/// runs first.
 pub(crate) const BUFFERIZE: &str = "\
-    linalg-fuse-elementwise-ops,\
     one-shot-bufferize{bufferize-function-boundaries=true function-boundary-type-conversion=identity-layout-map},\
     buffer-results-to-out-params{hoist-static-allocs=true hoist-dynamic-allocs=true modify-public-functions=true},\
     buffer-deallocation-pipeline";
+
+/// Fold each element-wise operation whose one use is the next into it, then turn every
+/// check into its status store.
+///
+/// `linalg-fuse-elementwise-ops` makes `(a + b) * c` one loop nest (one kernel on a GPU),
+/// and its sum never becomes a buffer. The fused body runs the same operations in the same
+/// order, and neither backend contracts a multiply and an add without fast-math flags, so
+/// the bits are the unfused ones. A check is pure until [`expand_checks`] runs, so fusion
+/// erases a producer it has copied and each check runs once; a statement nothing reads
+/// gets its checks first, since fusion would erase it whole.
+pub(crate) fn fuse(context: &Context, module: &mut Module<'_>) -> Result<(), MlirError> {
+    let body = module.as_operation().region(0)?;
+    expand_checks(context, &body, true)?;
+    let manager = PassManager::new(context);
+    parse_pass_pipeline(
+        manager.as_operation_pass_manager(),
+        "builtin.module(func.func(linalg-fuse-elementwise-ops))",
+    )?;
+    manager
+        .run(module)
+        .map_err(|_| MlirError::PassPipelineFailed)?;
+    let body = module.as_operation().region(0)?;
+    expand_checks(context, &body, false)
+}
 
 /// A buffer the body allocates for itself comes from libc `malloc`.
 const HOST_MEMREF_TO_LLVM: &str = "finalize-memref-to-llvm";
@@ -313,6 +336,7 @@ fn translate_into<'ctx>(
 /// `tensor` dialects into the `llvm` dialect, which is the only input
 /// `mlirTranslateModuleToLLVMIR` accepts.
 fn convert_to_llvm_dialect(context: &Context, module: &mut Module<'_>) -> Result<(), MlirError> {
+    fuse(context, module)?;
     let manager = PassManager::new(context);
     parse_pass_pipeline(
         manager.as_operation_pass_manager(),

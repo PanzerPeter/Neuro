@@ -79,7 +79,7 @@ func main() -> i32 {
 }
 "#;
 
-fn emit_llvm_ir(test: &CompileTest, filename: &str, source: &str) -> String {
+pub(crate) fn emit_llvm_ir(test: &CompileTest, filename: &str, source: &str) -> String {
     let source_path = test.write_source(filename, source);
     let ir_path = source_path.with_extension("ll");
     let output = Command::new(env!("CARGO_BIN_EXE_neuroc"))
@@ -181,7 +181,11 @@ fn a_linked_body_fails_its_checks_as_the_llvm_backend_does() {
 
 /// Run `source` built at `-O0`, returning its exit code, stdout and stderr with Windows'
 /// line endings and path separators normalized.
-fn run_built(test: &CompileTest, filename: &str, source: &str) -> (Option<i32>, String, String) {
+pub(crate) fn run_built(
+    test: &CompileTest,
+    filename: &str,
+    source: &str,
+) -> (Option<i32>, String, String) {
     let exe = test
         .compile(&test.write_source(filename, source))
         .expect("the program compiles");

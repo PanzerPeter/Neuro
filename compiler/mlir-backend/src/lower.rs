@@ -1,7 +1,7 @@
 use crate::{
     context::new_context,
     errors::MlirError,
-    guards::{BASELINE_VECTOR_BYTES, Element, Guard, Overflow, Side},
+    guards::{BASELINE_VECTOR_BYTES, Element, Guard, Overflow, Side, expand_checks},
     tensor_arithmetic, tensor_mma,
 };
 
@@ -52,6 +52,8 @@ const CHAR_BITS: u32 = 32;
 pub fn lower_program(program: &HirProgram) -> Result<String, MlirError> {
     let context = new_context();
     let module = build_module(&context, program)?;
+    // Read as text, each check shows the status store it becomes.
+    expand_checks(&context, &module.as_operation().region(0)?, false)?;
 
     Ok(module.as_operation().to_string())
 }

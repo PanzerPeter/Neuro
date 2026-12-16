@@ -6,7 +6,7 @@ use super::{
     REMAINDER_BY_ZERO, Refused, SHIFT_OVERFLOW, STATUS, int_like_width, int_width, is_float,
     is_unsigned, scalar_type, signed_bits, value_type,
 };
-use crate::guards::{Guard, GuardKind, Overflow, SITE_BITS, STATUS_BITS};
+use crate::guards::{Guard, GuardKind, Overflow, SITE_BITS_MARK, STATUS_BITS};
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{HirExpr, HirExprKind, HirMathOp, HirType};
 use shared_types::Literal;
@@ -199,7 +199,7 @@ impl BodyEmitter<'_> {
         let word = format!("i{STATUS_BITS}");
         let mut key = self.assign(&format!("arith.constant {number} : {word}"));
         if let Some(element) = self.element.clone() {
-            let shift = self.assign(&format!("arith.constant {SITE_BITS} : {word}"));
+            let shift = self.assign(&format!("arith.constant {SITE_BITS_MARK} : {word}"));
             let shifted = self.assign(&format!("arith.shli {element}, {shift} : {word}"));
             key = self.assign(&format!("arith.ori {shifted}, {key} : {word}"));
         }

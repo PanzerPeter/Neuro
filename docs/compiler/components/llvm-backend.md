@@ -229,7 +229,7 @@ This backend has no loops over a tensor's elements. Each such operation reaches 
 
 The linked IR is parsed into the module's own context and optimized at `-O2` whatever the program's level. Nothing in it permits reassociating floats, so the bits do not change. Each linked symbol is made internal so the optimizer can inline it. A call over host operands is emitted where it is made, so the result is the caller's own allocation, and a `pool` body's operations allocate from its arena. In a program that moves a tensor to a device, the call first checks where its operands live and calls the device body when any is on a GPU.
 
-A body with integer checks takes an `i64` status word as one more descriptor, before its result. The wrapper fills it with all ones, and after the call reads the failed check's number from its low 12 bits. It then raises the panic that the operator would raise here (`integer overflow`, `division by zero`, `remainder by zero`, `shift overflow` or `range step must be positive`), at the operator's offset.
+A body with integer checks takes an `i64` status word as one more descriptor, before its result. The wrapper fills it with all ones, and after the call reads the failed check's number from its low bits, as many as the body's check count needs. It then raises the panic that the operator would raise here (`integer overflow`, `division by zero`, `remainder by zero`, `shift overflow` or `range step must be positive`), at the operator's offset.
 
 ### GPU runtime
 

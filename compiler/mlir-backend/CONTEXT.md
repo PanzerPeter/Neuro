@@ -83,10 +83,11 @@ their HIR from source. Never a production dependency.
 **The MLIR → LLVM crossing.** `translate_to_llvm_ir` runs `llvm_lowering_pipeline()`, named in
 text (its two halves, the `BUFFERIZE` constant and `llvm_descent`, are shared with the GPU pipeline, which passes the descent its own `finalize-memref-to-llvm` spelling) and parsed by `melior::utility::parse_pass_pipeline`: melior's typed `one-shot-bufferize`
 constructor takes no options, and `buffer-deallocation-pipeline` is a pipeline with no
-constructor at all. It opens with `linalg-fuse-elementwise-ops`, which folds an operation whose one
+constructor at all. `bridge::fuse` runs first, as a pass manager of its own between two Rust
+rewrites (**Integer checks** below): `linalg-fuse-elementwise-ops` folds an operation whose one
 use is the next into it, so `(a + b) * c` is one loop nest (one kernel on a GPU) with no buffer for
 the sum; the fused body runs the same operations in the same order, and neither backend contracts a
-multiply and an add without fast-math flags, so the bits do not change. The next four entries are
+multiply and an add without fast-math flags, so the bits do not change. The pipeline's entries are
 what carry a `linalg` body: `one-shot-bufferize` (with
 `bufferize-function-boundaries=true`, or a `func.func` keeps `tensor` in its signature and never
 converts, and `function-boundary-type-conversion=identity-layout-map`, so a parameter is a plain
@@ -148,7 +149,7 @@ and `convert-vector-to-llvm` there, since the vendor conversion handles neither 
 nor its vectors. `lower-affine` is added for the index arithmetic
 the GPU mapping writes; `gpu-to-llvm` turns each launch into calls to MLIR's GPU runtime ABI
 (`mgpuModuleLoad[JIT]`, `mgpuLaunchKernel`, `mgpuStream*`), which the IR declares and nothing in
-this crate defines. Bufferization (`BUFFERIZE`) runs as a pipeline of its own first, then
+this crate defines. `fuse`, then bufferization (`BUFFERIZE`), run as pipelines of their own first, then
 `tensor_mma::define` adds the tensor-core kernels' bodies (**Tensor cores** below), then the rest.
 A module with an FP8 kernel attaches its target with `features=+ptx84` below sm_100
 (`target_features`): LLVM's default PTX version for sm_89 and sm_90 has no FP8 `mma.sync`, and
@@ -459,20 +460,26 @@ the generic's row-major loops are the order a function with side effects sees th
 divisor on every tier, naming the operator. A body here can neither panic nor render a location,
 and a GPU cannot stop the program at all, so a checked body takes a `memref<1xi64>` status word
 after its parameters (added to its entry block on first use, so the defined signature comes from
-the block's arguments). Its caller fills the word with all ones; a failed check (an `scf.if` in
-the `linalg` body) lowers it with `memref.atomic_rmw minu` to a key: the operation's number on top,
-the element's row-major position in the middle (a division's alone, the one operation whose two
-checks report different diagnostics) and the check's number, counted from 1, in the low 12 bits.
+the block's arguments). Its caller fills the word with all ones; a failed check lowers it with
+`memref.atomic_rmw minu` to a key: the operation's number on top, the element's row-major position
+in the middle (a division's alone, the one operation whose two checks report different
+diagnostics) and the check's number, counted from 1, at the bottom. The two numbers each take
+`site_bits` of the body's check count, the fewest that leave the all-ones word numbering no check,
+so a body carries any number of checks; the position takes the bits between.
 The min therefore keeps the failure the host meets first (operations run one after another,
 elements in row-major order), whichever thread wrote it. The checks travel as
 `LinkableBodies::guards` and the caller panics for the one left. A failed divisor is replaced by 1
 so the body stays defined. A `.gather` index outside its axis is a check of the same kind, on
-every tier. A body with more than 4095 checks gets no body here, which `neuroc`
-reports as an internal error at the operation.
-`linalg-fuse-elementwise-ops` does not erase a fused producer whose body has a check, since the
-`scf.if` store is a side effect, so its checks run once more in a loop of their own, and every
-later operation in a chain fuses the whole chain before it again: a chain of n checked operations
-carries n(n+1)/2 checks.
+every tier.
+A check is built pure: a `builtin.unrealized_conversion_cast` that passes its value through and
+carries the failure bit, the status word and the position as extra operands, tagged with its
+numbers. `guards::finish` turns the numbers into the key's fixed bits once `build_body` knows the
+count. Being pure, a fused producer is erased, so every check runs once, in the fused loop, and a
+chain of n checked operations carries n checks. `guards::expand_checks` rewrites each cast into an
+`scf.if` around the status store: in `bridge::fuse`, first for a function-level statement nothing
+reads (fusion would erase it, checks and all), then for every check after fusion. `lower_program`
+expands them too, so its text shows the stores. An outlined `@kernel` body's text writes the
+position's shift as `SITE_BITS_MARK`, replaced once its check count is known.
 
 **Broadcasting is per-operand indexing maps.** Operand shapes align at their *trailing* axis,
 so an operand of lower rank supplies the innermost axes and its map simply omits the leading

@@ -191,7 +191,9 @@ A symbol named in `ExternalBodies::guards` computes integer arithmetic with chec
 raise itself. It takes one more descriptor between its parameters and its results, over an `i64`
 status word the wrapper fills with all ones (an `alloca`, or for a device body a word staged with
 `stage_status` and copied back with the results). A failed check lowers the word to a key whose low
-12 bits number the check in the symbol's `BodyGuard` list, counted from 1. After the call the
+bits number the check in the symbol's `BodyGuard` list, counted from 1: `status_check_mask` of the
+list's length, the fewest bits that leave the all-ones word numbering no check, which the MLIR
+backend sizes the same way. After the call the
 wrapper masks those bits and, check by check, raises the panic its own arithmetic would
 (`codegen_body_guard`: `integer overflow`, `division by zero`, `remainder by zero`, `shift
 overflow`, a range step that is not positive, or a `.gather` index's `tensor index out of

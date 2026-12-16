@@ -190,51 +190,6 @@ the host first.
 **Fix sketch**: copy a device operand to the host before the outlined traversal's host body runs, and
 emit the warning the language reference names at compile time.
 
-## BUG-166: a tensor expression with more than 4095 checks is an internal error
-
-- **Status**: open, confirmed
-- **Area**: `mlir-backend` (the `MAX_SITES` cap in `tensor_arithmetic.rs`, `tensor_compound.rs` and
-  `kernel/mod.rs`)
-- **Severity**: minor. Only a pathological expression reaches it, and only at `-O 0`
-
-**Minimal repro**: at `-O 0`, one statement summing 4200 `i32` tensor terms
-(`val r = &a + &a + ...` with `a: Tensor<i32, [2]>`).
-
-Expected: the program compiles. Observed: `a tensor operation has no MLIR lowering`.
-
-**Root cause**: a check site is numbered in 12 bits, so a body that would need more than 4095 sites
-returns `None`. That used to leave the operation to the inkwell tensor lowering, which 5A deleted, so
-nothing computes it now.
-
-**Workaround**: split the expression into `val` bindings, or build at `-O 1` or above.
-
-**Fix sketch**: have `hir-lowering` split an outlined expression whose check count would pass the
-cap, or give every site past it one shared key that reports the statement without a column.
-
-## BUG-165: a chain of checked integer tensor operations carries a check per pair of operations
-
-- **Status**: open, confirmed
-- **Area**: `mlir-backend` (`linalg-fuse-elementwise-ops` in the CPU and GPU pipelines of
-  `bridge.rs`)
-- **Severity**: minor. Debug builds only; compile time, memory and run time grow with the square
-  of the chain's length
-
-**Minimal repro**: at `-O 0`, `val r = &a + &a + ...` with `a: Tensor<i32, [2]>`. `--emit llvm-ir`
-holds 345 `atomicrmw` check stores for 25 terms and 1270 for 50, where about one per term is
-expected. 250 terms take about 14 s to compile (0.2 s at `-O 2`), and 500 terms run LLVM out of
-memory under a 3 GB cap.
-
-**Root cause**: each checked operation's `linalg.generic` writes its status in an `scf.if`, a side
-effect, so fusion copies a producer into its consumer without erasing it. Every later operation
-re-fuses the whole chain before it: n operations carry n(n+1)/2 checks.
-
-**Workaround**: split long integer tensor expressions into `val` bindings, or build at `-O 1` or
-above.
-
-**Fix sketch**: build a straight element-wise chain as one `linalg.generic` in
-`build_expression`, so fusion has nothing to do; or leave `linalg-fuse-elementwise-ops` out of the
-pipeline for checked bodies, which costs a buffer per operation but stays linear.
-
 ## BUG-158: four slices put logic in `lib.rs` and three expose test-only entry points
 
 - **Status**: open, confirmed

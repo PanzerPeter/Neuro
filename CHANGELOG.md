@@ -13,6 +13,28 @@ means.
 
 ---
 
+## [5.83.0] - 2026-12-16
+
+### Changed
+
+- In a debug build, an integer tensor expression that the compiler fuses into one loop now runs
+  each overflow and zero-divisor check once. Before, a fused operation's checks also ran again in
+  a loop of their own. Failures report the same message at the same operator as before.
+- A body's failure key sizes itself to the body's check count, so an integer tensor body can
+  carry any number of checks.
+- New integration example `integration/tensors/stock_ledger.nr`.
+
+### Fixed
+
+- A chain of checked integer tensor operations no longer carries a check per pair of operations
+  (BUG-165): a 1000-term sum compiles in about 3 seconds at `-O0`, where 500 terms used to run
+  out of memory.
+- A tensor expression with more than 4095 checks compiles and runs instead of failing as an
+  internal error (BUG-166).
+- A body with exactly 4095 checks no longer reads its untouched status word as a failure of its
+  last check.
+
+
 ## [5.82.1] - 2026-12-14
 
 ### Fixed

@@ -1,6 +1,6 @@
 use crate::{
     errors::MlirError,
-    guards::{At, Element, Guard, Lowering, MAX_SITES, Overflow, Side},
+    guards::{At, Element, Guard, Lowering, Overflow, Side, finish},
     lower::{dynamic_extent, map_type},
     tensor_apply::build_traversal,
     tensor_cast::{build_cast, convert},
@@ -75,6 +75,20 @@ pub(crate) fn build_body<'c>(
     context: &'c Context,
     location: Location<'c>,
     function: &HirFunction,
+    tiers: (Overflow, Side),
+) -> Result<Option<Body<'c>>, MlirError> {
+    let body = build_any(context, location, function, tiers)?;
+    if let Some((region, sites, _)) = &body {
+        finish(context, region, sites.len())?;
+    }
+    Ok(body)
+}
+
+/// [`build_body`] before its checks know how many of them there are.
+fn build_any<'c>(
+    context: &'c Context,
+    location: Location<'c>,
+    function: &HirFunction,
     (overflow, side): (Overflow, Side),
 ) -> Result<Option<Body<'c>>, MlirError> {
     // A compound assignment writes a buffer in place and a traversal calls back into the
@@ -126,9 +140,7 @@ pub(crate) fn build_body<'c>(
         (built, sites, helpers)
     };
 
-    // A check's site number has a fixed width (`MAX_SITES`), so a body with more checks
-    // stays with the LLVM backend.
-    if !built || sites.len() > MAX_SITES {
+    if !built {
         return Ok(None);
     }
 

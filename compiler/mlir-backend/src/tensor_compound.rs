@@ -10,7 +10,7 @@
 
 use crate::{
     errors::MlirError,
-    guards::{At, Element, Guard, Lowering, MAX_SITES, Overflow, Side},
+    guards::{At, Element, Guard, Lowering, Overflow, Side},
     lower::{dynamic_extent, map_type},
     tensor_arithmetic::{
         OperandAxes, broadcast_axes, indexing_maps, iterator_types, read_type, result_extents,
@@ -150,9 +150,6 @@ pub(crate) fn build_compound<'c>(
         );
         lowering.into_sites()
     };
-    if sites.len() > MAX_SITES {
-        return Ok(None);
-    }
     block.append_operation(func::r#return(&[], location));
     let region = Region::new();
     region.append_block(block);

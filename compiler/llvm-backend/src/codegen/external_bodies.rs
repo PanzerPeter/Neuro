@@ -28,9 +28,13 @@ use super::extents::ExtentOperand;
 const CUDA_RUNTIME_IR: &str = include_str!("gpu_runtime.ll");
 const HIP_RUNTIME_IR: &str = include_str!("gpu_runtime_hip.ll");
 
-/// The bits of a checked body's status word that number the check it failed. The bits
-/// above them order failures for the body; see [`crate::ExternalBodies::guards`].
-const STATUS_CHECK_MASK: u64 = 0xFFF;
+/// The bits of a checked body's status word that number the check it failed, for a body
+/// with `checks` checks: just enough that the all-ones word it starts from numbers none. The
+/// bits above them order failures for the body; see [`crate::ExternalBodies::guards`]. The
+/// MLIR backend sizes the key the same way.
+fn status_check_mask(checks: usize) -> u64 {
+    (1 << (usize::BITS - (checks + 1).leading_zeros())) - 1
+}
 
 /// The runtime's answer to which body a `@gpu(fallback: true)` function runs: nonzero
 /// when it found a usable GPU.
@@ -321,7 +325,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 .into_int_value();
             let failed = self.builder.build_and(
                 key,
-                i64_type.const_int(STATUS_CHECK_MASK, false),
+                i64_type.const_int(status_check_mask(guards.len()), false),
                 "external.failed",
             )?;
             for (index, guard) in guards.iter().enumerate() {

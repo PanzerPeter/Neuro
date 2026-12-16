@@ -1,5 +1,5 @@
 use crate::{
-    bridge::{BUFFERIZE, LinkableBodies, llvm_descent, translate_llvm_dialects},
+    bridge::{BUFFERIZE, LinkableBodies, fuse, llvm_descent, translate_llvm_dialects},
     context::new_context,
     errors::MlirError,
     guards::{Overflow, Side},
@@ -304,6 +304,7 @@ pub(crate) fn lower_with_format(
             &|function| runs_on_gpu(function) && self::tiling(function) == tiling,
         )?;
         schedule::apply(&context, &module, Side::Device(target.matrix_units()))?;
+        fuse(&context, &mut module)?;
         run_pipeline(
             &context,
             &mut module,
