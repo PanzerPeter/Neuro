@@ -208,7 +208,7 @@ Every row is implemented, tested and usable today. Depth lives in the
 | **Pattern matching** | Exhaustive `match` with nested, tuple, struct, string, binding-or, `@`, array, range and guard patterns, `if val` / `while val`, `val-else`, destructuring `val` bindings |
 | **Arrays and collections** | `[T; N]`, tuples, slices `&[T]` / `&mut [T]`, and `Vec<T>` / `HashMap<K, V>` / `BTreeMap<K, V>` owning any sized element |
 | **Tensors** | `Tensor<T, [dims]>` with compile-time shapes, generic over shape and element type: broadcasting, `@`, comparisons and masks, slicing, reductions, sorting, `einsum`, named and dynamic axes, seeded `Rng` fills ([reference](docs/language-reference/tensors.md)) |
-| **GPU** | `@gpu` functions as NVIDIA or AMD kernels on Linux with an opt-in CPU fallback, hand-written `@kernel`s, tensors kept on a GPU with `.to(...)`, `@` on tensor cores for `f16`, `bf16` and FP8 |
+| **GPU** | `@gpu` functions as NVIDIA or AMD kernels on Linux with an opt-in CPU fallback, hand-written `@kernel`s calling device functions, tensors kept on a GPU with `.to(...)`, `@` on tensor cores for `f16`, `bf16` and FP8 |
 | **Automatic differentiation** | `@grad` compiles a reverse-mode derivative with no tape: `wrt:`, `.backward()`, `order: 2` Hessians, `.detach()` ([reference](docs/language-reference/autodiff.md)) |
 | **Strings** | Immutable `string` slices, interpolation `"{x:.2}"`, triple-quoted blocks, codepoint iteration, `.lines()` / `.split(sep)`, `.parse::<T>()`, growable `StringBuilder` ([reference](docs/language-reference/strings.md)) |
 | **Errors** | `Option<T>` / `Result<T, E>` in the prelude, `??` fallbacks, `?` propagation, `checked_*` arithmetic, `.to_checked::<T>()` conversions |

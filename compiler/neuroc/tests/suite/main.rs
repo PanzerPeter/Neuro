@@ -50,6 +50,7 @@ mod copy_clone;
 mod derivable_traits;
 mod derives;
 mod destructuring;
+mod device_code;
 mod device_management;
 mod device_operations;
 mod dispatch;

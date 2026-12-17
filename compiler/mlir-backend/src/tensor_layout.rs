@@ -17,8 +17,8 @@ use crate::{
     guards::Lowering,
     lower::map_type,
     tensor_arithmetic::{
-        Extent, Generic, OperandAxes, build_expression, dynamic_sizes, empty_tensor, fill_block,
-        indexing_maps, iterator_types, result_extents, tensor_parts,
+        Extent, Generic, OperandAxes, affine_map, build_expression, dynamic_sizes, empty_tensor,
+        fill_block, indexing_maps, iterator_types, parse_attribute, result_extents, tensor_parts,
     },
     tensor_reduce::{append, apply, index_constant, yield_value},
 };
@@ -377,7 +377,8 @@ pub(crate) fn build_permute<'c, 'a>(
 /// Lower an order-preserving shape cast that only inserts or drops axes of extent 1 (a
 /// reduction's `keep: true`, a reshape that adds a unit axis) into a copy whose input map
 /// reads each source axis at the result axis of the same extent, and a dropped unit axis at
-/// index 0. Any other reshape regroups elements across axes and is not lowered here.
+/// index 0. One that regroups elements across axes of static extents reads each element at
+/// the result's row-major position ([`regroup_map`]).
 pub(crate) fn build_unit_reshape<'c, 'a>(
     context: &'c Context,
     location: Location<'c>,
@@ -399,17 +400,28 @@ pub(crate) fn build_unit_reshape<'c, 'a>(
     else {
         return Ok(None);
     };
-    let Some(read) = unit_axes_map(source_shape, result_shape) else {
+    let fixed = |shape: &[Option<usize>]| shape.iter().copied().collect::<Option<Vec<usize>>>();
+    let read = unit_axes_map(source_shape, result_shape);
+    let regrouped = fixed(source_shape).zip(fixed(result_shape));
+    if read.is_none() && regrouped.is_none() {
         return Ok(None);
-    };
+    }
     let Some(source) = build_expression(context, location, block, receiver, scope, lowering)?
     else {
         return Ok(None);
     };
     let rank = result_shape.len();
+    let own: OperandAxes = Some((0..rank).map(Some).collect());
+    let maps = match (read, regrouped) {
+        (Some(read), _) => indexing_maps(context, rank, &[&Some(read), &own])?,
+        (None, Some((from, to))) => parse_attribute(
+            context,
+            &format!("[{}, {}]", regroup_map(&from, &to), affine_map(rank, &own)),
+        )?,
+        (None, None) => return Ok(None),
+    };
     let tensor_type = map_type(context, &cast.ty)?;
     let empty = append(block, empty_tensor(location, tensor_type, &[])?)?;
-    let own: OperandAxes = Some((0..rank).map(Some).collect());
     Ok(Some(apply(
         context,
         location,
@@ -417,12 +429,44 @@ pub(crate) fn build_unit_reshape<'c, 'a>(
         Generic {
             inputs: &[source],
             destination: empty,
-            indexing_maps: indexing_maps(context, rank, &[&Some(read), &own])?,
+            indexing_maps: maps,
             iterators: iterator_types(context, rank, 0)?,
         },
         tensor_type,
         fill_block(location, map_type(context, element)?)?,
     )?))
+}
+
+/// The map reading a source of static extents `from` at the row-major position of a result
+/// element of extents `to`: the position is the result's index flattened, and each source index
+/// is its quotient by that axis's stride, taken modulo the axis's extent.
+fn regroup_map(from: &[usize], to: &[usize]) -> String {
+    let strides = |extents: &[usize]| -> Vec<usize> {
+        (0..extents.len())
+            .map(|axis| extents[axis + 1..].iter().product())
+            .collect()
+    };
+    let dims: Vec<String> = (0..to.len()).map(|axis| format!("d{axis}")).collect();
+    let flat: Vec<String> = strides(to)
+        .iter()
+        .zip(&dims)
+        .map(|(stride, dim)| format!("{dim} * {stride}"))
+        .collect();
+    let flat = flat.join(" + ");
+    let reads: Vec<String> = strides(from)
+        .iter()
+        .zip(from)
+        .enumerate()
+        .map(|(axis, (stride, extent))| match axis {
+            0 => format!("({flat}) floordiv {stride}"),
+            _ => format!("(({flat}) floordiv {stride}) mod {extent}"),
+        })
+        .collect();
+    format!(
+        "affine_map<({}) -> ({})>",
+        dims.join(", "),
+        reads.join(", ")
+    )
 }
 
 /// For each source axis, the result axis it is read at, or `None` for a unit axis read at 0:

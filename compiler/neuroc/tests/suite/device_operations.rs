@@ -11,7 +11,6 @@ use std::process::{Command, Output};
 use crate::compile_harness::CompileTest;
 
 const NO_GPU: &str = " needs an NVIDIA GPU, and none is usable: ";
-const ON_DEVICE: &str = "panic: this tensor lives on a GPU, where host code cannot read it: move it back with `.to(Device::CPU)` first at ";
 
 fn run(test: &CompileTest, name: &str, source: &str, hide_devices: bool) -> Output {
     let exe = test
@@ -282,33 +281,33 @@ func main() -> i32 {
     assert_ran(&output, 0, "");
 }
 
-/// A result stays on the GPU its operands live on, so host code that has no device form
-/// refuses it. A host operand beside a device one is copied over rather than refused.
+/// A result stays on the GPU its operands live on. A traversal through a local closure,
+/// which has no device form, copies it to the host, runs there and puts its result back on
+/// that GPU, agreeing with the same chain on host tensors. A host operand beside a device
+/// one is copied over rather than refused.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_result_stays_on_the_device() {
-    for (operation, column) in [
-        ("val s = &g + &h", 13),
-        ("val s = g.sum(axis: 0)", 13),
-        ("val s = g.sort()", 13),
-        ("val (s, t) = g.topk(k: 2)", 13),
+fn a_device_result_feeds_a_host_only_traversal() {
+    for operation in [
+        "val s = &X + &h",
+        "val s = X.sum(axis: 0)",
+        "val s = X.sort()",
+        "val (s, t) = X.topk(k: 2)",
     ] {
-        // A closure reached through a local is a value only the run time knows, so its
-        // traversal has no device form.
+        let on_device = operation.replace('X', "g");
+        let on_host = operation
+            .replace('X', "h")
+            .replace("val s", "val hs")
+            .replace("(s, t)", "(hs, ht)");
         let source = format!(
-            "func main() -> i32 {{\n    val h = Tensor::<f32, [2, 3]>::ones()\n    val g = h.clone().to(Device::GPU(0))\n    {operation}\n    val r = s.map(f)\n    return 0\n}}\n"
-        )
-        .replace("func main() -> i32 {\n", "func main() -> i32 {\n    val f = |v: f32| v * 2.0f32\n");
+            "func main() -> i32 {{\n    val f = |v: f32| v * 2.0f32\n    val h: Tensor<f32, [2, 3]> = [[1.0, 5.0, 3.0], [4.0, 2.0, 6.0]]\n    val g = h.clone().to(Device::GPU(0))\n    {on_device}\n    {on_host}\n    val r = s.map(f).to(Device::CPU)\n    val hr = hs.map(f)\n    if (&r - &hr).abs().sum() != 0.0f32 {{ return 1 }}\n    return 0\n}}\n"
+        );
         let test = CompileTest::new();
         let output = run(&test, "resident.nr", &source, false);
         if without_gpu(&output) {
             continue;
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.starts_with(ON_DEVICE) && stderr.contains(&format!("resident.nr:6:{column}")),
-            "`{operation}`: {stderr}"
-        );
+        assert_ran(&output, 0, "");
     }
 }
 
@@ -1024,28 +1023,22 @@ func main() -> i32 {
     );
 }
 
-/// What has no device form refuses a device tensor at the operation: a traversal whose
-/// function builds a tuple (no device form) or is reached through a local.
-#[cfg(unix)]
+/// A traversal whose function has no device form (a local closure is known only at run
+/// time) copies a device tensor to the host and runs there; one that builds a tuple runs on
+/// the device.
+#[cfg(target_os = "linux")]
 #[test]
-fn what_has_no_device_form_refuses_a_device_tensor() {
-    for (operation, column) in [
-        ("val r = g.map(|x: f32| -> f32 { (x, 1.0f32).0 })", 13),
-        ("val r = g.map(f)", 13),
-    ] {
+fn a_traversal_without_a_device_form_runs_on_a_device_tensor() {
+    for operation in ["g.map(|x: f32| -> f32 { (x, 1.0f32).0 })", "g.map(f)"] {
         let source = format!(
-            "struct Layer {{\n    w: Tensor<f32, [2, 3]>\n}}\n\nfunc main() -> i32 {{\n    val f = |v: f32| v\n    val g = Tensor::<f32, [2, 3]>::ones().to(Device::GPU(0))\n    mut layer = Layer {{ w: Tensor::<f32, [2, 3]>::ones().to(Device::GPU(0)) }}\n    {operation}\n    return 0\n}}\n"
+            "func main() -> i32 {{\n    val f = |v: f32| v\n    val g = Tensor::<f32, [2, 3]>::ones().to(Device::GPU(0))\n    val r = {operation}.to(Device::CPU)\n    if r.sum() != 6.0f32 {{ return 1 }}\n    return 0\n}}\n"
         );
         let test = CompileTest::new();
-        let output = run(&test, "refused.nr", &source, false);
+        let output = run(&test, "host_form.nr", &source, false);
         if without_gpu(&output) {
             continue;
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.starts_with(ON_DEVICE) && stderr.contains(&format!("refused.nr:9:{column}")),
-            "`{operation}`: {stderr}"
-        );
+        assert_ran(&output, 0, "");
     }
 }
 
@@ -1151,22 +1144,21 @@ func main() -> i32 {
 }
 
 /// A gradient lives on its parameter's device. The reverse of `.sum()` and `.mean()` builds
-/// a host tensor, which used to land in the slot as it was, while a traversal through a
-/// local closure, which has no device form, proves where the result sits.
+/// a host tensor, which used to land in the slot as it was; the gradient then feeds a
+/// traversal through a local closure and comes back with the right values.
 #[cfg(target_os = "linux")]
 #[test]
 fn regression_bug_143_a_gradient_lands_on_its_parameters_device() {
-    for reduction in ["sum", "mean"] {
+    for (reduction, total) in [("sum", "4.0"), ("mean", "2.0")] {
         let source = format!(
-            "@grad(wrt: [v])\nfunc loss(v: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {{\n    return Tensor::scalar(v.{reduction}())\n}}\nfunc main() -> i32 {{\n    val f = |x: f32| x * 2.0f32\n    val h: Tensor<f32, [2, 1]> = [[1.0], [2.0]]\n    mut w = h.to(Device::GPU(0))\n    val e = loss(&mut w)\n    e.backward()\n    val g = w.grad().clone()\n    val r = g.map(f)\n    return 0\n}}\n"
+            "@grad(wrt: [v])\nfunc loss(v: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {{\n    return Tensor::scalar(v.{reduction}())\n}}\nfunc main() -> i32 {{\n    val f = |x: f32| x * 2.0f32\n    val h: Tensor<f32, [2, 1]> = [[1.0], [2.0]]\n    mut w = h.to(Device::GPU(0))\n    val e = loss(&mut w)\n    e.backward()\n    val g = w.grad().clone()\n    val r = g.map(f).to(Device::CPU)\n    if r.sum() != {total}f32 {{ return 1 }}\n    return 0\n}}\n"
         );
         let test = CompileTest::new();
         let output = run(&test, "gradient_home.nr", &source, false);
         if without_gpu(&output) {
             continue;
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with(ON_DEVICE), "{reduction}: {stderr}");
+        assert_ran(&output, 0, "");
     }
 }
 

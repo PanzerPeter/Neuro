@@ -2,7 +2,7 @@
 // read, mask or capture.
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirCapture, HirExpr, HirExprKind, HirMathOp, HirTensorAxis, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirMathOp, HirTensorAxis, HirType};
 
 /// Whether an outlined body computes over a tensor of type `ty`: an element with arithmetic
 /// (a half-precision one computes in `f32`). A dynamic axis is computed too: the body reads
@@ -151,10 +151,4 @@ pub(super) fn is_place(expr: &HirExpr) -> bool {
             | HirExprKind::Index { .. }
             | HirExprKind::Deref { .. }
     )
-}
-
-/// Whether every capture of a closure is a scalar a device body can be handed, so a
-/// traversal calling it may run on a GPU.
-pub(super) fn scalar_captures(captures: &[HirCapture]) -> bool {
-    captures.iter().all(|capture| scalar(&capture.ty))
 }

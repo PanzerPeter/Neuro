@@ -13,6 +13,39 @@ means.
 
 ---
 
+## [5.84.0] - 2026-12-17
+
+### Added
+
+- A `@kernel` body is now ordinary per-element code. It calls free functions, methods,
+  associated and generic functions and closures as device functions, each compiled into the
+  calling thread's code with no call or stack frame. It keeps structs, tuples, arrays, enums and
+  `f16` / `bf16` values in locals, and runs `match` on any of them, `val ... else`, `for` over an
+  array, a `partition` slice or `.enumerate()`, and the checked and conversion methods. A
+  recursive call is a compile error at the call, since a GPU thread's stack is too small for it.
+- A kernel body may pass its `KernelOut` output to another `@kernel` function (`advance(start,
+  out)`), which runs in the caller's threads and writes the caller's elements.
+- `thread_id` and `block_id` read whole are `(u64, u64, u64)` values: a `mut` local, an `if`
+  choosing between them and a tuple all work, and `.x` / `.y` / `.z` read them.
+- A `partition` slice can be walked with `for`, narrowed with `.slice(a..b)`, bound to a local
+  and passed to a device function.
+- A whole-tensor operation inside a kernel body now names the rule it breaks: "a whole-tensor
+  operation (every thread would run all of it)".
+- `.map`, `.zip` and `.reduce` on a device tensor run on the GPU for a function passed by name,
+  a closure that calls other functions, and a closure capturing a tensor or a struct, tuple or
+  array of scalars.
+- A `@gpu` body may compute with rank-0 tensors, each such operation launching one GPU thread,
+  and may `.reshape` or `.flatten` a static shape into any grouping of its elements.
+- New examples `tensors/kernel_device_functions.nr` and `integration/gpu/particle_box.nr`.
+
+### Fixed
+
+- A `.map`, `.zip` or `.reduce` on a device tensor whose function comes through a local no longer
+  panics (BUG-173). It copies the tensor to the host, runs there and puts the result back on the
+  tensor's GPU, and the compiler warns that the traversal runs on the host.
+- A closure handed to a tensor traversal in a program that moves tensors to a GPU is released
+  after the call instead of leaking.
+
 ## [5.83.0] - 2026-12-16
 
 ### Changed

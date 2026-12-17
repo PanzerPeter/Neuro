@@ -1462,14 +1462,13 @@ mod tests {
     }
 
     #[test]
-    fn a_body_the_gpu_path_cannot_take_keeps_its_host_body_without_error() {
-        // A rank-1 axis reduction has a rank-0 result, which no GPU launch covers, so it has
-        // a host body alone and is no error.
+    fn a_reduction_to_rank_zero_has_a_device_and_a_host_body() {
+        // A rank-1 axis reduction has a rank-0 result, whose last fold runs in one GPU thread.
         let program = program("    val v: Tensor<f32, [4]> = Tensor::ones()\n    val s = v.sum(0)");
         assert_eq!(outlined(&program), 1);
         let bodies = lower_for_gpu(&program, &nvidia(), crate::Overflow::Checked)
             .expect("nothing to refuse");
-        assert!(bodies.functions.is_empty());
+        assert_eq!(bodies.functions.len(), 1);
         let host = lower_for_link(
             &program,
             crate::Overflow::Checked,

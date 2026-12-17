@@ -11,11 +11,12 @@
 
 use ast_types::BinaryOp;
 use neuro_hir::{
-    HirClosure, HirExpr, HirExprKind, HirFunction, HirItem, HirPlace, HirProgram, HirStmt,
-    HirTensorApply, HirType,
+    HirExpr, HirExprKind, HirFunction, HirPlace, HirProgram, HirStmt, HirTensorApply, HirType,
 };
 
-use super::{Binding, BodyEmitter, Failure, Lowered, Refused, is_float, memref_type, scalar_type};
+use super::{
+    Binding, BodyEmitter, Failure, Lowered, Refused, Sink, is_float, memref_type, scalar_type,
+};
 use crate::guards::{Guard, Overflow};
 use crate::kernel::GuardStyle;
 
@@ -69,12 +70,9 @@ pub(in crate::kernel) fn outlined_launch(
                 receiver,
                 operand,
                 callee,
-            } => {
-                let closure = closure(program, callee)?;
-                emitter(element_threads())
-                    .elementwise(closure, receiver, operand.as_deref(), &expr.ty)
-                    .map(Some)
-            }
+            } => emitter(element_threads())
+                .elementwise(callee, receiver, operand.as_deref(), &expr.ty)
+                .map(Some),
             HirExprKind::TensorLiteral { elements } => match elements.as_slice() {
                 [
                     HirExpr {
@@ -87,12 +85,9 @@ pub(in crate::kernel) fn outlined_launch(
                             },
                         ..
                     },
-                ] => {
-                    let closure = closure(program, callee)?;
-                    emitter([1, 1, 1])
-                        .fold(closure, receiver, seed, &expr.ty)
-                        .map(Some)
-                }
+                ] => emitter([1, 1, 1])
+                    .fold(callee, receiver, seed, &expr.ty)
+                    .map(Some),
                 _ => Ok(None),
             },
             _ => Ok(None),
@@ -103,25 +98,6 @@ pub(in crate::kernel) fn outlined_launch(
 
 fn element_threads() -> [u32; 3] {
     [THREADS_PER_BLOCK, 1, 1]
-}
-
-/// The lifted closure a traversal calls. Anything but a closure literal is refused rather
-/// than guessed at.
-fn closure<'p>(program: &'p HirProgram, callee: &HirExpr) -> Lowered<&'p HirClosure> {
-    let HirExprKind::Closure { name, .. } = &callee.kind else {
-        return Err(Refused::new(
-            callee.span,
-            "a function that is not a closure literal",
-        ));
-    };
-    program
-        .items
-        .iter()
-        .find_map(|item| match item {
-            HirItem::Closure(closure) if closure.name == *name => Some(closure),
-            _ => None,
-        })
-        .ok_or_else(|| Refused::new(callee.span, "a closure with no body"))
 }
 
 fn blocks_for(count: usize, threads: [u32; 3]) -> [u64; 3] {
@@ -212,7 +188,7 @@ impl BodyEmitter<'_> {
     /// element (and `other`'s at the same position) and writing the answer to the result.
     fn elementwise(
         mut self,
-        closure: &HirClosure,
+        closure: &HirExpr,
         receiver: &HirExpr,
         other: Option<&HirExpr>,
         result: &HirType,
@@ -252,7 +228,7 @@ impl BodyEmitter<'_> {
     /// row-major order, then writing it to the one-element result.
     fn fold(
         mut self,
-        closure: &HirClosure,
+        closure: &HirExpr,
         receiver: &HirExpr,
         seed: &HirExpr,
         result: &HirType,
@@ -331,14 +307,21 @@ impl BodyEmitter<'_> {
         self.delinearize_each(&flat, extents)
     }
 
-    /// Run `closure`'s body with its parameters bound to `args`, returning its value. A
-    /// `return` in it leaves the closure, so it ends at the block after the call.
+    /// Run the closure `callee` names inline with its parameters bound to `args`,
+    /// returning its value. Its captures are the launcher's parameters of the same names: a
+    /// scalar or a tensor as itself, a non-scalar gathered from one parameter per leaf. A
+    /// function only the run time knows has no body here, so the traversal stays on the
+    /// host.
     fn call_closure(
         &mut self,
-        closure: &HirClosure,
+        callee: &HirExpr,
         args: &[String],
         span: shared_types::Span,
     ) -> Lowered<String> {
+        let Binding::Closure { name, captures } = self.closure_binding(callee)? else {
+            return Err(Refused::new(span, "a function only the run time knows"));
+        };
+        let closure = self.closure_item(&name, span)?;
         let Some(ty) = scalar_type(&closure.return_type) else {
             return Err(Refused::new(span, "a function returning this type"));
         };
@@ -346,28 +329,16 @@ impl BodyEmitter<'_> {
             return Err(Refused::new(span, "a function of another arity"));
         }
         let slot = self.slot(ty);
-        let done = self.block();
-        self.scopes.push(
-            closure
-                .params
-                .iter()
-                .zip(args)
-                .map(|(param, value)| {
-                    let binding = Binding::Param {
-                        value: value.clone(),
-                        ty: param.ty.clone(),
-                    };
-                    (param.name.clone(), binding)
-                })
-                .collect(),
-        );
-        let saved = self.returns.replace((slot.clone(), ty));
-        let walked = self.arm(&closure.body, Some((&slot, ty)), &done);
-        self.returns = saved;
-        self.scopes.pop();
-        walked?;
-        self.branch(&done);
-        self.start(&done);
+        let mut bindings = captures;
+        for (param, value) in closure.params.iter().zip(args) {
+            let binding = Binding::Param {
+                value: value.clone(),
+                ty: param.ty.clone(),
+            };
+            bindings.push((param.name.clone(), binding));
+        }
+        let sink = Sink::Slot(slot.clone(), ty);
+        self.inlined(&closure.name, bindings, &closure.body, Some(&sink), span)?;
         Ok(self.assign(&format!("memref.load {slot}[] : memref<{ty}>")))
     }
 
@@ -470,8 +441,11 @@ mod tests {
 
     #[test]
     fn what_the_device_cannot_compute_is_left_to_the_host() {
-        let (_, count) = launched("    val r = g.map(|x: f32| -> f32 { (x, 1.0f32).0 })");
+        // A function passed through a local is a value only the run time knows.
+        let (_, count) = launched("    val f = |x: f32| x * 2.0f32\n    val r = g.map(f)");
         assert_eq!(count, 0);
+        let (_, count) = launched("    val r = g.map(|x: f32| -> f32 { (x, 1.0f32).0 })");
+        assert_eq!(count, 1, "a tuple is a device value");
         let (_, count) = launched("    val r = g.map(|x: f32| -> f32 { x.exp() })");
         assert_eq!(
             count, 1,

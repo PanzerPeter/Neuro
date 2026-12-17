@@ -218,7 +218,9 @@ The result is then the caller's own allocation, so a `pool` body keeps its arena
 allocation inside a callee never reaches. A `FollowsOperands` function with both bodies is kept and
 recorded in `residency_calls`: `codegen_residency_call` branches on `any_operand_on_device` at the
 call, calls the function on the device branch and expands the host body on the other, the two
-results meeting in a phi. A call handed a function value keeps the plain call.
+results meeting in a phi. A call handed a function value keeps the plain call. MLIR's bodies only
+read a function value, so a call to either kind marks no argument moved and releases a fresh
+closure or call result once the call returns (`release_fresh_function`).
 
 `ExternalBodies::memory` (`BodyMemory`) says where a symbol's buffers must live, and
 `codegen_external_body` takes it per function. `Host` passes
@@ -369,8 +371,11 @@ Both runtimes declare it `extern`, and `link_gpu_runtime` makes both globals int
 and `f.host`, but `f` picks per call, `f.gpu` when any tensor operand's DLPack device is not
 `kDLCPU`. So a call over host tensors runs the host body MLIR computed, and a call over a device
 tensor runs and leaves its result there (the staging's resident path). One without a `Device`
-body is expanded at each call, its host body refusing a device operand through
-`load_host_data`. A `@gpu(fallback: true)` function's host copy is MLIR's too.
+body (a traversal through a local, a body the GPU path refused) is expanded at each call and
+runs its host body on any operand: `fetch_to_host` copies a device operand into a host buffer,
+and after the call `settle_fetched` copies a written one back, releases the copies, and moves each
+tensor result to the GPU its operands live on (`transfer_tensor`), so the result follows the
+operands as a device body's would. A `@gpu(fallback: true)` function's host copy is MLIR's too.
 
 ## Stack Slot Placement
 `CodegenContext::entry_alloca` positions the builder before the entry block's first instruction,

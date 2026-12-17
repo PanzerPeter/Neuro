@@ -98,6 +98,19 @@ pub(crate) struct DeviceStaging<'ctx> {
     on_device: IntValue<'ctx>,
 }
 
+/// A tensor operand a host body reads through a host copy when it lives on a GPU, the
+/// host path of a call with no device form.
+pub(crate) struct Fetched<'ctx> {
+    handle: PointerValue<'ctx>,
+    on_host: IntValue<'ctx>,
+    /// The host copy, meaningful only where `on_host` is clear.
+    copy: PointerValue<'ctx>,
+    bytes: IntValue<'ctx>,
+    index: IntValue<'ctx>,
+    /// Whether the body writes the operand, whose copy then goes back to the device.
+    written: bool,
+}
+
 /// Whether a kernel only reads a staged operand, or also writes it through `&mut`.
 #[derive(Clone, Copy)]
 enum OperandUse {
@@ -650,6 +663,95 @@ impl<'ctx> CodegenContext<'ctx> {
         );
         self.builder
             .build_call(switch, &[staging.previous.into()], "")?;
+        Ok(())
+    }
+
+    /// The host buffer a host body reads for the `tensor_ty` operand `handle`: its own on the
+    /// host, and a fresh copy of its elements when it lives on a GPU.
+    pub(crate) fn fetch_to_host(
+        &mut self,
+        handle: PointerValue<'ctx>,
+        tensor_ty: &Type,
+        written: bool,
+    ) -> CodegenResult<(PointerValue<'ctx>, Fetched<'ctx>)> {
+        let function = self.staging_function()?;
+        let on_host = self.dlpack_on_host(handle)?;
+        let data = self.load_dlpack_data(handle)?;
+        let bytes = self.dlpack_copy_length(handle, tensor_ty)?;
+        let index = self.dlpack_device_index(handle)?;
+        let start = self.current_block()?;
+        let fetch = self.context.append_basic_block(function, "fetch.copy");
+        let fetched = self.context.append_basic_block(function, "fetch.done");
+        self.builder
+            .build_conditional_branch(on_host, fetched, fetch)?;
+        self.builder.position_at_end(fetch);
+        let copy = self.alloc_host_buffer(bytes)?;
+        self.device_download(copy, data, index, bytes)?;
+        let fetch_end = self.current_block()?;
+        self.builder.build_unconditional_branch(fetched)?;
+        self.builder.position_at_end(fetched);
+        let read = self.build_pointer_phi(&[(data, start), (copy, fetch_end)], "fetch.data")?;
+        let copy = self.build_pointer_phi(
+            &[(self.ptr().const_null(), start), (copy, fetch_end)],
+            "fetch.copy",
+        )?;
+        Ok((
+            read,
+            Fetched {
+                handle,
+                on_host,
+                copy,
+                bytes,
+                index,
+                written,
+            },
+        ))
+    }
+
+    /// Finish a call over `fetched` operands: a written copy goes back to its device buffer,
+    /// every copy is released, and each tensor of `results` moves to the GPU the operands
+    /// live on, if any does, so the result follows its operands as the device body's would.
+    pub(crate) fn settle_fetched(
+        &mut self,
+        fetched: &[Fetched<'ctx>],
+        results: &[(PointerValue<'ctx>, Type)],
+    ) -> CodegenResult<()> {
+        let function = self.staging_function()?;
+        let i32_type = self.context.i32_type();
+        let join = self.extern_fn(
+            DEVICE_JOIN_FN,
+            i32_type.fn_type(&[i32_type.into(), i32_type.into()], false),
+        );
+        let none = i32_type.const_int(NO_DEVICE as u64, true);
+        let mut device = none;
+        let mut on_host = self.context.bool_type().const_all_ones();
+        for operand in fetched {
+            let index = self
+                .builder
+                .build_select(operand.on_host, none, operand.index, "fetch.index")?
+                .into_int_value();
+            device = self.int_call(join, &[device.into(), index.into()], "fetch.device")?;
+            on_host = self
+                .builder
+                .build_and(on_host, operand.on_host, "fetch.on_host")?;
+            let back = self.context.append_basic_block(function, "fetch.back");
+            let done = self.context.append_basic_block(function, "fetch.settled");
+            self.builder
+                .build_conditional_branch(operand.on_host, done, back)?;
+            self.builder.position_at_end(back);
+            if operand.written {
+                let buffer = self.load_dlpack_data(operand.handle)?;
+                self.device_copy(buffer, operand.copy, operand.bytes, operand.index)?;
+            }
+            let release = self.aligned_release_fn()?;
+            self.builder
+                .build_call(release, &[operand.copy.into()], "")?;
+            self.builder.build_unconditional_branch(done)?;
+            self.builder.position_at_end(done);
+        }
+        for (handle, ty) in results {
+            self.transfer_tensor(*handle, ty, on_host, device)?;
+        }
         Ok(())
     }
 

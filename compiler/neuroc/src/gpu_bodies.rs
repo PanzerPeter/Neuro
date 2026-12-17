@@ -104,6 +104,21 @@ pub(super) fn tensor_bodies(
         }
         anyhow::anyhow!("MLIR lowering error: {}", e)
     })?;
+    // A traversal whose function has no device form, one passed through a local among
+    // them, runs on the host even for a device operand, after copying it there.
+    for item in &hir.items {
+        if let neuro_hir::HirItem::Function(f) = item
+            && f.target == neuro_hir::HirTarget::FollowsOperands
+            && f.params
+                .iter()
+                .any(|param| matches!(param.ty, neuro_hir::HirType::Function { .. }))
+            && !device.functions.iter().any(|(name, _)| *name == f.name)
+        {
+            let message = "this traversal's function has no GPU form, so on a device tensor \
+                it runs on the host, after copying the tensor there";
+            eprintln!("{}\n", render_labeled("warning", sources, message, f.span));
+        }
+    }
     bodies.push(llvm_backend::ExternalBodies {
         llvm_ir: device.llvm_ir,
         functions: device.functions,

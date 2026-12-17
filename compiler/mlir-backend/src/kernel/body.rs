@@ -6,11 +6,14 @@
 //! A value an `if` or `&&` produces goes through a slot too, which keeps every SSA value
 //! used only in the block that defines it or one it dominates.
 
+mod calls;
 mod control;
 mod grid;
+mod iteration;
 mod matches;
 mod operators;
 mod traversal;
+mod values;
 
 use std::fmt::Write as _;
 
@@ -25,10 +28,13 @@ use super::GuardStyle;
 use crate::guards::{Guard, Overflow};
 
 pub(super) use traversal::{Launch, outlined_launch};
+use values::{Place, Sink, is_aggregate};
 
 /// The grid axes as `gpu` dialect dimensions, in field order.
 const GRID_DIMENSIONS: [&str; 3] = ["x", "y", "z"];
 
+/// What a kernel body, which is per-element code, refuses for a computed tensor.
+const WHOLE_TENSOR: &str = "a whole-tensor operation (every thread would run all of it)";
 const INDEX_OUT_OF_BOUNDS: &str = "index out of bounds in a `@kernel` body";
 const DIVIDE_BY_ZERO: &str = "integer division by zero in a `@kernel` body";
 const REMAINDER_BY_ZERO: &str = "integer remainder by zero in a `@kernel` body";
@@ -57,17 +63,20 @@ impl Refused {
 
 type Lowered<T> = Result<T, Refused>;
 
-/// The MLIR spelling of a scalar a kernel computes with. `f16` and `bf16` have none here,
-/// so a kernel that uses one is refused.
+/// The MLIR spelling of a scalar a kernel computes with. A half-precision value computes in
+/// its own type, each operation rounded to it, as on the host.
 pub(crate) fn scalar_type(ty: &HirType) -> Option<&'static str> {
     Some(match ty {
         HirType::I8 | HirType::U8 => "i8",
         HirType::I16 | HirType::U16 => "i16",
         HirType::I32 | HirType::U32 => "i32",
         HirType::I64 | HirType::U64 => "i64",
+        HirType::F16 => "f16",
+        HirType::BF16 => "bf16",
         HirType::F32 => "f32",
         HirType::F64 => "f64",
         HirType::Bool => "i1",
+        HirType::Newtype { inner, .. } => return scalar_type(inner),
         _ => return None,
     })
 }
@@ -108,7 +117,14 @@ fn is_unsigned(ty: &HirType) -> bool {
 }
 
 fn is_float(ty: &HirType) -> bool {
-    matches!(ty, HirType::F32 | HirType::F64)
+    matches!(
+        ty,
+        HirType::F16 | HirType::BF16 | HirType::F32 | HirType::F64
+    )
+}
+
+fn is_half(ty: &HirType) -> bool {
+    matches!(ty, HirType::F16 | HirType::BF16)
 }
 
 fn int_width(ty: &HirType) -> Option<u32> {
@@ -121,16 +137,29 @@ fn int_width(ty: &HirType) -> Option<u32> {
     }
 }
 
-/// A name the body can read: a local's slot, a parameter's block argument, or the
-/// `slice` of a `partition`.
+/// A name the body can read: a local's slot, a parameter's block argument, a view of a
+/// `partition` run, the place of a non-scalar or of what a borrow names, or a closure.
 #[derive(Clone)]
 enum Binding {
-    Slot { slot: String, ty: HirType },
-    Param { value: String, ty: HirType },
+    Slot {
+        slot: String,
+        ty: HirType,
+    },
+    Param {
+        value: String,
+        ty: HirType,
+    },
     Slice(SliceView),
+    Place(Place),
+    /// A closure literal bound to a name: the lifted closure, and what each capture names
+    /// where the closure was made.
+    Closure {
+        name: String,
+        captures: Vec<(String, Binding)>,
+    },
 }
 
-/// One thread's run of a partitioned output: `chunk` elements from the row-major
+/// A run of a partitioned output: `len` elements (an `i64` value) from the row-major
 /// position `base`, an `i64` value, of the tensor behind `memref`.
 #[derive(Clone)]
 struct SliceView {
@@ -138,7 +167,7 @@ struct SliceView {
     ty: String,
     extents: Vec<usize>,
     base: String,
-    chunk: usize,
+    len: String,
 }
 
 /// How a thread that failed an integer check stops. A `@kernel` stops the kernel, as an
@@ -151,12 +180,12 @@ pub(super) enum Failure {
 }
 
 /// Where `break` and `continue` go for one enclosing loop, and, for a `loop` with a value,
-/// the slot a `break` stores it into and its type.
+/// where a `break` stores it.
 struct LoopTargets {
     label: Option<String>,
     next: String,
     exit: String,
-    value: Option<(String, &'static str)>,
+    value: Option<Sink>,
 }
 
 /// Emits one kernel body as the text of a `gpu.launch` region.
@@ -191,11 +220,14 @@ pub(crate) struct BodyEmitter<'f> {
     /// check's key needs it: a thread stops at its first failure, so the earliest element's
     /// is the one the host meets first.
     element: Option<String>,
-    /// Where a `return` with a value stores it: the slot of the function being called, and
-    /// its type. A `@kernel` returns nothing.
-    returns: Option<(String, &'static str)>,
-    /// The program's module constants, a read of one lowering to its value.
+    /// Where a `return` with a value stores it: the result of the function being called. A
+    /// `@kernel` returns nothing.
+    returns: Option<Sink>,
+    /// The program's items: module constants, struct and enum layouts, and the functions a
+    /// body calls.
     program: &'f HirProgram,
+    /// The functions being inlined, innermost last, so a recursive call is refused.
+    calls: Vec<String>,
 }
 
 impl<'f> BodyEmitter<'f> {
@@ -236,6 +268,7 @@ impl<'f> BodyEmitter<'f> {
             element: None,
             returns: None,
             program,
+            calls: Vec::new(),
         }
     }
 
@@ -374,16 +407,12 @@ impl<'f> BodyEmitter<'f> {
                 body,
                 ..
             } => self.while_loop(label, Some(condition), body, None, exit),
-            HirStmt::ForRange { index: None, .. } => self.for_range(statement, exit),
             HirStmt::Break { label, value, span } => {
                 let target = self.loop_target(label, *span)?;
                 let (target, slot) = (target.exit.clone(), target.value.clone());
                 match (value, slot) {
                     (None, _) => {}
-                    (Some(value), Some((slot, ty))) => {
-                        let value = self.expr(value, exit)?;
-                        self.line(&format!("memref.store {value}, {slot}[] : memref<{ty}>"));
-                    }
+                    (Some(value), Some(sink)) => self.sink(&sink, value, exit)?,
                     (Some(_), None) => return Err(Refused::new(*span, "a `break` with a value")),
                 }
                 self.branch(&target);
@@ -401,14 +430,29 @@ impl<'f> BodyEmitter<'f> {
             HirStmt::Return {
                 value: Some(value), ..
             } if self.returns.is_some() => {
-                let value = self.expr(value, exit)?;
-                if let Some((slot, ty)) = &self.returns {
-                    let store = format!("memref.store {value}, {slot}[] : memref<{ty}>");
-                    self.line(&store);
+                if let Some(sink) = self.returns.clone() {
+                    self.sink(&sink, value, exit)?;
                 }
                 self.branch(exit);
                 Ok(())
             }
+            HirStmt::ForRange { .. } => self.for_range(statement, exit),
+            HirStmt::ForEach { .. } => self.for_each(statement, exit),
+            HirStmt::ValElse {
+                scrutinee,
+                test,
+                bindings,
+                else_binding,
+                else_block,
+                span,
+            } => self.val_else(
+                scrutinee,
+                test,
+                (bindings, else_binding.as_ref()),
+                else_block,
+                *span,
+                exit,
+            ),
             HirStmt::Expr(expr) => self.expr(expr, exit).map(|_| ()),
             other => Err(Refused::new(stmt_span(other), statement_kind(other))),
         }
@@ -427,7 +471,9 @@ impl<'f> BodyEmitter<'f> {
         })
     }
 
-    /// A scalar local in a slot of its own, stored from `init` when it has one.
+    /// A local: a scalar in a slot of its own, a non-scalar in fresh slots, each stored from
+    /// `init` when it has one. A borrow, a tensor, a `partition` view or a closure names what
+    /// its initializer names.
     fn local(
         &mut self,
         name: &str,
@@ -436,20 +482,63 @@ impl<'f> BodyEmitter<'f> {
         span: Span,
         exit: &str,
     ) -> Lowered<()> {
-        let mlir = value_type(ty).ok_or_else(|| Refused::new(span, "a local of this type"))?;
-        let slot = self.slot(mlir);
-        if let Some(init) = init {
-            let value = self.expr(init, exit)?;
-            self.line(&format!("memref.store {value}, {slot}[] : memref<{mlir}>"));
-        }
-        self.define(
-            name,
-            Binding::Slot {
-                slot,
-                ty: ty.clone(),
-            },
-        );
+        let binding = match (value_type(ty), init) {
+            (Some(mlir), _) => {
+                let slot = self.slot(mlir);
+                if let Some(init) = init {
+                    let value = self.expr(init, exit)?;
+                    self.line(&format!("memref.store {value}, {slot}[] : memref<{mlir}>"));
+                }
+                Binding::Slot {
+                    slot,
+                    ty: ty.clone(),
+                }
+            }
+            (None, Some(init)) if !is_aggregate(ty) => self.bound(ty, init, exit)?,
+            (None, init) => {
+                let place = self.fresh(ty, span)?;
+                if let Some(init) = init {
+                    self.fill(&place, init, exit)?;
+                }
+                Binding::Place(place)
+            }
+        };
+        self.define(name, binding);
         Ok(())
+    }
+
+    /// What a name of type `ty` bound to `init` reads: for a borrow of a scalar or of a
+    /// non-scalar, the place it borrows; for a tensor, a `partition` view or a closure, the
+    /// binding `init` names. A by-value scalar or non-scalar is copied by the caller.
+    fn bound(&mut self, ty: &HirType, init: &HirExpr, exit: &str) -> Lowered<Binding> {
+        match ty.referent() {
+            HirType::Tensor { .. } => self.tensor_binding(init),
+            HirType::Slice(_) => Ok(Binding::Slice(self.slice_view(init, exit)?)),
+            HirType::Function { .. } => self.closure_binding(init),
+            _ if matches!(ty, HirType::Reference { .. }) => {
+                Ok(Binding::Place(self.place(init, exit)?))
+            }
+            _ => Err(Refused::new(init.span, "a local of this type")),
+        }
+    }
+
+    /// The tensor parameter `expr` names, through any borrow.
+    fn tensor_binding(&self, expr: &HirExpr) -> Lowered<Binding> {
+        let mut inner = expr;
+        while let HirExprKind::Deref { operand } | HirExprKind::Reference { operand, .. } =
+            &inner.kind
+        {
+            inner = operand;
+        }
+        if let HirExprKind::Variable(name) = &inner.kind
+            && let Some(binding @ Binding::Param { .. }) = self.lookup(name)
+        {
+            return Ok(binding);
+        }
+        if matches!(inner.kind, HirExprKind::Variable(_)) {
+            return Err(Refused::new(expr.span, "a tensor that is not a parameter"));
+        }
+        Err(Refused::new(expr.span, WHOLE_TENSOR))
     }
 
     fn loop_target(&self, label: &Option<String>, span: Span) -> Lowered<&LoopTargets> {
@@ -462,14 +551,10 @@ impl<'f> BodyEmitter<'f> {
 
     fn store(&mut self, place: &HirPlace, value: &HirExpr, span: Span, exit: &str) -> Lowered<()> {
         match place {
-            HirPlace::Var { name, .. } => {
-                let Some(Binding::Slot { slot, ty }) = self.lookup(name) else {
-                    return Err(Refused::new(span, "an assignment to a parameter"));
-                };
-                let mlir = value_type(&ty).unwrap_or("i1");
-                let value = self.expr(value, exit)?;
-                self.line(&format!("memref.store {value}, {slot}[] : memref<{mlir}>"));
-                Ok(())
+            HirPlace::Var { name, .. }
+                if matches!(self.lookup(name), Some(Binding::Param { .. })) =>
+            {
+                Err(Refused::new(span, "an assignment to a parameter"))
             }
             HirPlace::TensorIndex { object, axes, .. } => {
                 let (memref, ty, extents) = self.tensor(object)?;
@@ -478,13 +563,18 @@ impl<'f> BodyEmitter<'f> {
                 self.line(&format!("memref.store {value}, {memref}[{indices}] : {ty}"));
                 Ok(())
             }
-            HirPlace::Index { object, index, .. } => {
-                let (memref, ty, indices) = self.indexed(object, index, span, exit)?;
-                let value = self.expr(value, exit)?;
-                self.line(&format!("memref.store {value}, {memref}[{indices}] : {ty}"));
-                Ok(())
+            _ => {
+                let target = self.place(&place.to_expr(span), exit)?;
+                if !is_aggregate(place.ty()) {
+                    let value = self.expr(value, exit)?;
+                    return self.store_leaf(&target, &value, span);
+                }
+                // The value may read the place it replaces (`p = P { x: p.y, y: p.x }`), so
+                // it is built whole before any of it lands.
+                let built = self.fresh(place.ty(), span)?;
+                self.fill(&built, value, exit)?;
+                self.copy(&target, &built, span)
             }
-            _ => Err(Refused::new(span, "an assignment to this kind of place")),
         }
     }
 
@@ -553,8 +643,13 @@ impl<'f> BodyEmitter<'f> {
         Ok(self.assign(&format!("arith.{extend} {value} : i{width} to i64")))
     }
 
-    /// Lower `expr`, returning the SSA value it produces (empty for one with no value).
+    /// Lower `expr`, returning the SSA value it produces (empty for one with no value, or
+    /// for a non-scalar, which is built in fresh slots and read through [`Self::place`]).
     fn expr(&mut self, expr: &HirExpr, exit: &str) -> Lowered<String> {
+        if is_aggregate(&expr.ty) {
+            self.place(expr, exit)?;
+            return Ok(String::new());
+        }
         match &expr.kind {
             HirExprKind::Literal(literal) => self.literal(literal, &expr.ty, expr.span),
             HirExprKind::Variable(name) => match self.lookup(name) {
@@ -566,9 +661,14 @@ impl<'f> BodyEmitter<'f> {
                 Some(Binding::Param { .. }) => {
                     Err(Refused::new(expr.span, "a tensor used as a whole"))
                 }
+                Some(Binding::Place(place)) => self.load_leaf(&place, expr.span),
                 Some(Binding::Slice(_)) => Err(Refused::new(
                     expr.span,
-                    "a `partition` slice used other than by index or `.len()`",
+                    "a `partition` slice used other than as a view",
+                )),
+                Some(Binding::Closure { .. }) => Err(Refused::new(
+                    expr.span,
+                    "a closure used other than by a call",
                 )),
                 None => match self.module_constant(name) {
                     Some(value) => self.expr(value, exit),
@@ -585,11 +685,22 @@ impl<'f> BodyEmitter<'f> {
                 let indices = self.indices(axes, &extents, expr.span, exit)?;
                 Ok(self.assign(&format!("memref.load {memref}[{indices}] : {ty}")))
             }
-            HirExprKind::Index { object, index } if scalar_type(&expr.ty).is_some() => {
-                let (memref, ty, indices) = self.indexed(object, index, expr.span, exit)?;
-                Ok(self.assign(&format!("memref.load {memref}[{indices}] : {ty}")))
+            HirExprKind::Index { .. }
+            | HirExprKind::FieldAccess { .. }
+            | HirExprKind::TupleIndex { .. }
+            | HirExprKind::Deref { .. }
+            | HirExprKind::NewtypeAccess { .. }
+                if value_type(&expr.ty).is_some() =>
+            {
+                let place = self.place(expr, exit)?;
+                self.load_leaf(&place, expr.span)
             }
-            HirExprKind::Call { callee, args } => self.call(callee, args, expr.span, exit),
+            HirExprKind::Reference { operand, .. }
+            | HirExprKind::NewtypeConstruct { value: operand, .. }
+                if value_type(&expr.ty.referent().clone()).is_some() =>
+            {
+                self.expr(operand, exit)
+            }
             HirExprKind::KernelPartition {
                 out,
                 base,
@@ -599,84 +710,51 @@ impl<'f> BodyEmitter<'f> {
                 self.partition(out, base, slice, body, expr.span)?;
                 Ok(String::new())
             }
+            HirExprKind::If { .. }
+            | HirExprKind::Block { .. }
+            | HirExprKind::Unsafe { .. }
+            | HirExprKind::Loop { .. }
+            | HirExprKind::Match { .. }
+            | HirExprKind::Call { .. } => {
+                let Some(mlir) = value_type(&expr.ty) else {
+                    self.produce(expr, None, exit)?;
+                    return Ok(String::new());
+                };
+                let slot = self.slot(mlir);
+                self.produce(expr, Some(&Sink::Slot(slot.clone(), mlir)), exit)?;
+                Ok(self.assign(&format!("memref.load {slot}[] : memref<{mlir}>")))
+            }
+            _ => Err(Refused::new(expr.span, expression_kind(&expr.kind))),
+        }
+    }
+
+    /// An `if`, `match`, block, `loop` or call, its value (if it has one) stored into `into`.
+    fn produce(&mut self, expr: &HirExpr, into: Option<&Sink>, exit: &str) -> Lowered<()> {
+        match &expr.kind {
             HirExprKind::If {
                 condition,
                 then_block,
                 else_if_blocks,
                 else_block,
-            } => {
-                let Some(mlir) = value_type(&expr.ty) else {
-                    self.if_chain(
-                        condition,
-                        then_block,
-                        else_if_blocks,
-                        else_block,
-                        None,
-                        exit,
-                    )?;
-                    return Ok(String::new());
-                };
-                let slot = self.slot(mlir);
-                self.if_chain(
-                    condition,
-                    then_block,
-                    else_if_blocks,
-                    else_block,
-                    Some((&slot, mlir)),
-                    exit,
-                )?;
-                Ok(self.assign(&format!("memref.load {slot}[] : memref<{mlir}>")))
-            }
+            } => self.if_chain(
+                condition,
+                then_block,
+                else_if_blocks,
+                else_block,
+                into,
+                exit,
+            ),
             HirExprKind::Block { stmts } | HirExprKind::Unsafe { stmts } => {
-                self.block_value(stmts, &expr.ty, exit)
-            }
-            HirExprKind::Loop { label, body } if matches!(expr.ty, HirType::Void) => {
-                self.while_loop(label, None, body, None, exit)?;
-                Ok(String::new())
+                self.arm(stmts, into, exit)
             }
             HirExprKind::Loop { label, body } => {
-                let Some(mlir) = value_type(&expr.ty) else {
-                    return Err(Refused::new(expr.span, expression_kind(&expr.kind)));
-                };
-                let slot = self.slot(mlir);
-                self.while_loop(label, None, body, Some((slot.clone(), mlir)), exit)?;
-                Ok(self.assign(&format!("memref.load {slot}[] : memref<{mlir}>")))
+                self.while_loop(label, None, body, into.cloned(), exit)
             }
-            HirExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, expr, exit),
+            HirExprKind::Match { scrutinee, arms } => {
+                self.match_value(scrutinee, arms, expr, into, exit)
+            }
+            HirExprKind::Call { callee, args } => self.call(callee, args, expr, into, exit),
             _ => Err(Refused::new(expr.span, expression_kind(&expr.kind))),
-        }
-    }
-
-    fn block_value(&mut self, statements: &[HirStmt], ty: &HirType, exit: &str) -> Lowered<String> {
-        let Some(mlir) = value_type(ty) else {
-            self.statements(statements, exit)?;
-            return Ok(String::new());
-        };
-        let slot = self.slot(mlir);
-        self.arm(statements, Some((&slot, mlir)), exit)?;
-        Ok(self.assign(&format!("memref.load {slot}[] : memref<{mlir}>")))
-    }
-
-    /// The one call a body makes: `slice.len()` on a partition slice, its run length.
-    fn call(
-        &mut self,
-        callee: &HirExpr,
-        args: &[HirExpr],
-        span: Span,
-        exit: &str,
-    ) -> Lowered<String> {
-        let HirExprKind::FieldAccess { object, field } = &callee.kind else {
-            return Err(Refused::new(span, "a function call"));
-        };
-        if field == "len"
-            && args.is_empty()
-            && let Some(view) = self.slice(object)
-        {
-            return Ok(self.assign(&format!("arith.constant {} : i64", view.chunk)));
-        }
-        match self.scalar_method(object, field, args, exit)? {
-            Some(value) => Ok(value),
-            None => Err(Refused::new(span, "a function call")),
         }
     }
 
@@ -795,6 +873,18 @@ impl<'f> BodyEmitter<'f> {
             (Literal::Integer(value, _), HirType::F32) => float_constant(*value as f64, ty),
             (Literal::Integer(value, _), HirType::F64) => float_constant(*value as f64, ty),
             (Literal::Float(value, _), HirType::F32 | HirType::F64) => float_constant(*value, ty),
+            // A half literal rounds once from the `f64` it was written as, to nearest even,
+            // which `truncf` does and folds to the constant.
+            (Literal::Integer(_, _) | Literal::Float(_, _), half) if is_half(half) => {
+                let value = match literal {
+                    Literal::Integer(value, _) => *value as f64,
+                    Literal::Float(value, _) => *value,
+                    _ => 0.0,
+                };
+                let wide = self.assign(&float_constant(value, &HirType::F64));
+                let mlir = scalar_type(half).unwrap_or("f16");
+                format!("arith.truncf {wide} : f64 to {mlir}")
+            }
             _ => return Err(Refused::new(span, "a literal of this type")),
         };
         Ok(self.assign(&text))

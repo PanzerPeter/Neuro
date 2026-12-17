@@ -163,6 +163,9 @@ impl Lowerer {
                     ident.span,
                 ))
             }
+            Expr::Identifier(ident) if self.grid_named(&ident.name).is_some() => {
+                Ok(self.whole_grid_position(&ident.name, ident.span))
+            }
             Expr::Identifier(ident) => match self.lookup(&ident.name) {
                 Some(ty) => Ok(self.binding_value(&ident.name, ty, ident.span)),
                 None => match self.functions.get(&ident.name) {
@@ -472,6 +475,13 @@ impl Lowerer {
                 // Peeled to one `&` like a method receiver, so `rr.x` on a `& &P` is the
                 // checker's read of `P`'s field.
                 let object = coercion::auto_deref(self.lower_expr(object, None)?);
+                if let Some(axis) = self.grid_axis(&object.ty, &field.name) {
+                    let kind = HirExprKind::TupleIndex {
+                        object: Box::new(object),
+                        index: axis,
+                    };
+                    return Ok(HirExpr::new(kind, HirType::U64, *span));
+                }
                 let HirType::Struct(struct_name) = object.ty.referent().clone() else {
                     return Err(LoweringError::Malformed {
                         detail: format!("field access on non-struct type '{}'", object.ty),

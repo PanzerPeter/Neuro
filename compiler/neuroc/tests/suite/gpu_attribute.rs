@@ -111,24 +111,21 @@ fn off_linux_a_gpu_function_is_a_compile_error() {
 #[test]
 fn a_body_that_cannot_become_a_kernel_is_a_compile_error() {
     let test = CompileTest::new();
-    let text = "@gpu\nfunc add(a: Tensor<f32, []>, b: Tensor<f32, []>) -> Tensor<f32, []> {\n    a + b\n}\n@gpu\nfunc total(a: &Tensor<f32, [4]>) -> f32 {\n    a.sum()\n}\nfunc main() -> i32 { return 0 }\n";
+    let text = "@gpu\nfunc total(a: &Tensor<f32, [4]>) -> f32 {\n    a.sum()\n}\nfunc main() -> i32 { return 0 }\n";
     let source = test.write_source("not_a_kernel.nr", text);
     let compiled = test
         .compile(&source)
-        .expect_err("neither body can run on a GPU");
+        .expect_err("a whole-tensor reduction to a scalar cannot run on a GPU");
     // `check` refuses what `compile` refuses, rather than passing the program.
     let checked = test
         .check("not_a_kernel.nr", text)
         .expect_err("`check` should refuse the bodies `compile` refuses");
     for error in [compiled, checked] {
-        for (name, line) in [("add", 2), ("total", 6)] {
-            assert!(
-                error.contains(&format!(
-                    "`@gpu` function '{name}' cannot become a GPU kernel"
-                )) && error.contains(&format!("not_a_kernel.nr:{line}:1")),
-                "expected `{name}` refused at line {line}:\n{error}"
-            );
-        }
+        assert!(
+            error.contains("`@gpu` function 'total' cannot become a GPU kernel")
+                && error.contains("not_a_kernel.nr:2:1"),
+            "expected `total` refused at line 2:\n{error}"
+        );
     }
 }
 

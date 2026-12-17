@@ -246,6 +246,9 @@ pub(crate) struct TypeChecker {
     /// The identifier an index is about to check as its object: the one read of a
     /// `KernelOut` handle a kernel body may make.
     indexed_kernel_out: Option<shared_types::Span>,
+    /// The `KernelOut` handles a kernel body passes on to another kernel, by span. Only there
+    /// may a handle be named without an index.
+    passed_kernel_outs: Vec<shared_types::Span>,
     /// How many `unsafe` blocks enclose the code being checked; indexing a `KernelOut`
     /// needs at least one.
     unsafe_depth: u32,
@@ -659,6 +662,7 @@ impl TypeChecker {
             kernel_outs: Vec::new(),
             kernel_out_scope: 0,
             indexed_kernel_out: None,
+            passed_kernel_outs: Vec::new(),
             unsafe_depth: 0,
             kernel_params: HashMap::new(),
             track_caller_fns: HashSet::new(),

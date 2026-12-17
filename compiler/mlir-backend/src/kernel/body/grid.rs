@@ -4,7 +4,7 @@
 use super::{
     Binding, BodyEmitter, GRID_DIMENSIONS, INDEX_OUT_OF_BOUNDS, Lowered, Refused, SliceView,
 };
-use neuro_hir::{HirExpr, HirExprKind, HirGridIndex, HirStmt, HirTensorAxis, HirType};
+use neuro_hir::{HirExpr, HirGridIndex, HirStmt, HirTensorAxis, HirType};
 use shared_types::Span;
 
 impl BodyEmitter<'_> {
@@ -85,12 +85,13 @@ impl BodyEmitter<'_> {
         let first = self.assign(&format!("arith.muli {number}, {size} : i64"));
         let slot = self.slot("i64");
         self.line(&format!("memref.store {first}, {slot}[] : memref<i64>"));
+        let len = size.clone();
         let view = SliceView {
             memref,
             ty,
             extents,
             base: first,
-            chunk,
+            len,
         };
         self.scopes.push(vec![
             (
@@ -112,21 +113,6 @@ impl BodyEmitter<'_> {
         Ok(())
     }
 
-    /// The partition slice `object` names, if it names one.
-    pub(super) fn slice(&self, object: &HirExpr) -> Option<SliceView> {
-        let inner = match &object.kind {
-            HirExprKind::Deref { operand } => operand.as_ref(),
-            _ => object,
-        };
-        let HirExprKind::Variable(name) = &inner.kind else {
-            return None;
-        };
-        match self.lookup(name) {
-            Some(Binding::Slice(view)) => Some(view),
-            _ => None,
-        }
-    }
-
     /// Where `object[index]` lives: an element of a partition slice or of a rank-1 tensor
     /// parameter, as the `memref`, its type and the bounds-checked indices into it.
     pub(super) fn indexed(
@@ -136,7 +122,11 @@ impl BodyEmitter<'_> {
         span: Span,
         exit: &str,
     ) -> Lowered<(String, String, String)> {
-        let Some(view) = self.slice(object) else {
+        let view = match object.ty.referent() {
+            HirType::Slice(_) => Some(self.slice_view(object, exit)?),
+            _ => None,
+        };
+        let Some(view) = view else {
             let (memref, ty, extents) = self.tensor(object)?;
             let axes = [HirTensorAxis::Position(index.clone())];
             let indices = self.indices(&axes, &extents, span, exit)?;
@@ -144,8 +134,7 @@ impl BodyEmitter<'_> {
         };
         let raw = self.expr(index, exit)?;
         let wide = self.widen_to_i64(&raw, &index.ty, span)?;
-        let bound = self.assign(&format!("arith.constant {} : i64", view.chunk));
-        let inside = self.assign(&format!("arith.cmpi ult, {wide}, {bound} : i64"));
+        let inside = self.assign(&format!("arith.cmpi ult, {wide}, {} : i64", view.len));
         self.guard(&inside, INDEX_OUT_OF_BOUNDS);
         let flat = self.assign(&format!("arith.addi {}, {wide} : i64", view.base));
         let indices = self.delinearize(&flat, &view.extents);

@@ -405,11 +405,11 @@ func main() -> i32 {
         let source = KERNEL
             .replace(
                 "out[row, col] = if sum > 0.0 { sum } else { 0.0 }",
-                "out[row, col] = relu(sum)",
+                "out[row, col] = fact(sum)",
             )
             .replace(
                 "func main()",
-                "func relu(x: f32) -> f32 {\n    if x > 0.0 { x } else { 0.0 }\n}\n\nfunc main()",
+                "func fact(x: f32) -> f32 {\n    if x > 1.0 { x * fact(x - 1.0) } else { 1.0 }\n}\n\nfunc main()",
             );
         let Err(MlirError::KernelBodiesNotLowered(refusals)) = lower_with_format(
             &program(&source),
@@ -425,7 +425,9 @@ func main() -> i32 {
         assert_eq!(refusal.function, "add_relu");
         assert_eq!(
             refusal.span.start,
-            source.find("relu(sum)").expect("the call in the source")
+            source
+                .find("fact(x - 1.0)")
+                .expect("the recursive call in the source")
         );
     }
 

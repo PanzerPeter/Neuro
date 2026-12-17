@@ -8,7 +8,7 @@ use inkwell::values::{
     BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue,
 };
 use inkwell::{AddressSpace, IntPredicate};
-use neuro_hir::HirFunction;
+use neuro_hir::{HirFunction, HirTarget};
 
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
@@ -202,6 +202,12 @@ impl<'ctx> CodegenContext<'ctx> {
             }
         };
 
+        // A tensor operation with no device form runs its host body on a GPU operand too,
+        // through a host copy, and its result follows the operands back.
+        let fetching = memory == BodyMemory::Host
+            && func_def.target == HirTarget::FollowsOperands
+            && self.expanded_calls.contains_key(&func_def.name);
+        let mut fetched = Vec::new();
         // What the kernels write back: a `&mut` tensor operand, and the result.
         let mut written_back = Vec::new();
         for (value, ty, handle) in operands {
@@ -219,6 +225,12 @@ impl<'ctx> CodegenContext<'ctx> {
                     written
                 }
                 Some(staging) => self.stage_operand(staging, tensor_ty, handle)?,
+                None if fetching => {
+                    let written = matches!(ty, Type::Reference { mutable: true, .. });
+                    let (data, operand) = self.fetch_to_host(handle, tensor_ty, written)?;
+                    fetched.push(operand);
+                    data
+                }
                 None => self.load_host_data(handle, func_def.span.start)?,
             };
             // The descriptor's extents and strides are the handle's own, which describe a
@@ -316,6 +328,15 @@ impl<'ctx> CodegenContext<'ctx> {
 
         if let Some(staging) = staging {
             self.close_device_staging(staging, &written_back)?;
+        }
+        if !fetched.is_empty() {
+            let tensors: Vec<_> = results
+                .iter()
+                .zip(&parts)
+                .filter(|(_, part)| matches!(part, Type::Tensor { .. }))
+                .map(|(handle, part)| (*handle, part.clone()))
+                .collect();
+            self.settle_fetched(&fetched, &tensors)?;
         }
         if let Some(slot) = status {
             let i64_type = self.context.i64_type();

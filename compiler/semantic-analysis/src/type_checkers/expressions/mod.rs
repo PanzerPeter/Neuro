@@ -222,10 +222,6 @@ impl TypeChecker {
                     if self.in_kernel {
                         self.check_kernel_out_read(ident);
                     }
-                    if matches!(ty, Type::GridPosition) {
-                        self.refuse_whole_grid_name(ident);
-                        return None;
-                    }
                     Some(ty)
                 } else if self.dynamic_name_in_scope(&ident.name) {
                     // A dynamic name is also the run-time extent it stands for, a `u64`.
@@ -264,8 +260,7 @@ impl TypeChecker {
                     });
                     None
                 } else if self.is_grid_name(&ident.name) {
-                    self.refuse_whole_grid_name(ident);
-                    None
+                    Some(Type::GridPosition)
                 } else {
                     self.record_error(TypeError::UndefinedVariable {
                         name: ident.name.clone(),

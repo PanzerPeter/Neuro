@@ -51,9 +51,10 @@ impl<'ctx> CodegenContext<'ctx> {
 
         let mut arg_values = Vec::new();
         let mut passed = Vec::new();
-        // An expanded tensor body is MLIR's code. It reads a function value it is handed
-        // without taking ownership of it, so the caller keeps its own.
-        let external = self.expanded_calls.contains_key(func_name);
+        // A tensor body is MLIR's code, expanded here or not. It reads a function value it
+        // is handed without taking ownership of it, so the caller keeps its own.
+        let external = self.expanded_calls.contains_key(func_name)
+            || self.residency_calls.contains_key(func_name);
         for (index, arg) in args.iter().enumerate() {
             let val = self.codegen_expr(arg)?;
             if external && self.holds_function(&Type::from_hir(&arg.ty)) {
@@ -90,8 +91,8 @@ impl<'ctx> CodegenContext<'ctx> {
             }
             return Ok(result);
         }
-        // A call handed a function value keeps the plain call, whose callee owns what it
-        // is handed, where an expanded body only reads it.
+        // A call handed a function value keeps the plain call, which chooses its body per
+        // call, and releases a fresh function value after it.
         if let Some((callee, symbol)) = self.residency_calls.get(func_name).cloned()
             && !args
                 .iter()
@@ -103,6 +104,11 @@ impl<'ctx> CodegenContext<'ctx> {
             .builder
             .build_call(function, &arg_values, "calltmp")
             .map_err(|e| CodegenError::LlvmError(format!("failed to build call: {}", e)))?;
+        if external {
+            for (arg, value) in args.iter().zip(&passed) {
+                self.release_fresh_function(arg, *value)?;
+            }
+        }
 
         Ok(call_result.try_as_basic_value().basic())
     }

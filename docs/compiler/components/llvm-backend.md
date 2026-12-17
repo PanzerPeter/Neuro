@@ -240,7 +240,7 @@ A module with device code links the backend's GPU runtime. It defines MLIR's `mg
 - **Devices.** Each device has its own context, stream, arena and kernel modules. One device is current at a time, and a staged call switches to its operands' device and back.
 - **Startup.** Module loads run in a global constructor, so a program with a `@gpu` function checks for a usable GPU before `main`. Every runtime failure is an ordinary `panic:`.
 - **Fallback.** A `@gpu(fallback: true)` function is emitted three times: `f.gpu`, the staging wrapper; `f.host`, the host body; and `f`, which calls `__neuro_gpu_usable` to pick one. The constant `__neuro_gpu_fallback` is 1 when the program has no bare `@gpu` function. Then a load with no usable GPU leaves the module unloaded, and every call takes the host body.
-- **Outlined operations.** A tensor operation that follows its operands emits the same three functions. `f` picks `f.gpu` when any tensor operand lives on a GPU, and `f.host` otherwise.
+- **Outlined operations.** A tensor operation that follows its operands emits the same three functions. `f` picks `f.gpu` when any tensor operand lives on a GPU, and `f.host` otherwise. One with no device body (a traversal whose function is a run-time value) copies each device operand to the host, runs `f.host`, writes back any `&mut` operand and moves a tensor result to the operands' GPU.
 
 Element reads and writes and `.clone()` need no kernel. They branch on the tensor's device where they stand, so they work on a device tensor in any build.
 

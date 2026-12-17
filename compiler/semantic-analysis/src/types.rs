@@ -336,8 +336,8 @@ pub enum Type {
     /// and bind its associated types alike.
     DynObject(std::string::String, Vec<(std::string::String, Type)>),
     /// The position `thread_id` or `block_id` names inside a `@kernel` body, read whole:
-    /// three `u64` fields, `.x`, `.y` and `.z`. It is `Copy`, no annotation can name it,
-    /// and a value of it is only read by field or bound whole by a `val`.
+    /// three `u64` fields, `.x`, `.y` and `.z`. It is `Copy` and goes wherever a value goes,
+    /// but no annotation can name it.
     GridPosition,
     /// An unresolved generic type parameter `T` inside a generic function body.
     /// It is nominal (`Generic("T")` is compatible only with itself) and supports no
@@ -443,6 +443,7 @@ impl Type {
             | (Type::Bool, Type::Bool)
             | (Type::Char, Type::Char)
             | (Type::String, Type::String)
+            | (Type::GridPosition, Type::GridPosition)
             | (Type::Void, Type::Void) => true,
             // A function returning nothing returns `()`, the empty tuple.
             (Type::Void, Type::Tuple(elements)) | (Type::Tuple(elements), Type::Void) => {

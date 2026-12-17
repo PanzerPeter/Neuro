@@ -36,7 +36,7 @@ caches.
   named `__neuro_gpu_<function>` so a host body and a device body link side by side, but each symbol
   launches its `linalg` ops as GPU kernels for `GpuTarget::Nvidia { chip }` (`nvvm`, PTX) or
   `GpuTarget::Amd { chip }` (`rocdl`, a code object). A `@gpu` body that would not reach
-  `lower_for_link`, or that has a rank-0 tensor (`launches_every_op`), is
+  `lower_for_link` is
   `GpuBodiesNotLowered` with every such function's name and span: running it on the host is what
   `@gpu` forbids. Every buffer a symbol is handed must be device memory, and it allocates a buffer
   between two kernels through `_mlir_memref_to_llvm_alloc` / `_mlir_memref_to_llvm_free`, which
@@ -57,7 +57,9 @@ caches.
   binding, the exit tested on the distance left, and a stride that is not positive failing on
   every tier (`GuardKind::RangeStep`, the host's `range step must be positive`). A `loop` with a
   value and a `match` on an integer, `bool` or `char` store their value through a slot; a `char`
-  is an `i32` local (`value_type`), never a parameter. A body construct the kernel lowering lacks
+  is an `i32` local (`value_type`), never a parameter. A call to a function, method, closure or
+  `@kernel` function is inlined into the calling thread (`kernel/body/calls.rs`); a recursive one
+  is refused. A body construct the kernel lowering lacks
   is `KernelBodiesNotLowered`, a `KernelRefusal` (function, construct span, what it is) per
   function. A body calling a math function links the vendor's device math library, which the
   crate embeds (see Notes), so it lowers on every machine; `DeviceLibrariesUnwritten` reports a
@@ -209,7 +211,25 @@ count the grid cannot share is a refusal, which reaches only a generic instance,
 having caught the rest). `slice` is a `Binding::Slice`: `slice[i]` is checked against `chunk`
 and then turned from `base + i` back into one index per axis with `divui` / `remui` by constant
 strides (no `memref.collapse_shape`), and `slice.len()` is the constant `chunk`. The body's
-`return` branches to the block after the partition. The launchers run a pipeline of their own (`kernel_lowering_pipeline`: outline,
+`return` branches to the block after the partition. A slice view's length is an SSA value, so
+`slice.slice(a..b)` (checked against the view), a view bound to a local and one passed to a
+function are views too, and `for x in slice` walks one.
+
+**Kernel values and calls.** A struct, tuple, array or enum local is a `Place` over a `Store`
+(`kernel/body/values.rs`): one `memref.alloca` per scalar leaf, an array stored struct of arrays
+with its extent as a leading axis, an enum as its `i32` tag plus one slot per (payload position,
+type). A whole value moves leaf by leaf. A value-producing construct writes into a `Sink`, a slot
+or a place. A call (`kernel/body/calls.rs`) is inlined: the callee's parameters bound to the
+arguments (an aggregate copied, a `&` one aliased, a `KernelOut` or slice passed as itself), its
+`return` a branch to the code after the call, its value stored into the caller's sink. Inlining
+leaves no call ABI and no local-memory frame. A callee already being inlined is a recursive
+call, refused. A `@kernel` callee runs in the caller's threads, with the caller's grid. A computed
+tensor (`tensor_binding` on anything but a parameter) is refused as `WHOLE_TENSOR`. A closure
+local is a `Binding::Closure` inlined at each call. `match` (`kernel/body/matches.rs`) tests a
+scalar, tuple, struct or enum subject pattern by pattern, and `val ... else` takes the same tests.
+`for` over an array, a slice or `.enumerate()` is `kernel/body/iteration.rs`. A whole grid position
+is a tuple of three `u64` in HIR, a value like any other. `f16` and `bf16` locals compute in `f32`
+and round back, as the host does. The launchers run a pipeline of their own (`kernel_lowering_pipeline`: outline,
 async region, vendor attach and conversion, the shared descent) with no bufferization prefix,
 because `buffer-deallocation-pipeline` refuses unstructured loops and `gpu.launch_func`; the
 `@gpu` module and the kernel module are translated separately and linked in one LLVM context
@@ -219,19 +239,20 @@ because `buffer-deallocation-pipeline` refuses unstructured loops and `gpu.launc
 bufferization allocates between two kernels (the product in `(a @ b) * c`, since a contraction
 does not fuse into its consumer) calls `_mlir_memref_to_llvm_alloc` / `_mlir_memref_to_llvm_free`
 instead of `malloc` / `free`, and the LLVM backend defines those as its device allocator. Only the kernels read or write these buffers.
-The exception would be an operation with no parallel axis, which has no loop to map
-and so runs on the host against device buffers; only a rank-0 operation has none, and a rank-0
-operation needs rank-0 operands, which come from the parameters. `launches_every_op` therefore
-keeps a body with a rank-0 tensor parameter or result off the GPU module, through the admission
-rule `build_linkable_module` takes (the CPU path admits every outlined and `GpuOrHost` function, the GPU path every
-`Gpu` one that passes this test), and `refused_bodies` turns what is left out into the error.
+An operation writing a rank-0 buffer has no parallel axis, so the GPU mapping would leave it in
+the launcher, on the host against device buffers. `one_thread_scalars` runs on the bufferized
+module and puts each such top-level `linalg` operation in an `scf.parallel` of one iteration,
+which maps to one GPU thread computing it in the host's order. The admission rule
+`build_linkable_module` takes admits every outlined and `GpuOrHost` function on the CPU path and
+every `Gpu`, `GpuOrHost` and `FollowsOperands` one on the GPU path, and `refused_bodies` turns a
+`@gpu` function left out into the error.
 
 **Reductions.** `tensor_reduce::build_reduce` lowers `.sum()` / `.mean()` / `.max()` / `.min()`,
 for the host and a GPU alike. A dynamic run's length is multiplied out at run time (`run_length`),
 and a mean divides by it (`count_of`). A half-precision source is widened to `f32` first
 (`cast_elements`), folded there and the result rounded back once, so a long sum does not stall
-where a 16-bit total stops growing. A rank-0 result (a rank-1 axis reduction) has no parallel
-axis and so stays off a GPU. A whole-tensor reduction arrives boxed in a one-element
+where a 16-bit total stops growing. A rank-0 result (a rank-1 axis reduction) folds its lanes'
+partials in one GPU thread (`one_thread_scalars`). A whole-tensor reduction arrives boxed in a one-element
 `TensorLiteral` (a GPU body returns buffers only) and becomes a reduction into `tensor<1xT>` with
 one parallel axis of extent 1.
 
@@ -364,8 +385,10 @@ shape casts (`tensor_layout.rs`: a permute is an input map; a slice is a generic
 whose body reads the source with `tensor.extract` at `start + d * step`, from `end - 1` down when
 reversed, and a position axis at one index; an order-preserving shape cast that only inserts or
 drops extent-1 axes, such as a reduction's `keep: true`, is a copy whose input map reads a
-dropped axis at 0 (`build_unit_reshape`), and any other reshape is not lowered, so a `@gpu` body
-refuses it) and `einsum` (`tensor_einsum.rs`: output letters
+dropped axis at 0 (`build_unit_reshape`), and a reshape that regroups static axes is a copy
+whose input map reads each element at the result's row-major position, divided back into source
+indices by `floordiv` and `mod` (`regroup_map`); a `collapse_shape` / `expand_shape` view would
+leave the launcher copying a returned result on the host) and `einsum` (`tensor_einsum.rs`: output letters
 `parallel`, contracted letters `reduction` in letter order, a `+0.0` fill, operands multiplied left
 to right and added to the accumulator, the LLVM backend's order exactly; a full contraction
 arrives boxed in `[1]` and gets one leading parallel dimension of extent 1, while one typed as a
@@ -399,11 +422,15 @@ delinearized), each reading its element(s), and either updating the `&mut` targe
 value read with the host's trailing-axis broadcast) or calling the closure and storing to the
 result out-param; a `.reduce` runs one thread folding the closure over the buffer in row-major
 order into a `[1]` out-param. The closure is the lifted `HirClosure` the body's `Closure`
-expression names, its parameters bound to the loaded elements and its captures to the launcher
-parameters of the same name. The emitter runs with `Failure::Report` there: a failed integer
+expression names, inlined with its parameters bound to the loaded elements; a function passed by
+name arrives as a forwarding closure and is inlined the same way. A scalar capture is the launcher
+parameter of its name, a tensor capture a borrowed `memref` parameter, and a struct, tuple or
+array capture is rebuilt from one scalar parameter per leaf, named by its path (`p.x`, `t.0`)
+(`gathered_capture`). The emitter runs with `Failure::Report` there: a failed integer
 check lowers the launcher's `%status` word (a parameter between the others and the result) to its
 key and the thread leaves the launch, and `return` with a value stores into the call's result
-slot. A body it refuses leaves the function to the host. `BodyEmitter`
+slot. A body it refuses leaves the function to the host, as does one whose function is a
+parameter (passed through a local). `BodyEmitter`
 also lowers scalar math functions (`math.*`, `sign` as selects) for `@kernel` bodies.
 
 **The embedded device math libraries.** A `math` op inside a `gpu.module` becomes a call into

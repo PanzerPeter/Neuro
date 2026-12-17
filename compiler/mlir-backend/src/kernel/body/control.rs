@@ -2,7 +2,7 @@
 //! between blocks.
 
 use super::{
-    Binding, BodyEmitter, LoopTargets, Lowered, Refused, int_width, is_unsigned, scalar_type,
+    Binding, BodyEmitter, LoopTargets, Lowered, Refused, Sink, int_width, is_unsigned, scalar_type,
     statement_kind, stmt_span,
 };
 use crate::guards::GuardKind;
@@ -15,7 +15,7 @@ impl BodyEmitter<'_> {
         then_block: &[HirStmt],
         else_if_blocks: &[(HirExpr, Vec<HirStmt>)],
         else_block: &Option<Vec<HirStmt>>,
-        result: Option<(&str, &str)>,
+        result: Option<&Sink>,
         exit: &str,
     ) -> Lowered<()> {
         let join = self.block();
@@ -46,16 +46,14 @@ impl BodyEmitter<'_> {
         Ok(())
     }
 
-    /// One arm's statements, its tail stored into `result` (`(slot, type)`) when the `if`
-    /// has a value.
+    /// One arm's statements, its tail stored into `result` when the `if` has a value.
     pub(super) fn arm(
         &mut self,
         statements: &[HirStmt],
-        result: Option<(&str, &str)>,
+        result: Option<&Sink>,
         exit: &str,
     ) -> Lowered<()> {
-        let (Some((slot, ty)), Some((HirStmt::Expr(tail), leading))) =
-            (result, statements.split_last())
+        let (Some(sink), Some((HirStmt::Expr(tail), leading))) = (result, statements.split_last())
         else {
             return self.statements(statements, exit);
         };
@@ -66,12 +64,12 @@ impl BodyEmitter<'_> {
             }
             self.statement(statement, exit)?;
         }
-        if !self.terminated {
-            let value = self.expr(tail, exit)?;
-            self.line(&format!("memref.store {value}, {slot}[] : memref<{ty}>"));
-        }
+        let stored = match self.terminated {
+            true => Ok(()),
+            false => self.sink(sink, tail, exit),
+        };
         self.scopes.pop();
-        Ok(())
+        stored
     }
 
     /// `while`, or `loop` when there is no `condition`. `value` is a valued `loop`'s result
@@ -81,7 +79,7 @@ impl BodyEmitter<'_> {
         label: &Option<String>,
         condition: Option<&HirExpr>,
         body: &[HirStmt],
-        value: Option<(String, &'static str)>,
+        value: Option<Sink>,
         exit: &str,
     ) -> Lowered<()> {
         let head = self.block();
@@ -120,7 +118,7 @@ impl BodyEmitter<'_> {
     pub(super) fn for_range(&mut self, range: &HirStmt, exit: &str) -> Lowered<()> {
         let HirStmt::ForRange {
             label,
-            index: None,
+            index,
             iterator,
             start,
             end,
@@ -148,6 +146,16 @@ impl BodyEmitter<'_> {
         self.line(&format!(
             "memref.store {first}, {induction}[] : memref<{mlir}>"
         ));
+        // `.enumerate()` counts the values walked, from 0, as a `u64`.
+        let count = match index {
+            Some(_) => {
+                let count = self.slot("i64");
+                let zero = self.assign("arith.constant 0 : i64");
+                self.line(&format!("memref.store {zero}, {count}[] : memref<i64>"));
+                Some(count)
+            }
+            None => None,
+        };
         let (binding, origin) = if *reversed {
             let top = match inclusive {
                 true => last.clone(),
@@ -185,13 +193,25 @@ impl BodyEmitter<'_> {
                 "memref.store {mirrored}, {binding}[] : memref<{mlir}>"
             ));
         }
-        self.scopes.push(vec![(
+        let mut names = vec![(
             iterator.to_string(),
             Binding::Slot {
                 slot: binding,
                 ty: ty.clone(),
             },
-        )]);
+        )];
+        if let (Some(name), Some(count)) = (index, &count) {
+            // The binding is the count's own slot: the body cannot write it, and `next`
+            // advances it.
+            names.push((
+                name.clone(),
+                Binding::Slot {
+                    slot: count.clone(),
+                    ty: HirType::U64,
+                },
+            ));
+        }
+        self.scopes.push(names);
         self.loops.push(LoopTargets {
             label: label.clone(),
             next: next.clone(),
@@ -205,6 +225,12 @@ impl BodyEmitter<'_> {
         self.branch(&next);
 
         self.start(&next);
+        if let Some(count) = &count {
+            let so_far = self.assign(&format!("memref.load {count}[] : memref<i64>"));
+            let one = self.assign("arith.constant 1 : i64");
+            let more = self.assign(&format!("arith.addi {so_far}, {one} : i64"));
+            self.line(&format!("memref.store {more}, {count}[] : memref<i64>"));
+        }
         let current = self.assign(&format!("memref.load {induction}[] : memref<{mlir}>"));
         let increment = match &stride {
             Some(stride) => stride.clone(),

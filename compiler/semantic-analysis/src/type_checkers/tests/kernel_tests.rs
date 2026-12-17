@@ -118,7 +118,7 @@ fn a_kernel_is_refused_on_a_method_and_beside_gpu_or_grad() {
 }
 
 #[test]
-fn grid_positions_are_read_by_axis_or_bound_whole_by_a_val() {
+fn a_grid_position_is_a_value_read_by_axis() {
     let whole = KERNEL.replace("block_id.z", "block_id").replace(
         "(block as f32)",
         "({\n            val again = block\n            again.z as f32\n        })",
@@ -126,19 +126,26 @@ fn grid_positions_are_read_by_axis_or_bound_whole_by_a_val() {
     let errors = semantic_errors(&whole);
     assert!(errors.is_empty(), "got {errors:?}");
 
-    // Read as a value, rather than by field or into a `val`, it is refused where it is read.
-    let src = KERNEL.replace("block_id.z", "block_id");
-    let (_, at) = kernel_error(&src);
-    assert_eq!(at, src.find("(block as").expect("read") + 1);
-    for binding in ["mut block = block_id", "val block: u32 = block_id"] {
-        let src = KERNEL.replace("val block = block_id.z", binding);
-        let (problem, at) = kernel_error(&src);
-        assert!(problem.contains("binds it whole with `val`"), "{problem}");
-        assert_eq!(at, src.find("= block_id").expect("name") + 2);
+    // Anywhere a value goes: a `mut` local, an `if` choosing between the two, a tuple.
+    for binding in [
+        "mut block = block_id\n    block = thread_id\n    val z = block.z",
+        "val block = if on { thread_id } else { block_id }\n    val z = block.z",
+        "val pair = (thread_id, block_id)\n    val z = pair.1.z",
+    ] {
+        let src = KERNEL
+            .replace("val block = block_id.z", binding)
+            .replace("(block as f32)", "(z as f32)");
+        let errors = semantic_errors(&src);
+        assert!(errors.is_empty(), "{binding}: got {errors:?}");
     }
 
+    // It is no number, and no annotation names it.
+    let src = KERNEL.replace("val block = block_id.z", "val block: u32 = block_id");
+    assert!(!semantic_errors(&src).is_empty());
+
     let src = KERNEL.replace("block_id.z", "block_id.w");
-    let (_, at) = kernel_error(&src);
+    let (problem, at) = kernel_error(&src);
+    assert!(problem.contains("no grid axis `w`"), "{problem}");
     assert_eq!(at, src.find(".w").expect("field") + 1);
 }
 

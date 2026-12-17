@@ -154,14 +154,19 @@ impl TypeChecker {
         if !self.is_grid_name(&name.name) && !self.is_grid_binding(&name.name) {
             return None;
         }
+        Some(self.check_grid_axis(field))
+    }
+
+    /// `field` read off a grid position, as the `u64` it is.
+    pub(crate) fn check_grid_axis(&mut self, field: &Identifier) -> Type {
         if !GRID_AXES.contains(&field.name.as_str()) {
             let problem = format!(
-                "body has no `{}.{}`: the grid axes are `x`, `y` and `z`",
-                name.name, field.name
+                "body has no grid axis `{}`: the grid axes are `x`, `y` and `z`",
+                field.name
             );
             self.kernel_error(&problem, field.span);
         }
-        Some(Type::U64)
+        Type::U64
     }
 
     /// Whether `name` is `thread_id` or `block_id` as the kernel body sees them: inside a
@@ -198,15 +203,6 @@ impl TypeChecker {
             .define_pending(&name.name, Type::GridPosition, false);
         self.symbols.commit_pending(&name.name);
         true
-    }
-
-    /// A grid position read whole where only a field read or a `val` binding takes one.
-    pub(crate) fn refuse_whole_grid_name(&mut self, name: &Identifier) {
-        let problem = format!(
-            "body reads `{}` one axis at a time (`.x`, `.y` or `.z`) or binds it whole with `val`",
-            name.name
-        );
-        self.kernel_error(&problem, name.span);
     }
 
     /// A parameter type as a kernel's body and callers see it: a bare `Tensor<T, S>` is
@@ -385,7 +381,10 @@ impl TypeChecker {
     /// passed, borrowed or called on, it would carry a write path out of the thread
     /// that owns it.
     pub(crate) fn check_kernel_out_read(&mut self, name: &Identifier) {
-        if self.names_kernel_out(&name.name) && self.indexed_kernel_out != Some(name.span) {
+        if self.names_kernel_out(&name.name)
+            && self.indexed_kernel_out != Some(name.span)
+            && !self.passed_kernel_outs.contains(&name.span)
+        {
             self.refuse_kernel_out_use(&name.name, name.span);
         }
     }
@@ -419,7 +418,10 @@ impl TypeChecker {
     }
 
     /// The arguments of a call to `callee`, with each one a kernel borrows written as the
-    /// borrow it is; unchanged when `callee` is not a kernel.
+    /// borrow it is; unchanged when `callee` is not a kernel. Inside a kernel body, which
+    /// calls another kernel as a device function, the body's own inputs are borrows
+    /// already and pass as they are, and one of its `KernelOut` handles passes as itself
+    /// at an output: the callee writes the caller's elements from the caller's thread.
     pub(crate) fn borrow_kernel_inputs<'a>(
         &mut self,
         callee: &str,
@@ -430,6 +432,21 @@ impl TypeChecker {
         };
         let mut borrowed = args.to_vec();
         for (arg, param) in borrowed.iter_mut().zip(&params) {
+            if self.in_kernel
+                && let Expr::Identifier(name) = arg
+            {
+                if !is_kernel_input(param) && self.names_kernel_out(&name.name) {
+                    self.passed_kernel_outs.push(name.span);
+                    continue;
+                }
+                let borrowed_already = self
+                    .symbols
+                    .lookup(&name.name)
+                    .is_some_and(|info| matches!(info.ty, Type::Reference { .. }));
+                if is_kernel_input(param) && borrowed_already {
+                    continue;
+                }
+            }
             if !is_kernel_input(param) {
                 continue;
             }

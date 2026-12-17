@@ -18,7 +18,13 @@ use std::{
 
 use melior::{
     Context,
-    ir::{Module, operation::OperationLike},
+    dialect::arith,
+    ir::{
+        Block, BlockLike, Identifier, Module, OperationRef, Region, RegionLike, Type, ValueLike,
+        attribute::{DenseI32ArrayAttribute, IntegerAttribute},
+        operation::{OperationBuilder, OperationLike, WalkOrder, WalkResult},
+        r#type::{MemRefType, ShapedTypeLike},
+    },
     pass::PassManager,
     utility::parse_pass_pipeline,
 };
@@ -311,6 +317,7 @@ pub(crate) fn lower_with_format(
             &format!("builtin.module({BUFFERIZE})"),
         )
         .map_err(|_| MlirError::PassPipelineFailed)?;
+        one_thread_scalars(&context, &module)?;
         let fp8 = tensor_mma::define(&context, &module)?;
         lower_module(
             &context,
@@ -463,8 +470,7 @@ fn is_gpu_body(function: &HirFunction) -> bool {
 /// A `FollowsOperands` function joins the `@gpu` ones, but leniently: one the `linalg`
 /// path cannot take keeps its host body alone, which is no error.
 fn runs_on_gpu(function: &HirFunction) -> bool {
-    (is_gpu_body(function) || function.target == HirTarget::FollowsOperands)
-        && launches_every_op(function)
+    is_gpu_body(function) || function.target == HirTarget::FollowsOperands
 }
 
 /// Every `@gpu` function missing from `lowered`, with where it is declared.
@@ -481,14 +487,85 @@ fn refused_bodies(program: &HirProgram, lowered: &[(String, String)]) -> Vec<(St
         .collect()
 }
 
-/// Whether every operation in `function` has a parallel axis to launch over. An
-/// operation's rank is its broadcast result's, so a rank-0 one needs every tensor
-/// operand to be rank 0, and those come from the parameters: a body with no rank-0
-/// tensor parameter or result computes nothing on the host.
-fn launches_every_op(function: &HirFunction) -> bool {
-    std::iter::once(&function.return_type)
-        .chain(function.params.iter().map(|param| read_type(&param.ty)))
-        .all(|ty| !matches!(ty, HirType::Tensor { shape, .. } if shape.is_empty()))
+/// Put each `linalg` operation writing a rank-0 buffer in a loop of one iteration. Such an
+/// operation has no parallel axis, so the GPU mapping would leave it in the launcher, where
+/// the host would compute it against device buffers. The loop maps to a single thread, which
+/// computes it in the host's order. Runs on the bufferized module.
+fn one_thread_scalars(context: &Context, module: &Module<'_>) -> Result<(), MlirError> {
+    let mut found = Vec::new();
+    module.as_operation().walk(WalkOrder::PreOrder, |op| {
+        if writes_scalar(op) {
+            found.push(op.to_raw());
+        }
+        WalkResult::Advance
+    });
+    let index = Type::index(context);
+    for raw in found {
+        // SAFETY: `raw` is a live operation of `module`, which the caller holds.
+        let op = unsafe { OperationRef::from_raw(raw) };
+        let location = op.location();
+        let block = op.block().ok_or(MlirError::ModuleVerificationFailed)?;
+        let constant = |value| {
+            arith::constant(
+                context,
+                IntegerAttribute::new(index, value).into(),
+                location,
+            )
+        };
+        let zero = block
+            .insert_operation_before(op, constant(0))
+            .result(0)?
+            .into();
+        let one = block
+            .insert_operation_before(op, constant(1))
+            .result(0)?
+            .into();
+        let body = Block::new(&[(index, location)]);
+        let end = body
+            .append_operation(OperationBuilder::new("scf.reduce", location).build()?)
+            .to_raw();
+        let region = Region::new();
+        region.append_block(body);
+        let parallel = OperationBuilder::new("scf.parallel", location)
+            .add_operands(&[zero, one, one])
+            .add_attributes(&[(
+                Identifier::new(context, "operandSegmentSizes"),
+                DenseI32ArrayAttribute::new(context, &[1, 1, 1, 0]).into(),
+            )])
+            .add_regions([region])
+            .build()?;
+        block.insert_operation_before(op, parallel);
+        // SAFETY: both are live; `raw` leaves its block for the loop's, ahead of its end.
+        unsafe { mlir_sys::mlirOperationMoveBefore(raw, end) };
+    }
+    Ok(())
+}
+
+/// Whether `op` is a `linalg` operation outside any parallel loop whose output is a rank-0
+/// buffer.
+fn writes_scalar(op: OperationRef<'_, '_>) -> bool {
+    let named = |op: OperationRef<'_, '_>, prefix: &str| {
+        op.name()
+            .as_string_ref()
+            .as_str()
+            .is_ok_and(|name| name.starts_with(prefix))
+    };
+    if !named(op, "linalg.") || op.operand_count() == 0 {
+        return false;
+    }
+    let scalar = op
+        .operand(op.operand_count() - 1)
+        .ok()
+        .and_then(|output| MemRefType::try_from(output.r#type()).ok())
+        .is_some_and(|output| output.rank() == 0);
+    let mut parent = op.parent_operation();
+    while let Some(outer) = parent {
+        if named(outer, "scf.parallel") || named(outer, "scf.forall") || named(outer, "linalg.") {
+            return false;
+        }
+        parent = outer.parent_operation();
+    }
+    scalar
 }
 
 /// The CPU pipeline past bufferization, with its middle swapped: instead of sequential
@@ -614,13 +691,6 @@ mod tests {
 
     fn matmul() -> HirProgram {
         on_gpu(host_matmul())
-    }
-
-    fn refused(program: &HirProgram) -> Vec<(String, Span)> {
-        match lower_for_gpu(program, &nvidia(), crate::Overflow::Checked) {
-            Err(MlirError::GpuBodiesNotLowered(functions)) => functions,
-            other => panic!("expected the `@gpu` body refused, got {other:?}"),
-        }
     }
 
     /// The host side is the launch and nothing of the computation: the arithmetic
@@ -976,13 +1046,12 @@ mod tests {
     }
 
     #[test]
-    fn a_rank_zero_body_is_refused() {
-        // No parallel axis, so no kernel: the host would compute it against device
-        // buffers, which `@gpu` forbids.
-        let program = element_wise(&[]);
-        let functions = refused(&program);
-        assert_eq!(functions.len(), 1, "{functions:?}");
-        assert_eq!(functions[0].0, "f");
+    fn a_rank_zero_body_launches_one_thread() {
+        // No parallel axis of its own: the operation runs in a loop of one iteration, so the
+        // launcher computes nothing against the device buffers itself.
+        let bodies = lower_for_gpu(&element_wise(&[]), &nvidia(), crate::Overflow::Checked)
+            .expect("a rank-0 `@gpu` body lowers");
+        assert_is_a_launcher(&bodies.llvm_ir);
     }
 
     #[test]

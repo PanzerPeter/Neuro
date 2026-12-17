@@ -130,7 +130,9 @@ binding every argument that is not a place to a `$kernel_arg<i>` (`kernel_call_b
 `thread_id.x` / `block_id.z` lower to a `u64` `HirExprKind::GridPosition` (`expressions/grid.rs`) unless a
 local of that name shadows it. `val t = thread_id` (or `= u` for another such local) lowers to an
 empty statement and records `t` in `grid_aliases` with its scope depth (`grid_binding`), so `t.x`
-is the same `GridPosition`; a later local of that name in that scope, or a deeper one, hides it. A kernel call inside a `@grad` body is refused like a `@gpu` one.
+is the same `GridPosition`; a later local of that name in that scope, or a deeper one, hides it. Any other
+whole read is a value (`whole_grid_position`): a `(u64, u64, u64)` `TupleLiteral` of the three axes, and
+`.x` / `.y` / `.z` on such a tuple in a kernel body is a `TupleIndex` (`grid_axis`). A kernel call inside a `@grad` body is refused like a `@gpu` one.
 In a kernel body, `out.partition(closure)` on a `&mut Tensor` lowers to
 `HirExprKind::KernelPartition` (`lower_kernel_partition`): the closure's body is lowered in place
 over `base: u64` and `slice: &mut [T]` locals with the loop stack cleared, and nothing is lifted.
@@ -721,9 +723,11 @@ A slice's positions become parameters checked where the call evaluates them:
 `{ val __position = p; if !((p as u64) < extent) { panic("tensor index out of bounds") } __position }`,
 the host's own guard and message, so a body never reads an unchecked position. A traversal's
 function value is passed as a last parameter, `__callee`, which is how a host body calls it; a
-closure literal whose captures are all scalars also stays in the body with its captures as extra
-parameters named after them, which is where the literal loads them from and how a GPU body calls
-it. Any other function (one reached through a local) is read from `__callee` in the body too. A
+closure literal also stays in the body when every capture can be handed to it (`capture_params`): a
+scalar as an extra parameter named after it, a tensor of static shape borrowed like an operand, and a
+struct, tuple, array or newtype of scalars as one parameter per scalar leaf named by its path (`p.x`,
+`t.0`), which no identifier can be. A borrowed capture is read at its referent type. That is where the
+literal loads them from and how a GPU body calls it. Any other function (one reached through a local) is read from `__callee` in the body too. A
 `.reduce` whose accumulator is no scalar is not outlined: it becomes the loop it is,
 `{ val __receiver = r; mut __acc = init; val __callee = f; for each position in row-major order
 { __acc = __callee(__acc, __receiver[...]) }; __acc }`. A compound assignment `place OP= v`

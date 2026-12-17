@@ -4,7 +4,7 @@
 use super::{
     BodyEmitter, DIVIDE_BY_ZERO, Failure, INDEX_OUT_OF_BOUNDS, Lowered, OVERFLOW, RANGE_STEP,
     REMAINDER_BY_ZERO, Refused, SHIFT_OVERFLOW, STATUS, int_like_width, int_width, is_float,
-    is_unsigned, scalar_type, signed_bits, value_type,
+    is_half, is_unsigned, scalar_type, signed_bits, value_type,
 };
 use crate::guards::{Guard, GuardKind, Overflow, SITE_BITS_MARK, STATUS_BITS};
 use ast_types::{BinaryOp, UnaryOp};
@@ -286,6 +286,7 @@ impl BodyEmitter<'_> {
     /// conversion turns into a call into the vendor's device math library, `sign`'s two
     /// compares, as the LLVM backend writes it, `abs`'s cleared sign bit, which is `fabs`
     /// exactly, or `clamp`'s NaN-propagating `maximumf` then `minimumf`.
+    /// A half-precision value computes in `f32` and rounds back once, as the host does.
     pub(super) fn math(
         &mut self,
         op: HirMathOp,
@@ -294,10 +295,34 @@ impl BodyEmitter<'_> {
         expr: &HirExpr,
         exit: &str,
     ) -> Lowered<String> {
-        let Some(mlir) = scalar_type(&expr.ty).filter(|_| is_float(&expr.ty)) else {
+        let Some(own) = scalar_type(&expr.ty).filter(|_| is_float(&expr.ty)) else {
             return Err(Refused::new(expr.span, "a math function on a non-float"));
         };
-        let value = self.expr(operand, exit)?;
+        if !is_half(&expr.ty) {
+            return self.math_in(op, operand, args, (own, None), expr, exit);
+        }
+        let value = self.math_in(op, operand, args, ("f32", Some(own)), expr, exit)?;
+        Ok(self.assign(&format!("arith.truncf {value} : f32 to {own}")))
+    }
+
+    /// [`Self::math`] computed in `mlir`, each operand widened from `half` when it is one.
+    fn math_in(
+        &mut self,
+        op: HirMathOp,
+        operand: &HirExpr,
+        args: &[HirExpr],
+        (mlir, half): (&'static str, Option<&'static str>),
+        expr: &HirExpr,
+        exit: &str,
+    ) -> Lowered<String> {
+        let widened = |emitter: &mut Self, value: &HirExpr| -> Lowered<String> {
+            let raw = emitter.expr(value, exit)?;
+            Ok(match half {
+                Some(half) => emitter.assign(&format!("arith.extf {raw} : {half} to f32")),
+                None => raw,
+            })
+        };
+        let value = widened(self, operand)?;
         let name = match op {
             // A tensor's NaN mask; a scalar's NaN test is a method call, not this node.
             HirMathOp::IsNan => return Err(Refused::new(expr.span, "a mask")),
@@ -322,14 +347,14 @@ impl BodyEmitter<'_> {
                 let [exponent] = args else {
                     return Err(Refused::new(expr.span, "a `.pow` without one exponent"));
                 };
-                let power = self.expr(exponent, exit)?;
+                let power = widened(self, exponent)?;
                 return Ok(self.assign(&format!("math.powf {value}, {power} : {mlir}")));
             }
             HirMathOp::Clamp => {
                 let [lo, hi] = args else {
                     return Err(Refused::new(expr.span, "a `.clamp` without two bounds"));
                 };
-                let (lo, hi) = (self.expr(lo, exit)?, self.expr(hi, exit)?);
+                let (lo, hi) = (widened(self, lo)?, widened(self, hi)?);
                 let raised = self.assign(&format!("arith.maximumf {value}, {lo} : {mlir}"));
                 return Ok(self.assign(&format!("arith.minimumf {raised}, {hi} : {mlir}")));
             }
@@ -398,8 +423,23 @@ impl BodyEmitter<'_> {
                 format!("arith.extui {source} : i1 to {to}")
             }
             (None, None) if is_float(from_ty) && is_float(target) => {
-                let convert = if from == "f32" { "extf" } else { "truncf" };
-                format!("arith.{convert} {source} : {from} to {to}")
+                let width = |ty: &str| match ty {
+                    "f64" => 64,
+                    "f32" => 32,
+                    _ => 16,
+                };
+                if width(from) == width(to) {
+                    // `f16` and `bf16`: widened exactly, then rounded once.
+                    let wide = self.assign(&format!("arith.extf {source} : {from} to f32"));
+                    format!("arith.truncf {wide} : f32 to {to}")
+                } else {
+                    let convert = if width(from) < width(to) {
+                        "extf"
+                    } else {
+                        "truncf"
+                    };
+                    format!("arith.{convert} {source} : {from} to {to}")
+                }
             }
             _ => return Err(Refused::new(value.span, "this cast")),
         };

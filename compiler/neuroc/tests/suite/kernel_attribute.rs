@@ -192,18 +192,18 @@ fn off_linux_a_kernel_is_a_compile_error() {
 #[test]
 fn a_body_the_gpu_path_cannot_lower_is_refused_at_the_construct() {
     let test = CompileTest::new();
-    let text = "func twice(x: f32) -> f32 {\n    x * 2.0\n}\n@kernel(threads: [4])\nfunc k(a: Tensor<f32, [4]>, out: KernelOut<Tensor<f32, [4]>>) {\n    val i = thread_id.x\n    unsafe { out[i] = twice(a[i]) }\n}\nfunc main() -> i32 { return 0 }\n";
+    let text = "func fact(x: f32) -> f32 {\n    if x > 1.0 { x * fact(x - 1.0) } else { 1.0 }\n}\n@kernel(threads: [4])\nfunc k(a: Tensor<f32, [4]>, out: KernelOut<Tensor<f32, [4]>>) {\n    val i = thread_id.x\n    unsafe { out[i] = fact(a[i]) }\n}\nfunc main() -> i32 { return 0 }\n";
     let source = test.write_source("call_in_kernel.nr", text);
     let compiled = test
         .compile(&source)
-        .expect_err("a kernel body cannot call a host function");
+        .expect_err("a kernel body cannot recurse");
     let checked = test
         .check("call_in_kernel.nr", text)
         .expect_err("`check` should refuse what `compile` refuses");
     for error in [compiled, checked] {
         assert!(
-            error.contains("`@kernel` function 'k' cannot lower a function call to the GPU")
-                && error.contains("call_in_kernel.nr:7:23"),
+            error.contains("`@kernel` function 'k' cannot lower a recursive call")
+                && error.contains("call_in_kernel.nr:2:22"),
             "{error}"
         );
     }
@@ -434,7 +434,7 @@ fn kernel_against_host(body: &str) -> String {
 
 /// Compiles `source` at `-O level` and runs it, or `None` where no GPU is usable.
 #[cfg(target_os = "linux")]
-fn run_at(
+pub(crate) fn run_at(
     test: &CompileTest,
     name: &str,
     source: &str,

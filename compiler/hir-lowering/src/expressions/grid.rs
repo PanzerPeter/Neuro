@@ -29,9 +29,39 @@ impl Lowerer {
         })
     }
 
+    /// `thread_id` or `block_id` read whole, as the value it is: a tuple of its three axes,
+    /// each a `u64`, which a `.x` on it reads by position (`grid_axis`).
+    pub(crate) fn whole_grid_position(&self, name: &str, span: Span) -> HirExpr {
+        let of = self.grid_named(name).unwrap_or(HirGridIndex::Thread);
+        let elements = (0..GRID_AXES.len() as u8)
+            .map(|axis| HirExpr::new(HirExprKind::GridPosition { of, axis }, HirType::U64, span))
+            .collect();
+        HirExpr::new(
+            HirExprKind::TupleLiteral { elements },
+            HirType::Tuple(vec![HirType::U64; GRID_AXES.len()]),
+            span,
+        )
+    }
+
+    /// The axis `.x`, `.y` or `.z` reads off a grid position held as a value. The checker
+    /// gives a tuple no named field, so a kernel body's `(u64, u64, u64)` with one is a
+    /// position.
+    pub(crate) fn grid_axis(&self, ty: &HirType, field: &str) -> Option<usize> {
+        let HirType::Tuple(parts) = ty.referent() else {
+            return None;
+        };
+        if !self.in_kernel
+            || parts.len() != GRID_AXES.len()
+            || parts.iter().any(|p| *p != HirType::U64)
+        {
+            return None;
+        }
+        GRID_AXES.iter().position(|axis| *axis == field)
+    }
+
     /// The grid position `name` names in a kernel body: `thread_id` or `block_id` where no
     /// local hides it, or a local bound to one whole.
-    fn grid_named(&self, name: &str) -> Option<HirGridIndex> {
+    pub(crate) fn grid_named(&self, name: &str) -> Option<HirGridIndex> {
         if !self.in_kernel {
             return None;
         }

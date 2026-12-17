@@ -356,6 +356,9 @@ impl TypeChecker {
         if matches!(obj_ty, Type::Unknown) {
             return Some(Type::Unknown);
         }
+        if matches!(obj_ty.referent(), Type::GridPosition) {
+            return Some(self.check_grid_axis(field));
+        }
 
         // A field is read through every borrow, as a method receiver is: `r.field` on
         // `r: &Struct` and on `rr: & &Struct` both read the referent's field.

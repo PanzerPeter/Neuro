@@ -64,7 +64,7 @@ mod result_shape;
 mod rewrite;
 use classify::{
     arithmetic, computed_tensor, index_is_checked, is_place, mask_tensor, operator_node, readable,
-    scalar, scalar_captures, walked_tensor,
+    scalar, walked_tensor,
 };
 use operands::{checked_position, lend, lend_out, mutable_borrow};
 use result_shape::result_extents;
@@ -76,10 +76,25 @@ const INDEX_AXIS_MAX: u64 = i32::MAX as u64;
 /// appended to `items`: `FollowsOperands` in a program that moves a tensor to a device,
 /// `HostOperation` in one that does not.
 pub(crate) fn outline(items: &mut Vec<HirItem>, target: HirTarget) {
+    // Each struct's fields, which a traversal's struct capture is handed by.
+    let structs = items
+        .iter()
+        .filter_map(|item| match item {
+            HirItem::Struct(def) => Some((
+                def.name.clone(),
+                def.fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty.clone()))
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect();
     let mut outliner = Outliner {
         functions: Vec::new(),
         target,
         temporaries: 0,
+        structs,
     };
     for item in items.iter_mut() {
         match item {
@@ -105,6 +120,8 @@ struct Outliner {
     target: HirTarget,
     /// Counts the temporaries bound for a checked index's object, so each has its own name.
     temporaries: usize,
+    /// Each struct's fields in declaration order.
+    structs: std::collections::HashMap<String, Vec<(String, HirType)>>,
 }
 
 impl Outliner {
@@ -352,7 +369,11 @@ impl Outliner {
             return false;
         }
         let captures = match &callee.kind {
-            HirExprKind::Closure { captures, .. } if scalar_captures(captures) => {
+            HirExprKind::Closure { captures, .. }
+                if captures
+                    .iter()
+                    .all(|capture| self.capture_params(capture, callee.span).is_some()) =>
+            {
                 Some(captures.clone())
             }
             _ => None,
@@ -772,16 +793,14 @@ impl Outliner {
             .collect();
         let mut args = operands;
         for capture in captures {
-            params.push(HirParam {
-                name: capture.name.clone(),
-                ty: capture.ty.clone(),
-                span,
-            });
-            args.push(HirExpr::new(
-                HirExprKind::Variable(capture.name.clone()),
-                capture.ty.clone(),
-                span,
-            ));
+            for (name, arg) in self.capture_params(capture, span).unwrap_or_default() {
+                params.push(HirParam {
+                    name,
+                    ty: arg.ty.clone(),
+                    span,
+                });
+                args.push(arg);
+            }
         }
         if let Some(callee) = callee {
             params.push(HirParam {
@@ -816,6 +835,93 @@ impl Outliner {
             ret,
             span,
         )
+    }
+}
+
+impl Outliner {
+    /// The parameters a traversal's closure capture reaches a device body through, with the
+    /// argument each is passed: a scalar as itself, a tensor of static shape borrowed (the
+    /// call stages it on the device like an operand), and a struct, tuple or array of
+    /// scalars as one scalar per leaf, named by its path (`p.x`, `t.0`, `a.3`), which no
+    /// identifier can be. `None` for a capture no device body can be handed.
+    fn capture_params(&self, capture: &HirCapture, span: Span) -> Option<Vec<(String, HirExpr)>> {
+        // A borrowed capture's type is the closure's reference; the variable holds the value.
+        let ty = if capture.borrowed {
+            capture.ty.referent().clone()
+        } else {
+            capture.ty.clone()
+        };
+        let read = HirExpr::new(
+            HirExprKind::Variable(capture.name.clone()),
+            ty.clone(),
+            span,
+        );
+        if let HirType::Tensor { shape, .. } = ty.referent() {
+            if shape.iter().any(Option::is_none) {
+                return None;
+            }
+            let lent = match ty {
+                HirType::Reference { .. } => read,
+                _ => lend(read),
+            };
+            return Some(vec![(capture.name.clone(), lent)]);
+        }
+        let mut leaves = Vec::new();
+        self.leaf_params(&capture.name, read, &mut leaves)
+            .then_some(leaves)
+    }
+
+    /// Push one `(path, read)` per scalar leaf of `read`, a value of a struct, tuple, array or
+    /// newtype type; whether every leaf was a scalar.
+    fn leaf_params(&self, path: &str, read: HirExpr, leaves: &mut Vec<(String, HirExpr)>) -> bool {
+        let span = read.span;
+        let ty = read.ty.referent().clone();
+        if scalar(&ty) {
+            leaves.push((path.to_string(), read));
+            return true;
+        }
+        let part = |kind, ty: &HirType| HirExpr::new(kind, ty.clone(), span);
+        match &ty {
+            HirType::Newtype { inner, .. } => {
+                let object = Box::new(read);
+                self.leaf_params(
+                    path,
+                    part(HirExprKind::NewtypeAccess { object }, inner),
+                    leaves,
+                )
+            }
+            HirType::Tuple(parts) => parts.iter().enumerate().all(|(index, ty)| {
+                let object = Box::new(read.clone());
+                let kind = HirExprKind::TupleIndex { object, index };
+                self.leaf_params(&format!("{path}.{index}"), part(kind, ty), leaves)
+            }),
+            HirType::Struct(name) => {
+                let Some(fields) = self.structs.get(name) else {
+                    return false;
+                };
+                fields.iter().all(|(field, ty)| {
+                    let object = Box::new(read.clone());
+                    let kind = HirExprKind::FieldAccess {
+                        object,
+                        field: field.clone(),
+                    };
+                    self.leaf_params(&format!("{path}.{field}"), part(kind, ty), leaves)
+                })
+            }
+            HirType::Array { element, size } => (0..*size).all(|index| {
+                let position = HirExpr::new(
+                    HirExprKind::Literal(Literal::Integer(index as i128, None)),
+                    HirType::U64,
+                    span,
+                );
+                let kind = HirExprKind::Index {
+                    object: Box::new(read.clone()),
+                    index: Box::new(position),
+                };
+                self.leaf_params(&format!("{path}.{index}"), part(kind, element), leaves)
+            }),
+            _ => false,
+        }
     }
 }
 

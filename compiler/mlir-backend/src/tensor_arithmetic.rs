@@ -936,7 +936,7 @@ pub(crate) fn indexing_maps<'c>(
 /// The affine map for one operand: the result's dimensions on the left, and on
 /// the right the operand's own index per axis: a dimension where it walks that
 /// axis, `0` where it is stretched, and nothing at all when it is a scalar.
-fn affine_map(rank: usize, axes: &OperandAxes) -> String {
+pub(crate) fn affine_map(rank: usize, axes: &OperandAxes) -> String {
     let dimensions = (0..rank)
         .map(|axis| format!("d{axis}"))
         .collect::<Vec<_>>()

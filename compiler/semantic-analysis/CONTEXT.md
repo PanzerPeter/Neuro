@@ -156,12 +156,14 @@ module per declaration kind beside it. `tests/` is split by subject.
   `$kernel_arg<i>` of its parameter's written type, and lowering rewrites the call the same way.
   `check_function` sets `in_kernel` for a `@kernel` body, where `thread_id` and `block_id` not
   shadowed by a local read as `u64` through `.x` / `.y` / `.z` (`check_grid_position`, called
-  first in field access). Read whole, either is `Type::GridPosition`, which only a `val`
-  without annotation may bind (`check_grid_binding`, before the initializer is checked) and
-  whose locals are read through the same fields; any other whole read is refused
-  (`refuse_whole_grid_name`). Anywhere else they are undefined names like any other. It also records the `KernelOut` parameters (`enter_kernel_outs`); the
+  first in field access). Read whole, either is a `Type::GridPosition` value: a `val`
+  without annotation binds it as an alias (`check_grid_binding`, before the initializer is
+  checked), and anywhere else it goes where a value goes (a `mut` local, an `if`, a tuple). A
+  field on one is read by `check_grid_axis`, which refuses any axis but `x`, `y` and `z`. Anywhere else they are undefined names like any other. It also records the `KernelOut` parameters (`enter_kernel_outs`); the
   identifier arm refuses any read of one (`check_kernel_out_read`) except as the object of an
-  index, which `check_index_base` marks, and `settle_captures` refuses a closure capturing one.
+  index, which `check_index_base` marks, or an output argument to another kernel, which
+  `borrow_kernel_inputs` records in `passed_kernel_outs` (the callee writes the caller's
+  elements from the caller's thread); `settle_captures` refuses a closure capturing one.
   That index, read or written (`val x = out[i]`, `out[i] = v`, `out[i] += v`), is refused outside
   an `unsafe` block (`check_kernel_out_index`, called from `check_index_base`; the `Unsafe` arm
   counts the enclosing blocks in `unsafe_depth`).

@@ -109,23 +109,24 @@ fn a_gpu_index_the_machine_lacks_is_refused() {
 }
 
 /// Host code cannot dereference device memory, so a tensor operation with no device form
-/// checks where its operand lives and names the way out, at the operation. A traversal whose
-/// function builds a tuple has none on any build; off Linux the operators,
-/// reductions, slices and traversals have none either. `device_operations.rs`
-/// covers the operations that do run on the device.
+/// checks where its operand lives and names the way out, at the operation. On Linux every
+/// such operation runs on the GPU or copies its operand to the host first;
+/// off Linux the operators, reductions, slices and traversals have no device form.
+/// `device_operations.rs` covers the operations that do run on the device.
 #[cfg(unix)]
 #[test]
 fn host_code_refuses_a_device_tensor_at_the_operation() {
     // Each operation's tensor operand starts in column 13, after `    val r = `.
-    let mut operations = vec!["val r = g.map(|v: f32| -> f32 { (v, 1.0f32).0 })"];
-    if !cfg!(target_os = "linux") {
-        operations.extend([
+    let operations: &[&str] = if cfg!(target_os = "linux") {
+        &[]
+    } else {
+        &[
             "val r = g.map(|v: f32| v * 2.0f32)",
             "val r = g[0..2]",
             "val r = g.sum()",
             "val r = &g + &g",
-        ]);
-    }
+        ]
+    };
     for operation in operations {
         let source = format!(
             "func main() -> i32 {{\n    val g = Tensor::<f32, [4]>::ones().to(Device::GPU(0))\n    println(\"before\")\n    {operation}\n    return 0\n}}\n"

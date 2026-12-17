@@ -61,7 +61,9 @@ Both `check_file` and `compile_file` run the same front half, so neither can ski
    or with a tensor operation lowering outlined to follow its operands (`FollowsOperands`), also
    goes through `mlir_backend::lower_for_gpu` for the `--gpu-arch` chip, and those bodies
    are a second `ExternalBodies` with `BodyMemory::Device`. `check` lowers for the default on
-   Linux: which bodies qualify does not depend on the vendor.
+   Linux: which bodies qualify does not depend on the vendor. A `FollowsOperands` function
+   with a function-typed parameter that got no device body (a traversal through a local
+   closure) is a warning at the function: on a device tensor it runs on the host after a copy.
    A `@gpu` body that cannot become a kernel is rendered at its function
    (`GpuBodiesNotLowered`) and stops the compile, `fallback: true` or not. A `@kernel` function
    goes through the same call; a body construct it cannot lower is rendered at the construct

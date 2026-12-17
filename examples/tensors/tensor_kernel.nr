@@ -8,8 +8,8 @@
 // `bool`s by value. The call borrows every tensor, so pass an input as `a` and an output as
 // `&mut r`. An output is only ever indexed, inside `unsafe { }`, because the compiler
 // cannot prove that no other thread writes that element. The body may use locals,
-// arithmetic, casts, control flow and tensor elements, but not function calls. A kernel
-// needs a GPU and a Linux `neuroc`.
+// arithmetic, casts, control flow and tensor elements, and call functions
+// (`kernel_device_functions.nr`). A kernel needs a GPU and a Linux `neuroc`.
 
 // One thread per output element: add, then clamp at zero.
 
