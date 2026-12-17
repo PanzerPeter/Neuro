@@ -10,11 +10,7 @@ use crate::{
     tensor_mma::{self, MatrixUnits},
 };
 
-use std::{
-    ffi::CString,
-    path::{Path, PathBuf},
-    sync::Once,
-};
+use std::{ffi::CString, path::Path, sync::Once};
 
 use melior::{
     Context,
@@ -394,7 +390,7 @@ fn device_toolkit(target: &GpuTarget) -> Result<tempfile::TempDir, MlirError> {
         let rocm = ["ROCM_PATH", "ROCM_ROOT", "ROCM_HOME"]
             .into_iter()
             .find_map(std::env::var_os)
-            .map_or_else(|| PathBuf::from("/opt/rocm"), PathBuf::from)
+            .map_or_else(|| "/opt/rocm".into(), std::path::PathBuf::from)
             .join("llvm");
         if rocm.is_dir() {
             std::os::unix::fs::symlink(rocm, dir.path().join("llvm")).map_err(unwritten)?;

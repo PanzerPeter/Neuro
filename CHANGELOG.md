@@ -13,6 +13,22 @@ means.
 
 ---
 
+## [6.0.1] - 2026-12-17
+
+### Changed
+
+- CI runs the test suite with `cargo-nextest`, one process per test across every core. The suite
+  is dominated by tests that compile and link a program each, so this shortens the slowest leg.
+  Doctests still run under `cargo test --doc`.
+
+### Fixed
+
+- The Windows and macOS builds compile without warnings. GPU test helpers used only by Linux or
+  Unix tests no longer show as dead code there, and `mlir-backend` drops an import only its Unix
+  path needed.
+
+---
+
 ## [6.0.0] - 2026-12-17
 
 Phase 5, language and backend completion, is complete. MLIR is the only tensor backend, and the

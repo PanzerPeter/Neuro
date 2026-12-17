@@ -8,6 +8,9 @@
 // that fully too: the transfer's own diagnostic, raised at the transfer rather than at
 // startup. `CUDA_VISIBLE_DEVICES` hides every device to pin that diagnostic anywhere.
 
+// Helpers serve tests gated to Linux or Unix, so other targets see them unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::process::{Command, Output};
 
 use crate::compile_harness::CompileTest;

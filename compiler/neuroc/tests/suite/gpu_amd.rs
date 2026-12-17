@@ -7,6 +7,9 @@
 // object runs `$ROCM_PATH/llvm/bin/ld.lld`, and ROCm's is stock LLVM lld, so the tests point
 // `ROCM_PATH` at a directory holding a link to the `ld.lld` on `PATH`.
 
+// Helpers serve tests gated to Linux or Unix, so other targets see them unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::process::{Command, Output};
 
 use crate::compile_harness::CompileTest;

@@ -138,10 +138,18 @@ jobs:
       - name: Install NumPy for the DLPack differential harness
         run: python -m pip install --upgrade "numpy>=2.1" ml_dtypes
 
+      # nextest runs every test in its own process across all cores, and the suite is
+      # dominated by tests that each compile and link a program. Doctests stay on
+      # `cargo test`, which nextest does not run.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+
       # Not --all-targets: it skips doctests and builds the bench binary, which the
       # benchmark job and Clippy already cover.
       - name: Run Tests
-        run: cargo test --workspace --lib --bins --tests
+        run: cargo nextest run --workspace --lib --bins --tests --no-fail-fast
 
       # Doctests are not OS-specific, and each one links its own binary.
       - name: Run Doctests

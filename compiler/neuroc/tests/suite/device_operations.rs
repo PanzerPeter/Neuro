@@ -6,6 +6,9 @@
 // Only a machine with an NVIDIA GPU runs a transfer to the end. CI has none, so each test
 // that needs one also accepts the transfer's own diagnostic, as `device_management.rs` does.
 
+// Helpers serve tests gated to Linux or Unix, so other targets see them unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::process::{Command, Output};
 
 use crate::compile_harness::CompileTest;

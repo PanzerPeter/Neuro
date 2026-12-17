@@ -6,6 +6,9 @@
 // in CI. Running needs a GPU at or above the chip compiled for; a machine without one stops at
 // the runtime's own diagnostic, and those tests return there.
 
+// Helpers serve tests gated to Linux or Unix, so other targets see them unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::{
     path::PathBuf,
     process::{Command, Output},

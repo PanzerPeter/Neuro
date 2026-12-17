@@ -6,6 +6,9 @@
 // hint naming the conversion. A conversion into FP8 rounds once, to nearest with ties to
 // even; `f8e4m3` saturates at 448 and `f8e5m2` overflows to infinity.
 
+// Helpers serve tests gated to Linux or Unix, so other targets see them unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::process::{Command, Output};
 
 use crate::compile_harness::{CompileTest, assert_check_error, stdout_of};
