@@ -4,7 +4,7 @@
 //! differences by the `grad_differential` target. These pin the driver's side: an
 //! annotated function still compiles and runs as its primal, its derivative is emitted as
 //! a real symbol, and a body the transform refuses is a located diagnostic.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, run};
 use std::process::Command;
 
 const LOSS: &str = r#"
@@ -364,6 +364,59 @@ func main() -> i32 {
         .compile_and_run("grad_wrt.nr", source)
         .expect("compile/run failed");
     assert_eq!(exit, 23);
+}
+
+#[test]
+fn a_grad_method_called_by_path_runs_its_derivative_like_the_method_call() {
+    // BUG-180: `Obj::loss(&o, ...)` took its receiver as the first argument, so
+    // `.backward()` found no `@grad` call and refused the loss.
+    let shared = r#"
+struct Obj { k: f32 }
+
+impl Obj {
+    @grad
+    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+        return Tensor::scalar((w * w).sum() * self.k)
+    }
+}
+
+func main() -> i32 {
+    val o = Obj { k: 1.0 }
+    mut w: Tensor<f32, [2]> = [1.0, 2.0]
+    val l = Obj::loss(&o, &mut w)
+    l.backward()
+    val g = w.grad()
+    g[1] as i32
+}
+"#;
+    assert_eq!(run("grad_path_method.nr", shared), 4);
+
+    let through_receiver = r#"
+struct Layer { export w: Tensor<f32, [2]> }
+
+struct Net { export layer: Layer }
+
+impl Net {
+    @grad(wrt: [self.layer.w, k])
+    func loss(&mut self, k: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+        val w = self.layer.w.clone()
+        return Tensor::scalar((w * k).sum())
+    }
+}
+
+func main() -> i32 {
+    mut net = Net { layer: Layer { w: [1.0, 2.0] } }
+    mut k: Tensor<f32, [2]> = [5.0, 6.0]
+    val l = Net::loss(&mut net, &mut k)
+    l.backward()
+    val w = net.layer.w.grad()
+    val g = k.grad()
+    assert(w[0] == 5.0f32 && w[1] == 6.0f32)
+    assert(g[0] == 1.0f32 && g[1] == 2.0f32)
+    l.sum() as i32
+}
+"#;
+    assert_eq!(run("grad_path_method_wrt.nr", through_receiver), 17);
 }
 
 #[test]

@@ -5,45 +5,6 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-182: a `@gpu` function with a dynamic-extent result is an internal compiler error
-
-- **Status**: open, confirmed
-- **Area**: `hir-lowering` (`items/mod.rs`, `result_extents` of a user function); `llvm-backend`
-  (`codegen/external_bodies.rs`); `mlir-backend` (`launches_every_op` in `gpu.rs` admits it)
-- **Severity**: moderate. Valid source stops with an internal error instead of compiling or
-  giving a diagnostic
-
-**Minimal repro**
-
-```neuro
-@gpu
-func twice(a: &Tensor<f32, [?, 3]>) -> Tensor<f32, [?, 3]> {
-    a * 2.0f32
-}
-
-func main() -> i32 {
-    val x = Tensor::<f32, [?, 3]>::ones(dims: [5u64]).to(Device::GPU(0))
-    val y = twice(&x).to(Device::CPU)
-    println("{y[4, 2]}")
-    return 0
-}
-```
-
-Expected: `2.0`, as the same function without `@gpu` prints. Observed: "internal compiler
-error: `twice` sizes its result from fewer extents than its dynamic axes need", with or
-without `fallback: true`.
-
-**Root cause**: `hir-lowering` fills a function's result extents only for outlined tensor
-operations, so a user `@gpu` function gets none. The GPU path admits the dynamic result, and the
-LLVM wrapper cannot size its out-parameter.
-
-**Workaround**: give the function a static shape, or drop `@gpu` and move the operand to the
-device (a device tensor's operations run on its GPU).
-
-**Fix sketch**: compute the result extents of a `@gpu` function from its tail expression as an
-outlined operation's are; where they cannot be computed, refuse the function with a located
-diagnostic.
-
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed
@@ -73,43 +34,6 @@ same way. Only an argument that a reference parameter takes is read as the borro
 
 **Fix sketch**: type `self` as the reference in a borrowing method's body, or reborrow it wherever
 a reference is expected, with the holder walk counting each such borrow.
-
-## BUG-180: `.backward()` is refused on a `@grad` method called by path
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (`type_checkers/backward.rs`, `grad_call_selection`);
-  `hir-lowering` (receiver position of the derivative call)
-- **Severity**: minor. A well-typed program fails to compile
-
-**Minimal repro**
-
-```neuro
-struct Obj { k: f32 }
-
-impl Obj {
-    @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-        return Tensor::scalar((w * w).sum() * self.k)
-    }
-}
-
-func main() -> i32 {
-    val o = Obj { k: 1.0 }
-    mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = Obj::loss(&o, &mut w)
-    l.backward()
-    val g = w.grad()
-    g[1] as i32
-}
-```
-
-Expected: exit code 4, which `o.loss(&mut w)` gives. Observed: `.backward()` needs `l` to be a
-`val` bound directly to the result of a `@grad` function call.
-
-**Workaround**: call it as a method.
-
-**Fix sketch**: give `grad_call_selection` a path-callee arm, and offset the parameter positions
-by the receiver in lowering.
 
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 

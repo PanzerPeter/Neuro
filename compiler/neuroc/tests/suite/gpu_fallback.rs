@@ -188,3 +188,55 @@ fn one_bare_gpu_function_still_aborts_before_main_without_a_gpu() {
     );
     assert!(output.stdout.is_empty(), "main must not run");
 }
+
+/// A `@gpu` function whose result has a dynamic axis, sized from the parameter the final
+/// expression walks it with, directly or through the `val` it returns (BUG-182).
+const DYNAMIC_RESULT: &str = r#"
+@gpu(fallback: true)
+func twice(a: &Tensor<f32, [?, 3]>) -> Tensor<f32, [?, 3]> {
+    a * 2.0f32
+}
+
+@gpu(fallback: true)
+func mix(a: &Tensor<f32, [?, 3]>, b: &Tensor<f32, [3, 2]>) -> Tensor<f32, [?, 2]> {
+    val m = a @ b + 1.0f32
+    m
+}
+
+func main() -> i32 {
+    val x = Tensor::<f32, [?, 3]>::ones(dims: [5u64])
+    val y = twice(&x)
+    val w = Tensor::<f32, [3, 2]>::ones()
+    val z = mix(&x, &w)
+    println("{y[4, 2]} {z[4, 1]}")
+    return 0
+}
+"#;
+
+#[test]
+fn a_dynamic_result_is_sized_from_the_parameter_its_final_expression_walks() {
+    let test = CompileTest::new();
+    let exe = test
+        .compile(&test.write_source("dynamic_result.nr", DYNAMIC_RESULT))
+        .expect("a dynamic `@gpu` result compiles");
+    for hide_devices in [false, true] {
+        let output = run(&exe, hide_devices);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "2.0 4.0\n"
+        );
+    }
+}
+
+#[test]
+fn a_dynamic_result_its_final_expression_does_not_size_is_refused_at_the_function() {
+    let source = DYNAMIC_RESULT.replacen("    m\n", "    m + 1.0f32\n", 1);
+    let error = crate::compile_harness::compile_rejected("unsized_result.nr", &source);
+    assert!(
+        error.contains("cannot size the result of `@gpu` function 'mix'"),
+        "{error}"
+    );
+    assert!(error.contains("unsized_result.nr:8:1"), "{error}");
+}

@@ -189,7 +189,8 @@ every block a statement opens; a `.backward()` hidden in a block nested in some 
 is not found and is then refused rather than left unchecked). A `val` bound directly to a
 `grad_functions` call whose name is in that set holds the borrow of each argument its
 `GradSelection` differentiates (a method call is resolved through `callee_key` on the receiver's
-static struct type and its parameters are read after the registered `self`; the receiver is held
+static struct type and its parameters are read after the registered `self`, and one called by
+path, `Type::method(&r, ...)`, takes its receiver as the first argument; the receiver is held
 too, by its root binding, when a `wrt:` path reaches through it, and is otherwise a constant
 borrowed for the call alone)
 (`hold_grad_call_borrows`: `attach_borrow` promotes a `&mut name`, `hold_reborrow` takes a

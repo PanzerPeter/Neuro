@@ -58,6 +58,8 @@ pub(crate) struct GradSelection {
     pub(crate) params: Vec<bool>,
     /// Whether a `wrt:` path reaches a tensor through the receiver.
     pub(crate) receiver: bool,
+    /// Whether the function takes a receiver, which a call by path passes first.
+    pub(crate) method: bool,
 }
 
 /// A `@grad` attribute's arguments.
@@ -308,13 +310,14 @@ impl TypeChecker {
             type_name,
             self_param: method.self_param.as_ref(),
         };
-        let selection = self.check_grad_signature(
+        let mut selection = self.check_grad_signature(
             &signature,
             params.get(1..).unwrap_or_default(),
             &ret,
             wrt,
             Some(&receiver),
         );
+        selection.method = method.self_param.is_some();
         self.grad_functions.insert(key, selection);
     }
 
@@ -398,6 +401,7 @@ impl TypeChecker {
                     .map(|ty| matches!(ty.referent(), Type::Tensor { .. }))
                     .collect(),
                 receiver: false,
+                method: false,
             },
             Some(wrt) => match self.wrt_selection(signature, params, wrt, receiver) {
                 Some(selection) => selection,
@@ -468,6 +472,7 @@ impl TypeChecker {
         let mut selection = GradSelection {
             params: vec![false; params.len()],
             receiver: false,
+            method: false,
         };
         let mut paths: Vec<String> = Vec::new();
         for entry in elements {

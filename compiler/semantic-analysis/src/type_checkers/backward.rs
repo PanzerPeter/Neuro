@@ -185,10 +185,22 @@ impl TypeChecker {
         };
 
         // `callee_key` resolves a method only through a receiver rooted at a binding, so a
-        // selected receiver always has a root to hold.
-        let receiver = match func.as_ref() {
-            Expr::FieldAccess { object, .. } if selection.receiver => Self::place_root_name(object),
-            _ => None,
+        // selected receiver always has a root to hold. A method called by path
+        // (`Obj::loss(&o, ...)`) takes its receiver as the first argument.
+        let (receiver, args) = match func.as_ref() {
+            Expr::FieldAccess { object, .. } if selection.receiver => {
+                (Self::place_root_name(object), &args[..])
+            }
+            Expr::Path { .. } if selection.method => {
+                let receiver = args.first().filter(|_| selection.receiver).and_then(|arg| {
+                    match borrow_target_of(arg) {
+                        Some((place, _)) => Some(place),
+                        None => Self::place_root_name(arg),
+                    }
+                });
+                (receiver, args.get(1..).unwrap_or_default())
+            }
+            _ => (None, &args[..]),
         };
         if let Some(root) = receiver {
             self.hold_place(holder, &root);
@@ -240,7 +252,7 @@ impl TypeChecker {
             // through a function value runs no derivative.
             Expr::Identifier(callee) if self.symbols.lookup(&callee.name).is_some() => return None,
             Expr::Identifier(callee) => callee.name.clone(),
-            Expr::FieldAccess { .. } => self.callee_key(func)?,
+            Expr::FieldAccess { .. } | Expr::Path { .. } => self.callee_key(func)?,
             _ => return None,
         };
         self.grad_functions.get(&key).cloned()

@@ -123,8 +123,8 @@ pub(super) fn report_type_errors(
     anyhow::anyhow!("{} type error(s) found", errors.len())
 }
 
-/// Render a lowering failure. The derivative transform's refusal and a shape check that
-/// fails at one instance are user-facing diagnostics with a location; every other variant
+/// Render a lowering failure. The derivative transform's refusal, an unsized `@gpu`
+/// result and a shape check that fails at one instance are user-facing diagnostics with a location; every other variant
 /// is a checker escape and has none.
 pub(super) fn report_lowering_error(
     sources: &SourceMap,
@@ -134,6 +134,10 @@ pub(super) fn report_lowering_error(
         hir_lowering::LoweringError::NotDifferentiable { span, .. } => {
             eprintln!("{}", render_diagnostic(sources, &error.to_string(), *span));
             anyhow::anyhow!("`@grad` function could not be differentiated")
+        }
+        hir_lowering::LoweringError::UnsizedGpuResult { span, .. } => {
+            eprintln!("{}", render_diagnostic(sources, &error.to_string(), *span));
+            anyhow::anyhow!("`@gpu` function result could not be sized")
         }
         hir_lowering::LoweringError::InstanceCheck { .. } => {
             report_instance_check(sources, error);

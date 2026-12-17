@@ -1034,6 +1034,14 @@ impl Lowerer {
             target,
         )?);
         self.pop_scope();
+        let result_extents = super::gpu_result_extents(
+            target,
+            &params,
+            &return_type,
+            &body,
+            &template.name.name,
+            template.span,
+        )?;
         params.extend(super::caller_location_param(
             &template.attributes,
             template.span,
@@ -1044,7 +1052,7 @@ impl Lowerer {
         self.const_types = saved_ct;
 
         Ok(HirFunction {
-            result_extents: Vec::new(),
+            result_extents,
             name: instance.mangled.clone(),
             params,
             return_type,

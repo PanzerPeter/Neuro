@@ -107,6 +107,13 @@ pub enum LoweringError {
         span: Span,
     },
 
+    /// A `@gpu` function's result has a dynamic axis its final expression does not take
+    /// from a parameter, so its wrapper cannot size the result before the kernel runs.
+    #[error(
+        "cannot size the result of `@gpu` function '{function}': each dynamic result axis must come from a parameter's axis through the function's final expression; give the result a static shape, or compute it in that final expression"
+    )]
+    UnsizedGpuResult { function: String, span: Span },
+
     /// An expression appeared in a position whose type the well-typed contract
     /// guarantees against (e.g. a `??` operator the checker rejects, or indexing a
     /// non-array). Carries a short description for diagnosis.

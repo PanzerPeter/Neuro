@@ -93,11 +93,13 @@ Operands are passed as written, so ownership does not change. A read-only operan
 
 ## Diagnostics
 
-`LoweringError` is an internal error, with two exceptions that carry a user-facing location. `NotDifferentiable` is the derivative transform's refusal:
+`LoweringError` is an internal error, with three exceptions that carry a user-facing location. `NotDifferentiable` is the derivative transform's refusal:
 
 ```text
 error: cannot differentiate <construct>, reached from `@grad` function '<f>'; ...
 ```
+
+`UnsizedGpuResult` refuses a `@gpu` function with a dynamic result axis that its final expression does not take from a parameter, since the result is allocated before the kernel runs.
 
 `InstanceCheck` is a shape rule a generic body can check only at a concrete instance (a reshape that changes the element count, a reduction over no elements). It is reported where the extents came from, with a note at the operation and the instance it failed in. `InstanceChecks` collects several of them.
 

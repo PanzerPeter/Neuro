@@ -1168,7 +1168,7 @@ A whole-tensor operation (tensor arithmetic, a reduction, a shape cast, a traver
 
 These are the limits a reader is most likely to hit. Each one is described in full in the section linked.
 
-- On a GPU tensor with a dynamic axis, compound assignment and `.map` / `.zip` / `.reduce` run on the host only, so they panic; every other operation runs on the device. A `@grad`, `@gpu` or `@kernel` signature cannot name a dynamic axis (see [Dynamic shapes](#dynamic-shapes)).
+- On a GPU tensor with a dynamic axis, compound assignment and `.map` / `.zip` / `.reduce` run on the host, after copying the tensor there; every other operation runs on the device. A `@grad`, `@gpu` or `@kernel` signature cannot name a dynamic axis (see [Dynamic shapes](#dynamic-shapes)), and a `@gpu` function's dynamic result must come from its parameters through its final expression.
 - There is no `.filter`; a mask and `.select` keep the shape instead (see [Comparisons and masks](#comparisons-and-masks)).
 - `@gpu` is not accepted on a method (see [Running on a GPU](#running-on-a-gpu-gpu)).
 

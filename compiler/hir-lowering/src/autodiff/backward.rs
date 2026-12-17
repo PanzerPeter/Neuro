@@ -227,6 +227,35 @@ impl Lowerer {
                 "`.backward()` on '{loss}', which was not bound to a call"
             )));
         };
+        // `Obj::loss(&o, &mut w)` runs the derivative `o.loss(&mut w)` would: a method
+        // called by path takes its receiver as the first argument.
+        let (callee, args) = match &callee.kind {
+            HirExprKind::Path { type_name, member } => match self
+                .impl_methods
+                .get(type_name)
+                .and_then(|methods| methods.get(member))
+                .and_then(|key| self.grad_params.get(key))
+            {
+                Some(grad) if grad.names.len() + 1 == args.len() => {
+                    // A receiver is a place: `&mut net` lends `net`.
+                    let receiver = match &args[0].kind {
+                        HirExprKind::Reference { operand, .. } => (**operand).clone(),
+                        _ => args[0].clone(),
+                    };
+                    let method = HirExprKind::FieldAccess {
+                        object: Box::new(receiver),
+                        field: member.clone(),
+                    };
+                    (
+                        HirExpr::new(method, init.ty.clone(), callee.span),
+                        args[1..].to_vec(),
+                    )
+                }
+                _ => ((**callee).clone(), args.clone()),
+            },
+            _ => ((**callee).clone(), args.clone()),
+        };
+        let callee = &callee;
         let key = self.grad_key(callee).ok_or_else(|| {
             malformed(format!(
                 "`.backward()` on '{loss}', which was not bound to a call of a function or method by name"
@@ -239,7 +268,6 @@ impl Lowerer {
         })?;
 
         let (loss_ty, mutable, decl_span) = (loss_ty.clone(), *mutable, *decl_span);
-        let args = args.clone();
         // A method's receiver, where the slots of the fields its `wrt:` names are.
         let receiver = match &callee.kind {
             HirExprKind::FieldAccess { object, .. } => Some((**object).clone()),

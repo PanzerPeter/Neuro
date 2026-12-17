@@ -27,7 +27,8 @@ deliberate duplicates of the checker's (the collection method surface, the `val-
 table, return-position `impl Trait` resolution), and a divergence between the two surfaces as a
 `LoweringError`, which is the point. Lowering assumes well-typedness: a shape the checker should
 have rejected is a `LoweringError`, never a panic. The exceptions are user-facing:
-`NotDifferentiable`, below, and `InstanceCheck`, a shape rule only an instance can check.
+`NotDifferentiable`, below, `UnsizedGpuResult`, a `@gpu` result its final expression does not
+size, and `InstanceCheck`, a shape rule only an instance can check.
 
 A registration pre-pass mirrors the checker's: struct field tables (plus the five derives'
 intent, in `copy_structs` / `clone_structs` / `partial_eq_structs` / `debug_structs` /
@@ -115,6 +116,11 @@ run its body on the host, which `@gpu` forbids.
 `@gpu` sets `HirFunction::target` to `HirTarget::Gpu` (`target_of`), or to `GpuOrHost` for
 `@gpu(fallback: true)`, on a concrete function and on every instance of a generic template
 alike. A call to a fallback function is refused in a `@grad` body like a bare one. Every function the transform generates is `Host`.
+A `@gpu` function with a dynamic result axis gets `result_extents` too (`gpu_result_extents`),
+read off its final expression by the outlined operations' `result_extents` with each parameter
+as the operand at its position; a final `t` is read through the `val t` it names. An axis that
+expression does not size is `UnsizedGpuResult` at the function, so the backend's wrapper always
+has an extent per dynamic axis.
 `@track_caller` appends one `HirParam` named `neuro_hir::CALLER_LOCATION_PARAM`, a `string`, to the
 function and to every instance of a template (`caller_location_param`), after its body is
 lowered, so nothing in the body names it. Calls are lowered with the visible arguments only; the
@@ -201,7 +207,8 @@ empties the Hessian slot), re-evaluating the argument or receiver, which the che
 or a `&mut` binding and held borrowed until here. So the derivative runs where the call ran and
 a call with no `.backward()` stays the primal. A method call pairs the same way: `grad_key`
 reads the `Type__method` key off the receiver's struct type, and the call becomes
-`<receiver>.__method__rev(<same args>)`. `grad_params` maps each lowered `@grad` name or method
+`<receiver>.__method__rev(<same args>)`. A method called by path (`Type::method(&r, ...)`) is
+first rewritten to that method call, its first argument, with the `&` peeled, as the receiver. `grad_params` maps each lowered `@grad` name or method
 key (concrete from `register_function` / `register_impl_methods`, instances from the
 monomorphization call site) to its `GradParams`: the parameter names, the bundle's field
 names, its `Wrt` (`Wrt::of` reads the checked attribute) and whether it takes second derivatives. `.grad()` lowers as a builtin returning a

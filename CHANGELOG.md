@@ -13,6 +13,32 @@ means.
 
 ---
 
+## [6.0.0] - 2026-12-17
+
+Phase 5, language and backend completion, is complete. MLIR is the only tensor backend, and the
+language has what a library written in Neuro needs: generic methods, closure capture modes,
+references in structs, tensors generic over their element type, named dynamic extents, complete
+patterns, impls for one instance or a subset of a generic type, operator traits as bounds, and
+`@kernel` bodies that run ordinary per-element code. A standard library written in Neuro reads
+and writes files and `.safetensors`, `@test` runs a file's tests, and each release ships a
+prebuilt Linux compiler. Phase 6, the neural network library, is next.
+
+### Fixed
+
+- A `@gpu` function whose result has a dynamic axis (`-> Tensor<f32, [?, 3]>`) stopped with an
+  internal compiler error. The result is now sized from the parameter its final expression walks
+  each dynamic axis with, directly or through the `val` it returns. A final expression that does
+  not show where an axis comes from is a compile error at the function (BUG-182).
+- `.backward()` on the loss of a `@grad` method called by path, `Obj::loss(&o, &mut w)`, was
+  refused as not bound to a `@grad` call. It now runs the same derivative as `o.loss(&mut w)`,
+  including the gradients a `wrt:` path writes through the receiver (BUG-180).
+
+### Documentation
+
+- The tensor reference no longer says compound assignment and `.map` / `.zip` / `.reduce` on a
+  GPU tensor with a dynamic axis panic: they run on the host, after copying the tensor there.
+- The Quick Roadmap marks Phase 5 complete and Phase 6 in progress.
+
 ## [5.84.1] - 2026-12-17
 
 ### Fixed

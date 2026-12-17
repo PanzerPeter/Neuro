@@ -67,7 +67,8 @@ use classify::{
     scalar, walked_tensor,
 };
 use operands::{checked_position, lend, lend_out, mutable_borrow};
-use result_shape::result_extents;
+use result_shape::outlined_operand;
+pub(crate) use result_shape::result_extents;
 
 /// The longest axis an `i32` position reaches into, as the `u64` an extent is read as.
 const INDEX_AXIS_MAX: u64 = i32::MAX as u64;
@@ -682,7 +683,7 @@ impl Outliner {
         span: Span,
     ) -> HirExpr {
         let ret = body.ty.clone();
-        let extents = result_extents(&body);
+        let extents = result_extents(&body, &outlined_operand);
         let call = self.define(
             vec![HirStmt::Expr(body)],
             ret,

@@ -9,8 +9,9 @@ use ast_types::{
     SelfParam, StructDef, VariantPayload,
 };
 use neuro_hir::{
-    HirConst, HirEnum, HirEnumField, HirEnumVariant, HirField, HirFunction, HirImpl, HirItem,
-    HirMethod, HirParam, HirProgram, HirSelfParam, HirStmt, HirStruct, HirTarget, HirType,
+    HirConst, HirEnum, HirEnumField, HirEnumVariant, HirExprKind, HirExtent, HirField, HirFunction,
+    HirImpl, HirItem, HirMethod, HirParam, HirProgram, HirSelfParam, HirStmt, HirStruct, HirTarget,
+    HirType,
 };
 use shared_types::Literal;
 
@@ -83,6 +84,74 @@ pub(crate) fn caller_location_param(
             ty: HirType::String,
             span,
         })
+}
+
+/// The run-time extents a `@gpu` function's dynamic result is sized from, read off its tail
+/// expression over its parameters as an outlined operation's are over its operands. A host
+/// function sizes its result where it builds it, and a `@kernel` returns nothing, so only a
+/// `@gpu` body with a dynamic result needs them. One whose tail does not show where an axis
+/// comes from is refused here, at the function, rather than left for the backend.
+pub(crate) fn gpu_result_extents(
+    target: HirTarget,
+    params: &[HirParam],
+    return_type: &HirType,
+    body: &[HirStmt],
+    name: &str,
+    span: shared_types::Span,
+) -> Result<Vec<HirExtent>, LoweringError> {
+    if !matches!(target, HirTarget::Gpu | HirTarget::GpuOrHost) {
+        return Ok(Vec::new());
+    }
+    let parts = match return_type {
+        HirType::Tuple(parts) => parts.iter().collect(),
+        other => vec![other],
+    };
+    let open = parts
+        .iter()
+        .filter_map(|part| match part.referent() {
+            HirType::Tensor { shape, .. } => Some(shape.iter().filter(|e| e.is_none()).count()),
+            _ => None,
+        })
+        .sum::<usize>();
+    if open == 0 {
+        return Ok(Vec::new());
+    }
+    let tail = match body.last() {
+        Some(
+            HirStmt::Expr(tail)
+            | HirStmt::Return {
+                value: Some(tail), ..
+            },
+        ) => Some(tail),
+        _ => None,
+    };
+    // `val t = ...; t` sizes the result from what `t` was bound to.
+    let tail = tail.map(|tail| match &tail.kind {
+        HirExprKind::Variable(local) => body
+            .iter()
+            .rev()
+            .find_map(|stmt| match stmt {
+                HirStmt::VarDecl {
+                    name,
+                    init: Some(init),
+                    ..
+                } if name == local => Some(init),
+                _ => None,
+            })
+            .unwrap_or(tail),
+        _ => tail,
+    });
+    let position = |name: &str| params.iter().position(|param| param.name == name);
+    let extents = tail.map_or_else(Vec::new, |tail| {
+        crate::tensor_ops::result_extents(tail, &position)
+    });
+    if extents.len() != open {
+        return Err(LoweringError::UnsizedGpuResult {
+            function: name.to_string(),
+            span,
+        });
+    }
+    Ok(extents)
 }
 
 fn target_of(attributes: &[Attribute]) -> HirTarget {
@@ -525,10 +594,18 @@ impl Lowerer {
             target,
         )?);
         self.pop_scope();
+        let result_extents = gpu_result_extents(
+            target,
+            &params,
+            &return_type,
+            &body,
+            &func.name.name,
+            func.span,
+        )?;
         params.extend(caller_location_param(&func.attributes, func.span));
 
         Ok(HirFunction {
-            result_extents: Vec::new(),
+            result_extents,
             name: func.name.name.clone(),
             params,
             return_type,
