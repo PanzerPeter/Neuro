@@ -177,6 +177,27 @@ impl Lowerer {
         if matches!(operand.kind, HirExprKind::Variable(_)) {
             return operand;
         }
+        // A borrowed temporary dies with the statement that binds it, so a local holding
+        // `&make()` would dangle: the temporary gets the local and the borrow points at it.
+        let operand = match operand {
+            HirExpr {
+                kind:
+                    HirExprKind::Reference {
+                        operand: inner,
+                        mutable,
+                    },
+                ty,
+                span,
+            } if !names_storage(&inner) => {
+                let held = self.bind_operand(*inner, stmts);
+                let kind = HirExprKind::Reference {
+                    operand: Box::new(held),
+                    mutable,
+                };
+                return HirExpr::new(kind, ty, span);
+            }
+            operand => operand,
+        };
         let name = format!("__operand_{}", self.operand_counter);
         self.operand_counter += 1;
         let (ty, span) = (operand.ty.clone(), operand.span);

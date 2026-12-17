@@ -633,3 +633,716 @@ func main() -> i32 {
         device: false,
     });
 }
+
+// Rows from the debug sweep after the 5E items past pattern completion: one impl per trait
+// argument list, impl coverage, `impl Trait` from trait methods, named arguments, bounds and
+// trait objects, surface gaps, temporaries and enum destructors, checked integer tensor
+// bodies and device code, crossed with older features.
+
+#[test]
+fn enum_drop_through_temporary_generic_and_borrowed_match() {
+    check(&Row {
+        name: "enum_drop_through_temporary_generic_and_borrowed_match",
+        files: &[(
+            "enum_drop_through_temporary_generic_and_borrowed_match.nr",
+            r##"// enum Drop x temporary arg, generic fn, match on borrow. oracle exit 27
+// stdout: dB dB dA1 dB dA2 dA1
+enum Res { A(i32), B(string) }
+impl Drop for Res {
+    func drop(&mut self) {
+        match self {
+            Res::A(n) => println("dA{n}"),
+            Res::B(_) => println("dB")
+        }
+    }
+}
+func make(k: i32) -> Res { if k > 0 { Res::A(k) } else { Res::B("neg" + "") } }
+func val_of(r: &Res) -> i32 { match r { Res::A(n) => n, Res::B(_) => 3 } }
+func gen<T>(x: T) -> T { x }
+func main() -> i32 {
+    mut t = 0
+    for i in 0..3 {
+        t += val_of(&make(i))
+        val r = gen(make(i - 1))
+        t += match &r { Res::A(n) => n, Res::B(_) => 10 }
+    }
+    t
+}
+"##,
+        )],
+        exit: 27,
+        device: false,
+    });
+}
+
+#[test]
+fn operator_impl_pick_with_fresh_owners_and_a_bound() {
+    check(&Row {
+        name: "operator_impl_pick_with_fresh_owners_and_a_bound",
+        files: &[(
+            "operator_impl_pick_with_fresh_owners_and_a_bound.nr",
+            r##"// one impl per trait arg list x method pick by arg x operator bound x fresh owners. oracle 51
+struct M { v: Vec<i32> }
+impl Add for M {
+    type Output = M
+    func add(self, r: M) -> M {
+        mut v = self.v
+        for x in r.v { v.push(x) }
+        M { v: v }
+    }
+}
+impl Add<&M> for M {
+    type Output = M
+    func add(self, r: &M) -> M {
+        mut v = self.v
+        for i in 0..r.v.len() { v.push(r.v[i] * 10) }
+        M { v: v }
+    }
+}
+func total(m: &M) -> i32 {
+    mut t = 0
+    for i in 0..m.v.len() { t += m.v[i] }
+    t
+}
+func sum2<T: Add<Output = T>>(a: T, b: T) -> T { a + b }
+func one(x: i32) -> M {
+    mut v: Vec<i32> = Vec::new()
+    v.push(x)
+    M { v: v }
+}
+func main() -> i32 {
+    mut t = 0
+    for k in 0..10 {
+        val a = one(1) + one(2)
+        val b = one(1) + &one(2)
+        val c = one(1).add(&one(2))
+        val d = one(1).add(one(2))
+        val e = sum2(one(1), one(2))
+        t += total(&a) + total(&b) + total(&c) + total(&d) + total(&e)
+    }
+    t / 10
+}
+"##,
+        )],
+        exit: 51,
+        device: false,
+    });
+}
+
+#[test]
+fn impl_trait_from_a_trait_method_and_a_generic_fn() {
+    check(&Row {
+        name: "impl_trait_from_a_trait_method_and_a_generic_fn",
+        files: &[(
+            "impl_trait_from_a_trait_method_and_a_generic_fn.nr",
+            r##"// impl Trait from trait method and generic fn. oracle 20 + 12 + 20 + 12 = 64
+trait Src { func items(&self) -> impl Iterator<Item = i32> }
+struct S { v: Vec<i32> }
+impl Src for S {
+    func items(&self) -> impl Iterator<Item = i32> { self.v.iter().map(|x| x * 2) }
+}
+func quads<T: Src>(s: &T) -> impl Iterator<Item = i32> { s.items().filter(|x| x % 4 == 0) }
+func sum<I: Iterator<Item = i32>>(it: I) -> i32 {
+    mut t = 0
+    for x in it { t += x }
+    t
+}
+func main() -> i32 {
+    mut v: Vec<i32> = Vec::new()
+    for i in 1..5 { v.push(i) }
+    val s = S { v: v }
+    mut a = 0
+    for x in s.items() { a += x }
+    mut b = 0
+    for x in quads(&s) { b += x }
+    val c = sum(s.items())
+    val d = sum(quads(&s))
+    a + b + c + d
+}
+"##,
+        )],
+        exit: 64,
+        device: false,
+    });
+}
+
+#[test]
+fn dyn_upcast_and_an_array_of_dyn_borrows() {
+    check(&Row {
+        name: "dyn_upcast_and_an_array_of_dyn_borrows",
+        files: &[(
+            "dyn_upcast_and_an_array_of_dyn_borrows.nr",
+            r##"// &dyn Sub -> &dyn Super, array of borrows to [&dyn T; N]. oracle 89
+trait Shape { func area(&self) -> i32 }
+trait Solid: Shape { func vol(&self) -> i32 }
+struct Cube { s: i32 }
+impl Shape for Cube { func area(&self) -> i32 { 6 * self.s * self.s } }
+impl Solid for Cube { func vol(&self) -> i32 { self.s * self.s * self.s } }
+struct Sq { s: i32 }
+impl Shape for Sq { func area(&self) -> i32 { self.s * self.s } }
+func up(x: &dyn Solid) -> &dyn Shape { x }
+func area_of(x: &dyn Shape) -> i32 { x.area() }
+func main() -> i32 {
+    val c = Cube { s: 2 }
+    val q = Sq { s: 3 }
+    val arr: [&dyn Shape; 2] = [&c, &q]
+    mut t = 0
+    for x in arr { t += x.area() }
+    val s: &dyn Solid = &c
+    t + area_of(s) + up(s).area() + s.vol()
+}
+"##,
+        )],
+        exit: 89,
+        device: false,
+    });
+}
+
+#[test]
+fn named_arguments_per_receiver_in_source_order() {
+    check(&Row {
+        name: "named_arguments_per_receiver_in_source_order",
+        files: &[(
+            "named_arguments_per_receiver_in_source_order.nr",
+            r##"// named args per receiver, source-order evaluation. oracle (132+14+65+2314)%256 = 221
+struct Acc { k: i32 }
+impl Acc { func f(&self, a: i32, b: i32) -> i32 { self.k * 100 + a * 10 + b } }
+struct Other { u: i32 }
+impl Other { func f(&self, b: i32, a: i32) -> i32 { a * 10 + b } }
+func g(a: i32, b: i32) -> i32 { a * 10 + b }
+func bump(c: &mut i32, v: i32) -> i32 {
+    *c = *c * 10 + v
+    v
+}
+func main() -> i32 {
+    mut log = 0
+    val x = Acc { k: 1 }.f(b: bump(&mut log, 2), a: bump(&mut log, 3))
+    val y = Other { u: 0 }.f(a: bump(&mut log, 1), b: bump(&mut log, 4))
+    val z = g(b: 5, a: 6)
+    (x + y + z + log) % 256
+}
+"##,
+        )],
+        exit: 221,
+        device: false,
+    });
+}
+
+#[test]
+fn rev_and_step_on_iterators_and_a_literal_hole() {
+    check(&Row {
+        name: "rev_and_step_on_iterators_and_a_literal_hole",
+        files: &[(
+            "rev_and_step_on_iterators_and_a_literal_hole.nr",
+            r##"// .rev().step() on a container iterator and a range, literal in hole. oracle 18+18+4 = 40
+func main() -> i32 {
+    mut v: Vec<i32> = Vec::new()
+    for i in 0..10 { v.push(i) }
+    mut a = 0
+    for x in v.iter().rev().step(3) { a += x }
+    mut b = 0
+    for x in (0..10).rev().step(3) { b += x }
+    val s = "{"ab"}{v.len()}"
+    println(s)
+    a + b + s.len() as i32
+}
+"##,
+        )],
+        exit: 40,
+        device: false,
+    });
+}
+
+#[test]
+fn field_reads_off_drop_temporaries() {
+    check(&Row {
+        name: "field_reads_off_drop_temporaries",
+        files: &[(
+            "field_reads_off_drop_temporaries.nr",
+            r##"// field read off Drop temporaries in stmt, match scrutinee, closure, generic. oracle 17
+// stdout: "drop 0" x4, "drop 1" x4, "drop 2" x4
+struct H { v: Vec<i32>, tag: i32 }
+impl Drop for H { func drop(&mut self) { println("drop {self.tag}") } }
+func mk(t: i32) -> H {
+    mut v: Vec<i32> = Vec::new()
+    v.push(t)
+    v.push(t)
+    H { v: v, tag: t }
+}
+func id<T>(x: T) -> T { x }
+func main() -> i32 {
+    mut s = 0
+    for i in 0..3 {
+        s += mk(i).v.len() as i32
+        s += match mk(i).tag { 0 => 1, _ => 2 }
+        val f = |k: i32| mk(k).v[1]
+        s += f(i)
+        s += id(mk(i)).tag
+    }
+    s
+}
+"##,
+        )],
+        exit: 17,
+        device: false,
+    });
+}
+
+#[test]
+fn checked_integer_tensor_body_in_a_generic_fn() {
+    check(&Row {
+        name: "checked_integer_tensor_body_in_a_generic_fn",
+        files: &[(
+            "checked_integer_tensor_body_in_a_generic_fn.nr",
+            r##"// checked integer tensor body in a generic fn, i32 and i64. oracle 21 + 21 = 42
+func f<T: Integer>(a: &Tensor<T, [4]>, b: &Tensor<T, [4]>) -> Tensor<T, [4]> { (a + b) * b - a / b }
+func main() -> i32 {
+    val a: Tensor<i32, [4]> = [1, 2, 3, 4]
+    val b: Tensor<i32, [4]> = [1, 1, 2, 2]
+    val c: Tensor<i64, [4]> = [1, 2, 3, 4]
+    val d: Tensor<i64, [4]> = [1, 1, 2, 2]
+    f(&a, &b).sum() + f(&c, &d).sum() as i32
+}
+"##,
+        )],
+        exit: 42,
+        device: false,
+    });
+}
+
+#[test]
+fn kernel_device_functions_agree_with_the_host() {
+    check(&Row {
+        name: "kernel_device_functions_agree_with_the_host",
+        files: &[(
+            "kernel_device_functions_agree_with_the_host.nr",
+            r##"// @kernel device fns: trait via bound, tuple match, early return, val-else; host equivalence. oracle 116
+trait Score { func score(&self) -> i32 }
+struct P { a: i32, b: i32 }
+impl Score for P {
+    func score(&self) -> i32 {
+        match (self.a > 2, self.b % 2) {
+            (true, 0) => self.a + self.b,
+            (true, _) => self.a,
+            (false, _) => self.b
+        }
+    }
+}
+func via<T: Score>(t: &T) -> i32 { t.score() }
+func early(a: i32, b: i32) -> i32 {
+    if a > 2 {
+        if b % 2 == 0 { return a + b }
+        return a
+    }
+    return b
+}
+func opt(a: i32) -> Option<i32> { if a > 4 { Some(a) } else { None } }
+func bonus(a: i32) -> i32 {
+    val Some(x) = opt(a) else { return 0 }
+    x
+}
+func cell(a: i32) -> i32 {
+    val p = P { a: a, b: a + 1 }
+    via(&p) + early(a, a + 1) + bonus(a)
+}
+@kernel(threads: [8])
+func k(out: KernelOut<Tensor<i32, [8]>>) {
+    val i = thread_id.x
+    if i < 8 {
+        unsafe { out[i] = cell(i as i32) }
+    }
+}
+func main() -> i32 {
+    mut t: Tensor<i32, [8]> = Tensor::zeros()
+    k(&mut t)
+    mut h = 0
+    for a in 0..8 { h += cell(a) }
+    val ks = t.sum()
+    if ks == h { ks } else { 1 }
+}
+"##,
+        )],
+        exit: 116,
+        device: true,
+    });
+}
+
+#[test]
+fn device_traversal_forms_agree() {
+    check(&Row {
+        name: "device_traversal_forms_agree",
+        files: &[(
+            "device_traversal_forms_agree.nr",
+            r##"// device traversal: named fn, fn through a local (host fallback), capturing closure, host map. oracle 120
+func triple(x: f32) -> f32 { x * 3.0 }
+func main() -> i32 {
+    val t: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
+    val g = t.clone().to(Device::GPU(0))
+    val a = g.map(triple).to(Device::CPU).sum()
+    val f = triple
+    val b = g.map(f).to(Device::CPU).sum()
+    val k = 3.0f32
+    val c = g.map(|x: f32| x * k).to(Device::CPU).sum()
+    val d = t.map(triple).sum()
+    (a + b + c + d) as i32
+}
+"##,
+        )],
+        exit: 120,
+        device: true,
+    });
+}
+
+#[test]
+fn instance_and_subset_impls_through_a_bound_and_dyn() {
+    check(&Row {
+        name: "instance_and_subset_impls_through_a_bound_and_dyn",
+        files: &[(
+            "instance_and_subset_impls_through_a_bound_and_dyn.nr",
+            r##"// impls for one instance / subset, via bound and &dyn. oracle 23
+struct W<T> { x: T }
+trait Get { func get(&self) -> i32 }
+impl Get for W<i32> { func get(&self) -> i32 { self.x } }
+impl Get for W<string> { func get(&self) -> i32 { self.x.len() as i32 } }
+impl<U> Get for W<Vec<U>> { func get(&self) -> i32 { self.x.len() as i32 } }
+func via<T: Get>(t: &T) -> i32 { t.get() }
+func as_dyn(w: &W<string>) -> &dyn Get { w }
+func main() -> i32 {
+    mut t = 0
+    for r in 0..10 {
+        val a = W { x: 5 }
+        val b = W { x: "abc" + "" }
+        mut v: Vec<string> = Vec::new()
+        v.push("p" + "")
+        v.push("q" + "")
+        val c = W { x: v }
+        t += a.get() + via(&a) + b.get() + via(&b) + as_dyn(&b).get() + c.get() + via(&c)
+    }
+    t / 10
+}
+"##,
+        )],
+        exit: 23,
+        device: false,
+    });
+}
+
+#[test]
+fn named_arguments_through_a_trait_bound() {
+    check(&Row {
+        name: "named_arguments_through_a_trait_bound",
+        files: &[(
+            "named_arguments_through_a_trait_bound.nr",
+            r##"// named args through a trait bound and a generic method, evaluated in source order
+// oracle: each call is 2*10+1 = 21, four ways = 84; log 0 -> 1 -> 12 -> 121 -> 1212; (84+1212)%256 = 16
+trait F { func f(&self, a: i32, b: i32) -> i32 }
+struct S { k: i32 }
+impl F for S { func f(&self, a: i32, b: i32) -> i32 { a * 10 + b + self.k } }
+func via<T: F>(t: &T, log: &mut i32) -> i32 {
+    t.f(b: bump(log, 1), a: bump(log, 2))
+}
+func bump(c: &mut i32, v: i32) -> i32 {
+    *c = *c * 10 + v
+    v
+}
+func main() -> i32 {
+    mut log = 0
+    val s = S { k: 0 }
+    val x = s.f(b: bump(&mut log, 1), a: bump(&mut log, 2))
+    val y = via(&s, &mut log)
+    val z = s.f(2, 1)
+    val w = s.f(a: 2, b: 1)
+    (x + y + z + w + log) % 256
+}
+"##,
+        )],
+        exit: 16,
+        device: false,
+    });
+}
+
+#[test]
+fn dyn_iterator_with_item_over_three_sources() {
+    check(&Row {
+        name: "dyn_iterator_with_item_over_three_sources",
+        files: &[(
+            "dyn_iterator_with_item_over_three_sources.nr",
+            r##"// dyn Iterator<Item = u32> over impl Trait, range, map adapter. oracle 44
+func drain(it: &mut dyn Iterator<Item = u32>) -> u32 {
+    mut t: u32 = 0
+    while val Some(x) = it.next() { t += x }
+    t
+}
+func evens(n: u32) -> impl Iterator<Item = u32> { (0..n).filter(|x| x % 2 == 0) }
+func main() -> i32 {
+    mut a = evens(10)
+    val x = drain(&mut a)
+    mut r = 0u32..5u32
+    val y = drain(&mut r)
+    mut m = (0u32..4u32).map(|x| x * x)
+    val z = drain(&mut m)
+    (x + y + z) as i32
+}
+"##,
+        )],
+        exit: 44,
+        device: false,
+    });
+}
+
+#[test]
+fn string_literal_holes_in_fn_closure_and_arm() {
+    check(&Row {
+        name: "string_literal_holes_in_fn_closure_and_arm",
+        files: &[(
+            "string_literal_holes_in_fn_closure_and_arm.nr",
+            r##"// string literal in a hole: fn, closure, match arm. oracle 15, stdout 3-6 10-20 <3> <42>
+func tag(k: i32) -> string { "{k}{"-"}{k * 2}" }
+func main() -> i32 {
+    val c = |k: i32| "{"<"}{k}{">"}"
+    mut n = 0
+    for k in [3, 10] {
+        val s = match k { 3 => tag(k), _ => "{tag(k)}" }
+        println(s)
+        n += s.len() as i32
+    }
+    for k in [3, 42] {
+        val s = c(k)
+        println(s)
+        n += s.len() as i32
+    }
+    n
+}
+"##,
+        )],
+        exit: 15,
+        device: false,
+    });
+}
+
+#[test]
+fn rev_and_step_over_a_vec_of_strings() {
+    check(&Row {
+        name: "rev_and_step_over_a_vec_of_strings",
+        files: &[(
+            "rev_and_step_over_a_vec_of_strings.nr",
+            r##"// .rev() / .step() on a Vec<string> iterator under ASan. oracle 20
+func main() -> i32 {
+    mut total = 0
+    for r in 0..10 {
+        mut v: Vec<string> = Vec::new()
+        v.push("a" + "")
+        v.push("bb" + "")
+        v.push("ccc" + "")
+        v.push("dddd" + "")
+        mut s = "" + ""
+        for x in v.iter().rev() { s = s + x }
+        if r == 0 { println(s) }
+        mut a = 0
+        for x in v.iter().step(2) { a += x.len() as i32 }
+        mut b = 0
+        for x in v.iter().rev().step(2) { b += x.len() as i32 }
+        total += s.len() as i32 + a + b
+    }
+    total / 10
+}
+"##,
+        )],
+        exit: 20,
+        device: false,
+    });
+}
+
+#[test]
+fn enum_drop_displaced_by_slot_and_field_stores() {
+    check(&Row {
+        name: "enum_drop_displaced_by_slot_and_field_stores",
+        files: &[(
+            "enum_drop_displaced_by_slot_and_field_stores.nr",
+            r##"// enum Drop displaced by stores: Vec slot at const and run-time index, struct field. oracle 3+2+9=14
+// stdout per round: drop (v[1]) drop (v[i]) drop (h.e) then end: drop drop (v) drop (h) = 6 drops
+enum E { X(i32), Y(Vec<i32>) }
+impl Drop for E { func drop(&mut self) { println("drop") } }
+struct H { e: E }
+func payload(e: &E) -> i32 { match e { E::X(n) => n, E::Y(_) => 100 } }
+func main() -> i32 {
+    mut t = 0
+    for r in 0..2 {
+        mut v: Vec<E> = Vec::new()
+        v.push(E::X(1))
+        mut w: Vec<i32> = Vec::new()
+        w.push(7)
+        v.push(E::Y(w))
+        v[1] = E::X(2)
+        val i = r - r
+        v[i] = E::X(3)
+        mut h = H { e: E::X(8) }
+        h.e = E::X(9)
+        t = payload(&v[0]) + payload(&v[1]) + payload(&h.e)
+    }
+    t
+}
+"##,
+        )],
+        exit: 14,
+        device: false,
+    });
+}
+
+#[test]
+fn fresh_owners_under_equality_and_projections() {
+    check(&Row {
+        name: "fresh_owners_under_equality_and_projections",
+        files: &[(
+            "fresh_owners_under_equality_and_projections.nr",
+            r##"// fresh owners under ==, PartialEq<&M> beside PartialEq, format hole, .N, [i]. oracle 5 per round -> 5
+struct M { v: Vec<i32> }
+impl PartialEq for M { func eq(&self, r: &M) -> bool { self.v.len() == r.v.len() && self.v[0] == r.v[0] } }
+impl PartialEq<i32> for M { func eq(&self, r: &i32) -> bool { self.v.len() as i32 == *r } }
+func one(x: i32) -> M {
+    mut v: Vec<i32> = Vec::new()
+    v.push(x)
+    M { v: v }
+}
+func pair(x: i32) -> (M, i32) { (one(x), x) }
+func main() -> i32 {
+    mut t = 0
+    for r in 0..10 {
+        val a = one(1)
+        if one(1) == one(1) { t += 1 }
+        if a == one(1) { t += 1 }
+        if one(2) == 1 { t += 1 }
+        t += pair(4).1 - 3
+        t += [one(7), one(8)][1].v.len() as i32
+        if r == 0 { println("{one(5).v.len()} {pair(6).1}") }
+    }
+    t / 10
+}
+"##,
+        )],
+        exit: 5,
+        device: false,
+    });
+}
+
+#[test]
+fn drop_enum_through_option_default_and_move_closure() {
+    check(&Row {
+        name: "drop_enum_through_option_default_and_move_closure",
+        files: &[(
+            "drop_enum_through_option_default_and_move_closure.nr",
+            r##"// Drop enum in Option, ??, closure capture, generic id. oracle: 1+2+3 = 6 ; three drops per round
+enum E { X(i32) }
+impl Drop for E { func drop(&mut self) { println("d") } }
+func id<T>(x: T) -> T { x }
+func get(o: Option<E>) -> i32 {
+    val e = o ?? E::X(3)
+    match &e { E::X(n) => n }
+}
+func main() -> i32 {
+    mut t = 0
+    for r in 0..2 {
+        val a = get(Some(E::X(1)))
+        val c = get(None)
+        val e = id(E::X(2))
+        val f = move || match &e { E::X(n) => n }
+        t = a + f() + c
+    }
+    t
+}
+"##,
+        )],
+        exit: 6,
+        device: false,
+    });
+}
+
+#[test]
+fn kernel_out_handed_to_a_callee_kernel() {
+    check(&Row {
+        name: "kernel_out_handed_to_a_callee_kernel",
+        files: &[(
+            "kernel_out_handed_to_a_callee_kernel.nr",
+            r##"// kernel: generic fn, enum from fn, closure local, array loop, KernelOut handed to callee kernel
+// oracle: w = 1+6 for i<4, 4+6 otherwise: 4*7 + 4*10 = 68, kernel equal to host
+enum K { Lo(i32), Hi }
+func kind<T: Integer>(x: T, lim: T) -> K { if x < lim { K::Lo(1) } else { K::Hi } }
+func w(i: i32) -> i32 {
+    val sq = |x: i32| x * x
+    val parts = [1, 2, 3]
+    mut s = 0
+    for p in parts { s += p }
+    match kind(i, 4) { K::Lo(n) => n + s, K::Hi => sq(2) + s }
+}
+@kernel(threads: [8])
+func inner(out: KernelOut<Tensor<i32, [8]>>) {
+    val i = thread_id.x
+    if i < 8 { unsafe { out[i] = w(i as i32) } }
+}
+@kernel(threads: [8])
+func outer(out: KernelOut<Tensor<i32, [8]>>) {
+    inner(out)
+}
+func main() -> i32 {
+    mut t: Tensor<i32, [8]> = Tensor::zeros()
+    outer(&mut t)
+    mut h = 0
+    for i in 0..8 { h += w(i) }
+    if t.sum() == h { h } else { 1 }
+}
+"##,
+        )],
+        exit: 68,
+        device: true,
+    });
+}
+
+#[test]
+fn operator_bound_fold_over_an_owning_type() {
+    check(&Row {
+        name: "operator_bound_fold_over_an_owning_type",
+        files: &[(
+            "operator_bound_fold_over_an_owning_type.nr",
+            r##"// operator bound on an owning type through a generic fold and a closure. oracle: [1..4] concatenated then len*10+sum = 4*10+10 = 50 per way, 2 ways -> 100/2 = 50
+struct M { v: Vec<i32> }
+impl Add for M {
+    type Output = M
+    func add(self, r: M) -> M {
+        mut v = self.v
+        for x in r.v { v.push(x) }
+        M { v: v }
+    }
+}
+func one(x: i32) -> M {
+    mut v: Vec<i32> = Vec::new()
+    v.push(x)
+    M { v: v }
+}
+func fold<T: Add<Output = T>>(xs: Vec<T>, zero: T) -> T {
+    mut acc = zero
+    for x in xs { acc = acc + x }
+    acc
+}
+func score(m: &M) -> i32 {
+    mut s = 0
+    for i in 0..m.v.len() { s += m.v[i] }
+    m.v.len() as i32 * 10 + s
+}
+func main() -> i32 {
+    mut t = 0
+    for r in 0..10 {
+        mut xs: Vec<M> = Vec::new()
+        for i in 1..5 { xs.push(one(i)) }
+        val a = fold(xs, M { v: Vec::new() })
+        val add = |p: M, q: M| p + q
+        val b = add(add(one(1), one(2)), add(one(3), one(4)))
+        t += score(&a) + score(&b)
+    }
+    t / 20
+}
+"##,
+        )],
+        exit: 50,
+        device: false,
+    });
+}

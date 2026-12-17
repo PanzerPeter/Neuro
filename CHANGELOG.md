@@ -13,6 +13,21 @@ means.
 
 ---
 
+## [5.84.1] - 2026-12-17
+
+### Fixed
+
+- `m += &make()` through a `*Assign` impl read freed memory: the temporary was released before
+  the call ran, which gave an overflow panic at `-O 0` and a wrong value at `-O 2`. The method
+  form `m.add_assign(&make())` was already right. The temporary now lives until the call returns.
+- With two impls of one operator trait (`impl Add for M` beside `impl Add<&M> for M`), a borrowed
+  temporary as the right operand (`a + &make()`, `a.add(&make())`, `a += &make()`) was refused as
+  "`&` requires a place". With one impl it was accepted. It is now accepted in both cases.
+- On Windows, a program with a tensor operation outlined to follow its operands failed to link
+  (`dlopen` and `dlsym` unresolved): the host fallback for device operands brought in the GPU
+  runtime there too. Windows builds no longer emit that fallback, since no tensor reaches a GPU
+  on Windows.
+
 ## [5.84.0] - 2026-12-17
 
 ### Added

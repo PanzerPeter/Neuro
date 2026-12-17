@@ -914,3 +914,45 @@ func main() -> i32 {
         .expect("compile/run failed");
     assert_eq!(exit, 6);
 }
+
+/// `c += &one(4)` lowered to `val __operand: &M = &one(4)` before the call, so the
+/// temporary was released with that binding and `add_assign` read freed memory: an overflow
+/// panic at `-O 0`, a wrong total at `-O 2`. The method form `c.add_assign(&one(4))` was
+/// right. By hand: 5 + 4*10 = 45 both ways, in a loop so a leak or a double free shows.
+#[test]
+fn regression_compound_assign_borrowing_a_temporary_reads_it_alive() {
+    let test = CompileTest::new();
+    let source = r#"
+struct M { v: Vec<i32> }
+impl AddAssign<&M> for M {
+    func add_assign(&mut self, r: &M) {
+        for i in 0..r.v.len() { self.v.push(r.v[i] * 10) }
+    }
+}
+func one(x: i32) -> M {
+    mut v: Vec<i32> = Vec::new()
+    v.push(x)
+    M { v: v }
+}
+func total(m: &M) -> i32 {
+    mut t = 0
+    for i in 0..m.v.len() { t += m.v[i] }
+    t
+}
+func main() -> i32 {
+    mut sum = 0
+    for k in 0..10 {
+        mut a = one(5)
+        a += &one(4)
+        mut b = one(5)
+        b.add_assign(&one(4))
+        sum += total(&a) + total(&b)
+    }
+    sum / 20
+}
+"#;
+    assert_eq!(
+        test.run_leak_checked("compound_temporary_borrow.nr", source),
+        45
+    );
+}

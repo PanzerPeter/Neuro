@@ -203,8 +203,10 @@ impl<'ctx> CodegenContext<'ctx> {
         };
 
         // A tensor operation with no device form runs its host body on a GPU operand too,
-        // through a host copy, and its result follows the operands back.
-        let fetching = memory == BodyMemory::Host
+        // through a host copy, and its result follows the operands back. No tensor reaches a
+        // GPU on Windows, and no GPU runtime is linked there for the copy to call.
+        let fetching = !cfg!(target_os = "windows")
+            && memory == BodyMemory::Host
             && func_def.target == HirTarget::FollowsOperands
             && self.expanded_calls.contains_key(&func_def.name);
         let mut fetched = Vec::new();

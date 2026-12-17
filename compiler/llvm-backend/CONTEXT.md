@@ -375,7 +375,9 @@ body (a traversal through a local, a body the GPU path refused) is expanded at e
 runs its host body on any operand: `fetch_to_host` copies a device operand into a host buffer,
 and after the call `settle_fetched` copies a written one back, releases the copies, and moves each
 tensor result to the GPU its operands live on (`transfer_tensor`), so the result follows the
-operands as a device body's would. A `@gpu(fallback: true)` function's host copy is MLIR's too.
+operands as a device body's would. A Windows build skips the fetch: no tensor reaches a GPU there,
+and a fetch would link the GPU runtime, which opens its driver with `dlopen`. A
+`@gpu(fallback: true)` function's host copy is MLIR's too.
 
 ## Stack Slot Placement
 `CodegenContext::entry_alloca` positions the builder before the entry block's first instruction,

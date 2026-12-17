@@ -351,7 +351,9 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
   operand binds a borrow, never its value: a local holding `v[i]` would be a second owner of what
   the element owns. An operand already of reference type passes through untouched. A `place OP=
   rhs` with a `*Assign` impl becomes `build_operator_assign`'s `Block`: the value bound first,
-  then the method call on the place. Owned `self`
+  then the method call on the place. `bind_operand` binds a borrowed temporary (`m += &make()`)
+  itself and passes a borrow of that local, since a local holding the borrow would outlive the
+  temporary, which dies with the binding's statement. Owned `self`
   methods are lowered like any other receiver, on a generic impl as well as a concrete one; the
   ownership difference is the backend's, not this stage's.
 - **Derived equality** (`@derive(PartialEq)`). A struct in `partial_eq_structs` has no `eq` to

@@ -567,7 +567,8 @@ impl<'ctx> TypeMapper<'ctx> {
     }
 
     /// Return the LLVM integer type for a Neuro integer type (signed or unsigned).
-    /// Panics if called on a non-integer type.
+    /// Panics if called on a non-integer type. Callers pass only an int-like literal type or
+    /// a folded integer constant's declared type, which the checker proved integral.
     pub(crate) fn map_int_type(&self, ty: &Type) -> inkwell::types::IntType<'ctx> {
         match ty {
             Type::I8 | Type::U8 => self.context.i8_type(),

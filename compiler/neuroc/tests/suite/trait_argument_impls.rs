@@ -263,3 +263,67 @@ func main() -> i32 {
         .expect_err("an argument no impl takes must not compile");
     assert!(err.contains("expected M, found f64"), "{err}");
 }
+
+/// A borrow of a temporary is a call argument the single-impl operator already takes. With
+/// two impls the right operand picks one, and `&one(2)` used to be refused there as a borrow
+/// of no place. By hand: c = d = 1 + 2*10 = 21, e = 1 + 3*10 = 31, m = 5 + 4*10 = 45, 118
+/// per round, in a loop so a lost temporary shows under LeakSanitizer.
+#[test]
+fn regression_overloaded_operator_borrows_a_temporary_operand() {
+    let test = CompileTest::new();
+    let source = r#"
+struct M { v: Vec<i32> }
+impl Add for M {
+    type Output = M
+    func add(self, r: M) -> M {
+        mut v = self.v
+        for x in r.v { v.push(x) }
+        M { v: v }
+    }
+}
+impl Add<&M> for M {
+    type Output = M
+    func add(self, r: &M) -> M {
+        mut v = self.v
+        for i in 0..r.v.len() { v.push(r.v[i] * 10) }
+        M { v: v }
+    }
+}
+impl AddAssign for M {
+    func add_assign(&mut self, r: M) {
+        for x in r.v { self.v.push(x) }
+    }
+}
+impl AddAssign<&M> for M {
+    func add_assign(&mut self, r: &M) {
+        for i in 0..r.v.len() { self.v.push(r.v[i] * 10) }
+    }
+}
+func one(x: i32) -> M {
+    mut v: Vec<i32> = Vec::new()
+    v.push(x)
+    M { v: v }
+}
+func total(m: &M) -> i32 {
+    mut t = 0
+    for i in 0..m.v.len() { t += m.v[i] }
+    t
+}
+func main() -> i32 {
+    mut sum = 0
+    for k in 0..10 {
+        val c = one(1) + &one(2)
+        val d = one(1).add(&one(2))
+        val e = one(1) + &M { v: one(3).v }
+        mut m = one(5)
+        m += &one(4)
+        sum += total(&c) + total(&d) + total(&e) + total(&m)
+    }
+    sum / 10
+}
+"#;
+    assert_eq!(
+        test.run_leak_checked("trait_args_temporary.nr", source),
+        118
+    );
+}

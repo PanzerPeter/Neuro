@@ -12,6 +12,7 @@ use crate::type_checkers::literals::{float_suffix_to_type, suffix_to_type};
 use crate::type_checkers::operator_traits::{
     OperatorForm, binary_operator_trait, unary_operator_trait,
 };
+use crate::type_checkers::statements::temporary_borrow_position;
 use crate::type_checkers::val_else::expr_diverges;
 use crate::types::Type;
 use crate::warnings::{Warning, WarningCode};
@@ -441,7 +442,11 @@ impl TypeChecker {
         right: &Expr,
         mut methods: Vec<OperatorMethod>,
     ) -> (Type, Option<OperatorMethod>) {
+        // The right operand is the picked method's argument, so it may borrow a temporary
+        // as a call argument does.
+        self.temporary_borrow_slot = temporary_borrow_position(right);
         let mut right_ty = self.check_expr(right, None).unwrap_or(Type::Unknown);
+        self.temporary_borrow_slot = None;
         if matches!(right_ty, Type::Unknown) {
             return (right_ty, None);
         }
