@@ -355,10 +355,11 @@ This function comes from [`examples/integration/training/robust_fit.nr`](../../e
 ### Calls
 
 A `@grad` body may call its own functions, declared anywhere in the program, generic ones included.
-The derivative goes through the callee. The callee's body is differentiated where it is called, with
-its parameters standing for the arguments, so it may use exactly what a `@grad` body may use. A
+The derivative goes through the callee. Each callee gets one derivative of its own, shared by every
+call with the same argument types, so the callee may use exactly what a `@grad` body may use. A
 construct it cannot use is reported inside the callee. The callee needs no annotation, and everything
-else still compiles and calls it as usual.
+else still compiles and calls it as usual. A callee may call itself, directly or through another
+function, and the recursion runs in its derivative the way it runs in the function.
 
 ```neuro
 func squared_distance(prediction: &Tensor<f32, [3, 1]>, target: &Tensor<f32, [3, 1]>) -> f32 {
@@ -379,10 +380,16 @@ func fit(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
 These functions come from [`examples/integration/training/composed_loss.nr`](../../examples/integration/training/composed_loss.nr),
 which also calls a shape-generic helper that branches.
 
-A callee may read a `&mut` parameter but not write through it, and it must return a value. Every call
-site gets its own copy of the callee in the derivative, so a function called in many places grows the
-derivative accordingly. A recursive call, a method call and a call to a builtin such as `println` are
-refused. A call to a `@no_grad` function is not differentiated through at all. It is a constant.
+[`examples/tensors/gradient_recursion.nr`](../../examples/tensors/gradient_recursion.nr) fits a
+quadratic whose value comes from a recursive Horner evaluation.
+
+A callee may read a `&mut` parameter but not write through it, and it must return a value. The
+reverse pass of a call runs the callee's forward computation a second time before differentiating
+it, so nothing the callee computes is kept between the two passes. A call that passes a function
+value, and every call in an `order: 2` function, is still copied into the derivative where it is
+written, and a recursive call reached that way is refused. A method call and a call to a builtin
+such as `println` are refused. A call to a `@no_grad` function is not differentiated through at
+all. It is a constant.
 
 ### Where the derivative runs
 
@@ -404,7 +411,7 @@ tensor is a device tensor. A parameter on another GPU has its gradient copied th
 
 A call through a function value is differentiated too, when the compiler can tell which function it
 calls. The derivative is built at compile time, and a function value carries no derivative at run time.
-That covers a closure (its captures enter the derivative like any other value the body reads), a
+That covers a closure (its captures, borrowed or copied, enter the derivative like any other value the body reads), a
 function named as a value (`val f = square`), a `>>` composition, a `|>` pipeline stage, a helper's
 function-typed parameter, and the function given to `.map`, `.zip` and `.reduce`.
 

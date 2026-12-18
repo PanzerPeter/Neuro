@@ -1,4 +1,5 @@
-//! Calls in a `@grad` body: a user function or a function value inlined onto the tape,
+//! Calls in a `@grad` body: a user function or a function value chained to its own
+//! derivative or inlined onto the tape,
 //! a call folded at compile time, and the short-circuit operators.
 
 use std::collections::HashMap;
@@ -8,10 +9,11 @@ use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirTensorApply, HirType};
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
+use crate::autodiff::callee::{self, passed_type};
 use crate::autodiff::emit::{self, tensor_parts};
 
 use super::leaf::{clone_call, is_copied_field};
-use super::positions::coordinates;
+use super::positions::{coordinates, is_float_valued};
 use super::{ArmBody, GPU_CALL, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, Op, RUN_TIME_TARGET};
 
 impl<'f> Linearizer<'f> {
@@ -48,7 +50,60 @@ impl<'f> Linearizer<'f> {
         for arg in args {
             leaves.push(self.leaf(arg)?);
         }
-        self.inline(&target, captures, leaves, span)
+        if self.inline_calls {
+            return self.inline(&target, captures, leaves, span);
+        }
+        self.chain(&target, captures, leaves, span)
+    }
+
+    /// A call of `target` on `args` chained to the callee's own derivative: the forward
+    /// pass calls its generated forward function, the reverse pass its reverse function for
+    /// the inputs active here. A call this cannot pass its inputs to (a function value, an
+    /// aggregate taken by value) or whose result is not a number or a tensor is inlined.
+    fn chain(
+        &mut self,
+        target: &str,
+        captures: Vec<(String, Leaf)>,
+        args: Vec<Leaf>,
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        let Some(callee) = self.functions.callee(target) else {
+            return Err(self.malformed("a function value names no function"));
+        };
+        if self
+            .functions
+            .function(target)
+            .is_some_and(|function| function.target.has_gpu_body())
+        {
+            return Err(self.refuse(GPU_CALL, span));
+        }
+        if callee.params.len() != args.len() || callee.captures.len() != captures.len() {
+            return Err(self.malformed("a call whose argument count is not its callee's"));
+        }
+        let mut inputs = args.clone();
+        inputs.extend(captures.iter().map(|(_, leaf)| leaf.clone()));
+        let passed: Option<Vec<HirType>> = inputs.iter().map(passed_type).collect();
+        let (Some(passed), true) = (passed, callee::is_returned(callee.return_type)) else {
+            return self.inline(target, captures, args, span);
+        };
+        let active: Vec<usize> = (0..inputs.len())
+            .filter(|index| {
+                self.is_active(&inputs[*index]) && is_float_valued(inputs[*index].value_ty())
+            })
+            .collect();
+        let result = callee.return_type.clone();
+        let mut calls = self.functions.calls.borrow_mut();
+        let function = calls.forward(self.function, target, &passed, &result, span);
+        let derivative = (!active.is_empty() && is_float_valued(&result))
+            .then(|| calls.reverse(self.function, target, &passed, &result, &active, span));
+        drop(calls);
+        let op = Op::Call {
+            function,
+            inputs,
+            derivative,
+            active,
+        };
+        Ok(self.push(&result, span, op))
     }
 
     /// A call to the `@no_grad` function `target`, run as written and a constant to the
@@ -110,9 +165,9 @@ impl<'f> Linearizer<'f> {
     /// The body of the function or closure `target` run at the call on `args`, under
     /// empty aliases and scopes so nothing of the caller leaks in or out. A closure's
     /// `captures` are bound beside its parameters.
-    // ponytail: every call site gets its own copy of the callee's tape, so the derivative
-    // grows with the call tree; a per-callee reverse function chained at each call is the
-    // upgrade if code size starts to matter.
+    // ponytail: every call site gets its own copy of the callee's tape and recursion is
+    // refused; kept for a call passing a function value and for a body a second derivative
+    // is taken of, until those are chained too.
     pub(super) fn inline(
         &mut self,
         target: &str,

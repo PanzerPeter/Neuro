@@ -14,8 +14,8 @@
 //! which is the reason the transform lives here rather than over LLVM IR.
 //!
 //! Three steps. [`tape::linearize`] flattens the body into single-operation bindings,
-//! keeping `if` and `while` as nested tapes, inlining every call to a user function, and
-//! marking which values depend on a differentiated parameter. [`sweep::forward`] emits
+//! keeping `if` and `while` as nested tapes, turning each call to a user function into a
+//! call of that callee's own generated derivative ([`callee`]), and marking which values depend on a differentiated parameter. [`sweep::forward`] emits
 //! those bindings again, reading every tensor operand through a borrow. [`sweep::reverse`]
 //! walks the tape backwards from a `1.0` seed at the loss, emitting each operation's
 //! adjoint rule ([`rules`]) and summing the adjoints of values used more than once.
@@ -32,8 +32,8 @@
 //! derivative and that copy is differentiated like a parameter, its gradient going in the
 //! bundle field `self__encoder__w`.
 //!
-//! A call through a function value is inlined like any other call, so its target must be
-//! known here. A function-typed parameter of the `@grad` function itself has no target of
+//! A call through a function value is chained or inlined like any other call, so its
+//! target must be known here. A function-typed parameter of the `@grad` function itself has no target of
 //! its own: the function is derived once per distinct set of targets its `.backward()`
 //! call sites pass ([`Specialization`]), and never on its own.
 //!
@@ -49,6 +49,7 @@
 //! each path to end in a tensor, and the loss to be rank-0 `f32`.
 
 mod backward;
+mod callee;
 mod emit;
 mod rules;
 mod sweep;
@@ -67,6 +68,8 @@ use crate::LoweringError;
 use emit::Emitter;
 use rules::Adjoints;
 use tape::{Functions, Leaf};
+
+pub(crate) use callee::Calls;
 
 /// The attribute asking for a derivative.
 const GRAD_ATTRIBUTE: &str = "grad";
@@ -384,8 +387,9 @@ pub(crate) fn derive_reverses(
     specializations: &[Specialization],
     grad_params: &HashMap<String, GradParams>,
     no_grad: &HashSet<String>,
+    calls: &mut Calls,
 ) -> Result<Vec<HirItem>, LoweringError> {
-    let functions = Functions::of(items, no_grad);
+    let functions = Functions::of(items, no_grad, std::mem::take(calls));
     let primal = |name: &str| {
         functions
             .function(name)
@@ -455,6 +459,8 @@ pub(crate) fn derive_reverses(
             &[],
         )?);
     }
+    derived.extend(callee::derive_callees(&functions)?);
+    *calls = functions.calls.into_inner();
     Ok(derived)
 }
 
@@ -479,10 +485,12 @@ pub(crate) fn derive_method_reverses(
     grad_params: &HashMap<String, GradParams>,
     structs: &StructFields,
     no_grad: &HashSet<String>,
+    calls: &mut Calls,
 ) -> Result<(), LoweringError> {
     let mut derived = Vec::with_capacity(methods.len());
+    let generated;
     {
-        let functions = Functions::of(items, no_grad);
+        let functions = Functions::of(items, no_grad, std::mem::take(calls));
         for (type_name, method_name) in methods {
             let Some((index, method)) = find_method(items, type_name, method_name) else {
                 return Err(LoweringError::Malformed {
@@ -550,7 +558,10 @@ pub(crate) fn derive_method_reverses(
             };
             derived.push((index, bundle, reverse));
         }
+        generated = callee::derive_callees(&functions)?;
+        *calls = functions.calls.into_inner();
     }
+    items.extend(generated);
     for (index, bundle, reverse) in derived {
         if let Some(HirItem::Impl(block)) = items.get_mut(index) {
             block.methods.push(reverse);
@@ -611,6 +622,7 @@ fn differentiate(
     bound: &HashMap<String, Leaf>,
     wrt: &Wrt,
     fields: &[WrtField],
+    inline_calls: bool,
 ) -> Result<Derivative, LoweringError> {
     let differentiated: Vec<_> = primal
         .params
@@ -621,7 +633,7 @@ fn differentiate(
         .iter()
         .map(|param| param.name.as_str())
         .collect();
-    let tape = tape::linearize(primal, &names, functions, bound, fields)?;
+    let tape = tape::linearize(primal, &names, functions, bound, fields, inline_calls)?;
 
     let mut em = Emitter::new(primal.span);
     sweep::forward(&mut em, &tape.nodes)?;
@@ -699,7 +711,9 @@ fn derive_reverse(
     grad: &GradParams,
     fields: &[WrtField],
 ) -> Result<Vec<HirItem>, LoweringError> {
-    let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields)?;
+    // A second derivative linearizes the first one's body, which must not call generated
+    // reverse functions, whose tuple results the tape cannot read.
+    let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, grad.hessian)?;
     let span = primal.span;
     let mut hessians = Vec::new();
     if grad.hessian {
@@ -867,7 +881,7 @@ fn hessian_vector_product(
         params: vec![gradient.field.clone()],
         fields: Vec::new(),
     };
-    let second = differentiate(&projection, functions, &HashMap::new(), &wrt, &[])?;
+    let second = differentiate(&projection, functions, &HashMap::new(), &wrt, &[], true)?;
     let [hvp] = second.gradients.as_slice() else {
         return Err(LoweringError::Malformed {
             detail: format!("the Hessian of '{}' took other gradients", gradient.field),

@@ -104,6 +104,7 @@ tensors/tensor_sorting.nr             21
 tensors/tensor_einsum.nr              40
 tensors/tensor_functional.nr          24
 tensors/tensor_math.nr                10
+tensors/gradient_recursion.nr         117
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
 tensors/tensor_join.nr                55
@@ -218,6 +219,7 @@ integration/training/logistic_fit.nr                6
 integration/training/ridge_objective.nr             23
 integration/training/robust_fit.nr                  23
 integration/training/run_journal.nr                 5
+integration/training/smoothing_fit.nr               7
 integration/training/td_value_fit.nr                9
 
 # --- integration/gpu: GPU kernels and device tensors ------------------------

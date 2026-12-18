@@ -132,6 +132,9 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
             output: output.clone(),
             extents: extents.iter().copied().map(Some).collect(),
         },
+        Op::Call {
+            function, inputs, ..
+        } => return Ok(emit::call(function, inputs, None, &entry.ty, entry.span)),
         Op::Constant(expr) => return Ok(expr.clone()),
     };
     Ok(HirExpr::new(kind, entry.ty.clone(), entry.span))

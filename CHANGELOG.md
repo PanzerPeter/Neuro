@@ -13,6 +13,25 @@ means.
 
 ---
 
+## [6.1.0] - 2026-12-18
+
+### Added
+
+- A `@grad` body may call a recursive function, or functions that call each other, and the
+  derivative goes through the recursion. Each callee now gets one derivative of its own, shared by
+  every call with the same argument types, instead of a copy at each call site, so a helper called
+  from many places adds its derivative once. The reverse pass of a call replays the callee's forward
+  computation before differentiating it. A call passing a function value, and every call in an
+  `order: 2` function, is still copied in where it is written.
+- A closure in a `@grad` body may read a capture it borrows implicitly, as in
+  `|| scale.mean()` or `|| (w * scale.clone()).mean()`. It was refused as "a borrow of anything but
+  a binding".
+- `examples/tensors/gradient_recursion.nr` fits a quadratic evaluated by recursive Horner steps, and
+  `examples/integration/training/smoothing_fit.nr` fits a forecaster through a recursive smoothing
+  helper and a mutually recursive weight pair.
+
+---
+
 ## [6.0.1] - 2026-12-17
 
 ### Changed

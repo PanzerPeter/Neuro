@@ -267,7 +267,30 @@ pub(super) fn propagate(
             }
             Ok(())
         }
+        Op::Call {
+            inputs,
+            derivative: Some(derivative),
+            active,
+            ..
+        } => {
+            let types: Vec<HirType> = active
+                .iter()
+                .map(|index| inputs[*index].value_ty().clone())
+                .collect();
+            let [ty] = types.as_slice() else {
+                let tuple = em.call(derivative, inputs, adjoint, HirType::Tuple(types.clone()));
+                for (field, (index, ty)) in active.iter().zip(types).enumerate() {
+                    let contribution = em.tuple_field(&tuple, field, ty);
+                    adjoints.add(&inputs[*index], contribution);
+                }
+                return Ok(());
+            };
+            let contribution = em.call(derivative, inputs, adjoint, ty.clone());
+            adjoints.add(&inputs[active[0]], contribution);
+            Ok(())
+        }
         Op::Read { .. }
+        | Op::Call { .. }
         | Op::Slice { .. }
         | Op::ShapeCast { .. }
         | Op::Convert(_)

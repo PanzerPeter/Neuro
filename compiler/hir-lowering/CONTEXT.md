@@ -69,7 +69,8 @@ key `Type__method`: `GradsOf_Type__method` joins the items, and `__method__rev` 
 same `impl` as a `HirMethod` with the primal's `self_param`, so every backend dispatches it as a
 method and no HIR node changed. The transform reads the method body as a function whose `self` is
 a free variable. The receiver is a constant: a field chain rooted in a struct the tape reaches
-(`self`, a parameter, or the caller's value an inlined callee's parameter stands for;
+(`self`, a parameter, a generated callee function's input, or the caller's value an inlined
+callee's parameter stands for;
 `rebase_place` renames the root) is read into an inactive entry, by value for a number, `bool`
 or `char`, and as a `.clone()` for a tensor (`field_copy`), since the primal can only read a
 tensor field in place and the tape does not yet bind a borrow of a field (LIM-132). A literal array position
@@ -83,22 +84,39 @@ has that path (`receiver_path`) the same copy. Its bundle field is `self__<step>
 (`cloned_tensor`): tape values are never written after they are made.
 The generated items follow every other item. `tape/` flattens the body into one-operation entries over
 leaves and marks activity, keeping `if` as a `Branch` (one tape per arm) and `while` as a `Loop`
-(condition and body tapes). A call to a user function is INLINED into the tape: the callee's
-lowered body is linearized at the call with its parameters bound to the arguments' leaves (in
-`params`, apart from `aliases`, so a callee assigning to its parameter is refused as the `@grad`
-function's own is; through a `&mut` it would write the caller's value), under empty aliases and
-scopes so nothing of the caller leaks in or out. A function value whose target is known is a
-`Leaf::Function` (a function or lifted closure by name, each capture bound to the leaf it
-snapshots where the closure was written), so aliases, parameters and scoping carry it like any
-value; a call through one inlines the target, a closure's captures bound beside its parameters.
-`Functions` is the tape's view of every lowered function and closure. A slot of function type is
+(condition and body tapes). A call to a user function is CHAINED to one derivative per callee
+(`callee.rs`, Tapenade's joint mode): the entry is an `Op::Call` naming a generated
+`__ad_fwd<N>(<inputs>) -> R`, the callee's tape replayed and its result returned, and, when an
+input is active, `__ad_rev<N>(<inputs>, seed: R)`, the callee's replay and reverse sweep seeded
+with the result's adjoint, returning one adjoint per active input (a tuple for two or more, which
+the caller's rule moves out by `TupleIndex`). The inputs are the arguments then a closure's
+captures; `passed_type` passes a tensor, struct or array as `&T`, any reference as a shared one,
+and a number, `bool` or `char` by value, so the caller keeps everything its reverse pass reads
+again. `Calls` (in a `RefCell` on `Functions`) names each pair by callee, input types, result and
+active inputs, so every call site with the same signature shares one; `items/mod.rs` threads one
+`Calls` through `derive_reverses` and `derive_method_reverses`, each of which ends with
+`derive_callees` draining the worklist, a generated body asking for more as it is linearized. A
+recursive callee calls its own generated pair. The generated function's inputs are bound through
+`linearize`'s `bound` at their passed types, and it is named for diagnostics after the `@grad`
+function whose body first called it. A call that passes a function value or an input of another
+kind, or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED, as is
+every call under `order: 2` (`inline_calls`): the callee's lowered body is linearized at the call
+with its parameters bound to the arguments' leaves (in `params`, apart from `aliases`, so a
+callee assigning to its parameter is refused as the `@grad` function's own is; through a `&mut`
+it would write the caller's value), under empty aliases and scopes so nothing of the caller leaks
+in or out. A function value whose target is known is a `Leaf::Function` (a function or lifted
+closure by name, each capture bound to the leaf it snapshots where the closure was written, a
+borrowed capture read at its referent type), so aliases, parameters and scoping carry it like any
+value; a call through one reaches the target, a closure's captures beside its parameters. A closure
+body's `*capture` (a `Deref` of a variable, how it reads a borrowed capture) is that capture's
+leaf, in an expression and at the root of a field chain; through a reference to a number it is
+refused. `Functions` is the tape's view of every lowered function and closure. A slot of function type is
 refused (`RUN_TIME_TARGET`): that is how a target chosen by a branch or a loop is refused. A
 `.map` / `.zip` / `.reduce` is unrolled (`traverse`): one literal-position element read and one
 inlined call per element, in row-major order, the results rebuilt by a tensor literal; over
 `MAX_UNROLLED_ELEMENTS` or a dynamic axis it is refused (`ponytail:` on `traverse`). A plain block
-value is linearized in a scope of its own. Recursion (a
-callee already being inlined), a method or builtin call and a callee returning nothing are
-refused.
+value is linearized in a scope of its own. Recursion through an inlined call (a callee already
+being inlined), a method or builtin call and a callee returning nothing are refused.
 
 The two gradient fences are constants on the tape (`Op::Constant`, never active), so no adjoint
 passes them. `.detach()` lowers to `HirExprKind::TensorDetach` (a node of its own so a reshape to
@@ -110,8 +128,8 @@ hands them to `derive_reverses` / `derive_method_reverses`, which put them in `F
 inlined: `constant_call` replays the call as written, an owned tensor argument as a `.clone()`
 of its leaf, a `&T` argument as a shared borrow, a number as it is. A `&mut` argument, or one
 taken by value that is neither, is refused at the argument: the reverse pass reads it again.
-A call to a `@gpu` function that is not also `@no_grad` is refused at the call: inlining it would
-run its body on the host, which `@gpu` forbids.
+A call to a `@gpu` function that is not also `@no_grad` is refused at the call: chaining or
+inlining it would run its body on the host, which `@gpu` forbids.
 
 `@gpu` sets `HirFunction::target` to `HirTarget::Gpu` (`target_of`), or to `GpuOrHost` for
 `@gpu(fallback: true)`, on a concrete function and on every instance of a generic template
@@ -156,7 +174,7 @@ and records a `Specialization` per distinct set of targets in `grad_specializati
 `<f>__with<N>`. Its derivative `__<f>__with<N>__rev` takes `f`'s parameters plus one
 `__ad_capture<i>` per capture, which the call passes by reading the captured binding, and the
 tape binds the parameter to the target through `linearize`'s `bound`. A `@grad` method's
-function-typed parameter is never bound, so a call through it is refused. Every call site gets its own copy (`ponytail:` on `call`); a reassigned binding is versioned (each assignment rebinds the name
+function-typed parameter is never bound, so a call through it is refused. An inlined call gets its own copy per call site (`ponytail:` on `inline`); a reassigned binding is versioned (each assignment rebinds the name
 to its new value's leaf), and one that leaves an arm or a loop body goes through a `Slot`, a `mut`
 binding of the derivative. `sweep.rs` holds the two passes: `forward` replays the tape with every
 tensor operand borrowed, `reverse` sweeps it backwards. A branch's reverse pass re-runs the taken
@@ -179,7 +197,7 @@ forward replay, reverse sweep and materialized gradients, as a `Derivative` whos
 `hessian_vector_product` extends a CLONE of the first derivative's body with `<gradient_p, v>`
 over a direction parameter `__ad_direction: &Tensor` shaped like `p`, and runs `differentiate`
 again on that synthetic function (function-typed parameters dropped: the first derivative
-already inlined their targets), wrt `p` alone: its gradient is `H v`, since the Hessian is
+inlined every call), wrt `p` alone: its gradient is `H v`, since the Hessian is
 symmetric. That is `__<key>__hvp__<p>(<params>, <captures>, v) -> Tensor<S>`, one more item.
 `assemble_hessian` then emits into `__<key>__rev` a counted `while` over the `n` elements of `p`:
 a unit tensor built by one element store, re-described at `S`, one call of the HVP (a borrowed
@@ -233,7 +251,7 @@ exponent, and `clamp` selects the adjoint where `y == x` and 0 where the result 
 without differentiating the bounds, through a mask and a select on a tensor and an `if` on a
 scalar, so an infinite `x` on an infinite bound passes the adjoint; half-precision math is refused), constant fills, scalar comparisons, integer arithmetic and logic (`&&` / `||` become branches, keeping the
 short circuit), calls to user functions and through function values with a known target
-(inlined), `.map` / `.zip` / `.reduce` (unrolled), plain block values; `val` / `mut` bindings, assignment to a local, `if` / `else if` / `else` as a
+(chained, or inlined), `.map` / `.zip` / `.reduce` (unrolled), plain block values; `val` / `mut` bindings, assignment to a local, `if` / `else if` / `else` as a
 statement or an expression, an early `return` ending an arm of a top-level `if`, `while`, and
 `for` over a range, which `for_range` rewrites into the counted `while` it is (bounds read once;
 an inclusive range stops on a flag rather than stepping past its end, and a reversed one counts up

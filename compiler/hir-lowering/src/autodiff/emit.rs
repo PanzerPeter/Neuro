@@ -13,6 +13,7 @@ use neuro_hir::{
 };
 use shared_types::{Literal, Span};
 
+use super::callee;
 use super::tape::Leaf;
 use crate::LoweringError;
 
@@ -24,7 +25,7 @@ const TEMP_PREFIX: &str = "__ad_t";
 pub(super) fn operand(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf {
         Leaf::Const(expr) => expr.clone(),
-        // No rule reads a function value (a call through one is inlined, and a slot
+        // No rule reads a function value (a call through one names its target, and a slot
         // refuses one), so this only keeps the match total. It names the target.
         Leaf::Function { target, ty, .. } => {
             HirExpr::new(HirExprKind::Variable(target.clone()), ty.clone(), span)
@@ -61,6 +62,42 @@ pub(super) fn operand_owned(leaf: &Leaf, span: Span) -> HirExpr {
             HirExpr::new(HirExprKind::Variable(name.clone()), ty.clone(), span)
         }
     }
+}
+
+/// A call of the generated function `function` on `inputs`, each passed as
+/// [`callee::pass`] passes it, and then `seed` moved in when it is given.
+pub(super) fn call(
+    function: &str,
+    inputs: &[Leaf],
+    seed: Option<&Leaf>,
+    ty: &HirType,
+    span: Span,
+) -> HirExpr {
+    let mut params: Vec<HirType> = inputs
+        .iter()
+        .map(|input| callee::passed_type(input).unwrap_or_else(|| input.ty().clone()))
+        .collect();
+    let mut args: Vec<HirExpr> = inputs
+        .iter()
+        .map(|input| callee::pass(input, span))
+        .collect();
+    if let Some(seed) = seed {
+        params.push(seed.value_ty().clone());
+        args.push(operand_owned(seed, span));
+    }
+    let callee = HirExpr::new(
+        HirExprKind::Variable(function.to_string()),
+        HirType::Function {
+            params,
+            ret: Box::new(ty.clone()),
+        },
+        span,
+    );
+    let kind = HirExprKind::Call {
+        callee: Box::new(callee),
+        args,
+    };
+    HirExpr::new(kind, ty.clone(), span)
 }
 
 pub(super) fn tensor_type(element: &HirType, extents: &[usize]) -> HirType {
@@ -348,6 +385,27 @@ impl Emitter {
     pub(super) fn copy(&mut self, tensor: &Leaf) -> Result<Leaf, LoweringError> {
         let one = self.float(1.0, element_type(tensor.ty()));
         self.binary(BinaryOp::Multiply, tensor, &one)
+    }
+
+    /// The reverse function `function` called on `inputs` with the result's adjoint `seed`.
+    pub(super) fn call(
+        &mut self,
+        function: &str,
+        inputs: &[Leaf],
+        seed: &Leaf,
+        ty: HirType,
+    ) -> Leaf {
+        let call = call(function, inputs, Some(seed), &ty, self.span);
+        self.bind(call.kind, ty)
+    }
+
+    /// Element `index` of the tuple `tuple`, moved out of it.
+    pub(super) fn tuple_field(&mut self, tuple: &Leaf, index: usize, ty: HirType) -> Leaf {
+        let kind = HirExprKind::TupleIndex {
+            object: Box::new(operand_owned(tuple, self.span)),
+            index,
+        };
+        self.bind(kind, ty)
     }
 
     pub(super) fn sum_all(&mut self, tensor: &Leaf) -> Leaf {

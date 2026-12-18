@@ -71,7 +71,7 @@ A `@grad` function lowers to itself plus two generated items: a `GradsOf_<f>` st
 
 - The body is flattened to one operation per binding. A reverse sweep adds each operation's adjoint, and sums contributions for values used more than once.
 - Control flow keeps its structure. A branch's reverse pass reruns the taken arm. A loop's reverse pass replays earlier iterations, so the forward pass keeps only an iteration count.
-- A call to a user function is inlined into the flattened body. A recursive call cannot be inlined, and is refused.
+- A call to a user function calls one derivative per callee: a generated `__ad_fwd<N>` gives the value and a generated `__ad_rev<N>` takes the result's adjoint and returns one adjoint per active argument, both shared by every call with the same argument types ([`callee.rs`](../../../compiler/hir-lowering/src/autodiff/callee.rs)). A recursive callee calls its own pair. A call passing a function value, and every call under `order: 2`, is still inlined into the flattened body, where a recursive call is refused.
 - A generic `@grad` template is derived once per instance, over concrete shapes.
 - `@grad(order: 2)` applies the transform twice. It generates `__<f>__hvp__<param>`, a Hessian-vector product, which the first derivative calls once per unit direction to build the Hessian row by row.
 - A `@grad` method is derived the same way. Its derivative `__<m>__rev` is a method of the same `impl`, and its struct is `GradsOf_<Type>__<m>`. The receiver is treated as a constant, except for a `wrt:` path, which is differentiated.

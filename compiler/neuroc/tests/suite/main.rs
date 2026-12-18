@@ -132,6 +132,7 @@ mod option_result_methods;
 mod panic_runtime;
 mod pattern_completion;
 mod pattern_matching;
+mod per_callee_derivatives;
 mod pipeline_operator;
 mod place_expressions;
 mod pool_blocks;

@@ -477,12 +477,14 @@ impl Lowerer {
         hir_items.append(&mut self.closure_items);
         // `@grad` lowers to the function plus its derivative: the bundle struct and
         // `__f__rev`, derived from the lowered bodies.
+        let mut calls = crate::autodiff::Calls::default();
         let derived = crate::autodiff::derive_reverses(
             &hir_items,
             &grads,
             &self.grad_specializations,
             &self.grad_params,
             &no_grad,
+            &mut calls,
         )?;
         hir_items.extend(derived);
         crate::autodiff::derive_method_reverses(
@@ -491,6 +493,7 @@ impl Lowerer {
             &self.grad_params,
             &self.structs,
             &no_grad,
+            &mut calls,
         )?;
         // After the derivatives, which are host code of their own and read the operations
         // as written.

@@ -145,6 +145,10 @@ impl<'f> Linearizer<'f> {
                     index: index.clone(),
                 }
             }
+            // A borrowed capture's field is read through the reference standing for it.
+            HirExprKind::Deref { operand } if matches!(operand.kind, HirExprKind::Variable(_)) => {
+                return self.rebase_place(operand);
+            }
             HirExprKind::Variable(_) => match self.leaf(place)? {
                 Leaf::Var { name, ty }
                     if matches!(ty.referent(), HirType::Struct(_) | HirType::Array { .. }) =>

@@ -136,8 +136,33 @@ fn calls_in(expr: &neuro_hir::HirExpr) -> bool {
     }
 }
 
+/// The names of the generated callee functions `body` calls.
+fn chained_calls(body: &[HirStmt]) -> Vec<String> {
+    fn walk(expr: &neuro_hir::HirExpr, out: &mut Vec<String>) {
+        if let HirExprKind::Call { callee, args } = &expr.kind {
+            if let HirExprKind::Variable(name) = &callee.kind
+                && name.starts_with("__ad_")
+            {
+                out.push(name.clone());
+            }
+            args.iter().for_each(|arg| walk(arg, out));
+        }
+    }
+    let mut names = Vec::new();
+    for stmt in all_stmts(body) {
+        match stmt {
+            HirStmt::VarDecl {
+                init: Some(init), ..
+            } => walk(init, &mut names),
+            HirStmt::Assign { value, .. } => walk(value, &mut names),
+            _ => {}
+        }
+    }
+    names
+}
+
 #[test]
-fn a_call_is_differentiated_through_the_callee_body() {
+fn a_call_is_chained_to_one_derivative_per_callee() {
     // The callee is declared after the caller: derivatives are built once every function
     // is lowered.
     let program = lower(
@@ -155,32 +180,22 @@ func scaled(x: f32) -> f32 {
 "#,
     );
     let reverse = item_function(&program, "__loss__rev");
-    let calls = all_stmts(&reverse.body).into_iter().any(|stmt| match stmt {
-        HirStmt::VarDecl {
-            init: Some(init), ..
-        } => calls_in(init),
-        HirStmt::Assign { value, .. } => calls_in(value),
-        _ => false,
-    });
-    assert!(
-        !calls,
-        "the derivative should inline the callee, not call it"
-    );
-    // Each call site gets its own copy of the callee's `* 2.0`, and each copy its adjoint.
-    let doublings = all_stmts(&reverse.body)
+    let mut called = chained_calls(&reverse.body);
+    called.sort();
+    called.dedup();
+    // Both call sites share one forward function and one reverse function of `scaled`.
+    let generated: Vec<String> = function_names(&program)
         .into_iter()
-        .filter(|stmt| {
-            matches!(stmt, HirStmt::VarDecl { init: Some(init), .. }
-                if matches!(&init.kind, HirExprKind::Binary { op: ast_types::BinaryOp::Multiply, right, .. }
-                    if matches!(right.kind, HirExprKind::Literal(shared_types::Literal::Float(v, _)) if v == 2.0)))
-        })
-        .count();
-    assert_eq!(doublings, 4, "two forward doublings and two adjoint ones");
+        .filter(|name| name.starts_with("__ad_"))
+        .collect();
+    assert_eq!(called.len(), 2, "{called:?}");
+    assert_eq!(generated.len(), 2, "{generated:?}");
+    assert!(called.iter().all(|name| generated.contains(name)));
 }
 
 #[test]
-fn a_recursive_call_is_refused_at_the_call() {
-    refusal_at(
+fn a_recursive_call_is_chained_to_its_own_derivative() {
+    let program = lower(
         r#"
 func halve(x: f32, n: i32) -> f32 {
     if n > 0 { return halve(x * 0.5, n - 1) }
@@ -192,8 +207,15 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(halve(w.sum(), 3))
 }
 "#,
-        "halve(x * 0.5, n - 1)",
     );
+    let reverse = item_function(&program, "__loss__rev");
+    let rev = chained_calls(&reverse.body)
+        .into_iter()
+        .find(|name| name.starts_with("__ad_rev"))
+        .expect("the derivative calls the callee's reverse function");
+    // The callee's reverse function calls itself at the recursive call.
+    let callee = item_function(&program, &rev);
+    assert!(chained_calls(&callee.body).contains(&rev));
 }
 
 #[test]
@@ -725,17 +747,19 @@ impl Named {
     );
 }
 
-/// Whether any binding of `body` is initialized by a call or a traversal: what inlining a
-/// function value and unrolling a traversal must leave none of.
+/// Whether any binding of `body` is initialized by a call other than a generated callee
+/// function, or by a traversal: what chaining or inlining a function value and unrolling a
+/// traversal must leave none of.
 fn runs_a_function_value(body: &[HirStmt]) -> bool {
     all_stmts(body).into_iter().any(|stmt| {
         matches!(stmt, HirStmt::VarDecl { init: Some(init), .. }
-            if calls_in(init) || matches!(init.kind, HirExprKind::TensorApply { .. }))
+            if (calls_in(init) && chained_calls(std::slice::from_ref(stmt)).is_empty())
+                || matches!(init.kind, HirExprKind::TensorApply { .. }))
     })
 }
 
 #[test]
-fn a_call_through_a_closure_or_a_composition_is_inlined() {
+fn a_call_through_a_closure_or_a_composition_is_resolved() {
     let program = lower(
         r#"
 func square(x: f32) -> f32 { x * x }
@@ -755,7 +779,7 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     let reverse = item_function(&program, "__loss__rev");
     assert!(
         !runs_a_function_value(&reverse.body),
-        "the derivative should inline every target, not call it"
+        "the derivative should chain or inline every target, not call it"
     );
 }
 

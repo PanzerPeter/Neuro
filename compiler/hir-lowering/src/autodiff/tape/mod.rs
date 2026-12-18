@@ -17,6 +17,7 @@
 //! forward ops that, in the primal, might have consumed them), and only a construct this
 //! module rebuilds can be re-emitted that way.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
@@ -28,6 +29,7 @@ use shared_types::Span;
 
 use crate::{LoweringError, is_numeric};
 
+use super::callee::Calls;
 use super::emit::{self, tensor_parts};
 use super::{FieldPath, WrtField};
 use control::returns;
@@ -57,8 +59,8 @@ const MAX_UNROLLED_ELEMENTS: usize = 1024;
 const RUN_TIME_TARGET: &str =
     "a function value chosen at run time; call each function directly where the choice is made";
 
-/// What a call to a `@gpu` function is refused as. Differentiating through a call inlines
-/// the callee onto the tape, so its body would run on the host, which `@gpu` forbids.
+/// What a call to a `@gpu` function is refused as. Differentiating through a call runs the
+/// callee's body inside the host derivative, which `@gpu` forbids.
 const GPU_CALL: &str = "a call to a `@gpu` function, whose body would run on the host inside the derivative; mark it `@no_grad` to call it as a constant";
 
 /// What a call to a `@kernel` function is refused as. It writes through `&mut` tensors on
@@ -79,7 +81,7 @@ pub(super) enum Leaf {
     Const(HirExpr),
     /// A function value whose target is known here: a function or a lifted closure by
     /// name, each capture bound to the leaf it snapshots where the closure was written.
-    /// It is never an operand. A call through it inlines the target, and a slot refuses
+    /// It is never an operand. A call through it calls the target, and a slot refuses
     /// it, which is what refuses a target chosen at run time.
     Function {
         target: String,
@@ -165,6 +167,16 @@ pub(super) enum Op {
     /// A value with no operand at all (`zeros()`, `ones()`, `identity()`), replayed as
     /// written.
     Constant(HirExpr),
+    /// A call to a callee's generated forward function, `function`, on `inputs` (its
+    /// arguments, then a closure's captures). `derivative` is the callee's reverse function
+    /// for this call's active inputs, `inputs[active[k]]` receiving its `k`-th adjoint; it
+    /// is `None` when no input is active.
+    Call {
+        function: String,
+        inputs: Vec<Leaf>,
+        derivative: Option<String>,
+        active: Vec<usize>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -246,20 +258,23 @@ pub(super) struct Tape {
     pub(super) fields: Vec<Leaf>,
 }
 
-/// Every lowered function and lifted closure of the program by name: what a call inlines.
+/// Every lowered function and lifted closure of the program by name: what a call reaches.
 pub(super) struct Functions<'f> {
     named: HashMap<&'f str, &'f HirFunction>,
     closures: HashMap<&'f str, &'f HirClosure>,
-    /// The `@no_grad` functions, which a call runs as written instead of inlining.
+    /// The `@no_grad` functions, which a call runs as written, a constant to the derivative.
     no_grad: &'f HashSet<String>,
+    /// The callee derivatives the tapes asked for, generated once each.
+    pub(super) calls: RefCell<Calls>,
 }
 
 impl<'f> Functions<'f> {
-    pub(super) fn of(items: &'f [HirItem], no_grad: &'f HashSet<String>) -> Self {
+    pub(super) fn of(items: &'f [HirItem], no_grad: &'f HashSet<String>, calls: Calls) -> Self {
         let mut functions = Functions {
             named: HashMap::new(),
             closures: HashMap::new(),
             no_grad,
+            calls: RefCell::new(calls),
         };
         for item in items {
             match item {
@@ -279,7 +294,7 @@ impl<'f> Functions<'f> {
         self.named.get(name).copied()
     }
 
-    fn callee(&self, name: &str) -> Option<Callee<'f>> {
+    pub(super) fn callee(&self, name: &str) -> Option<Callee<'f>> {
         if let Some(function) = self.function(name) {
             return Some(Callee {
                 name: &function.name,
@@ -309,21 +324,23 @@ pub(super) fn visible_params(function: &HirFunction) -> &[neuro_hir::HirParam] {
     }
 }
 
-/// What inlining reads of a function or a closure: a closure's captures are parameters
+/// What a call reads of a function or a closure: a closure's captures are parameters
 /// bound where the closure was written rather than where it is called.
-struct Callee<'f> {
-    name: &'f str,
-    captures: &'f [HirCapture],
-    params: &'f [HirParam],
-    return_type: &'f HirType,
-    body: &'f [HirStmt],
+pub(super) struct Callee<'f> {
+    pub(super) name: &'f str,
+    pub(super) captures: &'f [HirCapture],
+    pub(super) params: &'f [HirParam],
+    pub(super) return_type: &'f HirType,
+    pub(super) body: &'f [HirStmt],
 }
 
 /// Linearize `primal`'s body. `differentiated` names the parameters the derivative is
-/// taken with respect to; they seed the activity set. A call to one of `functions` is
-/// linearized in place, its parameters bound to the arguments' leaves. `bound` gives a
-/// function-typed parameter of `primal` the target a call site passed it; one it does not
-/// name has no known target, and a call through it is refused.
+/// taken with respect to; they seed the activity set. A call to one of `functions` becomes
+/// a call of the callee's own derivative, or, under `inline_calls` (a body a second
+/// derivative is taken of), is linearized in place, its parameters bound to the arguments'
+/// leaves. `bound` gives a function-typed parameter of `primal` the target a call site
+/// passed it, and any other parameter it names the leaf it is read as; a function-typed
+/// parameter it does not name has no known target, and a call through it is refused.
 ///
 /// Each of `fields` is copied once, ahead of the body, and that copy seeds the activity
 /// set too: every read of the field, in a branch, a loop or an inlined callee, is that one
@@ -334,10 +351,11 @@ pub(super) fn linearize<'f>(
     functions: &'f Functions<'f>,
     bound: &HashMap<String, Leaf>,
     fields: &[WrtField],
+    inline_calls: bool,
 ) -> Result<Tape, LoweringError> {
     // Every function-typed parameter is bound in `params`, so it takes precedence over a
     // top-level function of the same name, as it does in the primal.
-    let params = primal
+    let mut params: HashMap<String, Leaf> = primal
         .params
         .iter()
         .filter(|param| matches!(param.ty, HirType::Function { .. }))
@@ -352,9 +370,15 @@ pub(super) fn linearize<'f>(
             (param.name.clone(), leaf)
         })
         .collect();
+    params.extend(
+        bound
+            .iter()
+            .map(|(name, leaf)| (name.clone(), leaf.clone())),
+    );
     let mut linearizer = Linearizer {
         function: &primal.name,
         functions,
+        inline_calls,
         inlining: vec![primal.name.as_str()],
         nodes: Vec::new(),
         aliases: HashMap::new(),
@@ -418,7 +442,9 @@ type ArmBody<'a, 'f> =
 struct Linearizer<'f> {
     function: &'f str,
     functions: &'f Functions<'f>,
-    /// The functions being linearized, outermost first. A call to one of them is recursion,
+    /// Whether every call is inlined rather than chained to its callee's derivative.
+    inline_calls: bool,
+    /// The functions being inlined, outermost first. A call to one of them is recursion,
     /// which inlining cannot unfold.
     inlining: Vec<&'f str>,
     nodes: Vec<Node>,
@@ -474,6 +500,7 @@ impl<'f> Linearizer<'f> {
                 Op::ShapeCast { receiver, .. } => self.is_active(receiver),
                 Op::Convert(operand) | Op::Math { operand, .. } => self.is_active(operand),
                 Op::Einsum { operands, .. } => operands.iter().any(|leaf| self.is_active(leaf)),
+                Op::Call { derivative, .. } => derivative.is_some(),
                 Op::Constant(_) => false,
             };
         let name = self.fresh();
@@ -645,8 +672,14 @@ impl<'f> Linearizer<'f> {
             HirExprKind::Closure { name, captures } => {
                 let mut bound = Vec::with_capacity(captures.len());
                 for capture in captures {
+                    // A borrowed capture's type is the closure's reference to the binding;
+                    // the binding itself holds the value.
+                    let ty = match capture.borrowed {
+                        true => capture.ty.referent().clone(),
+                        false => capture.ty.clone(),
+                    };
                     let read = HirExprKind::Variable(capture.name.clone());
-                    let read = HirExpr::new(read, capture.ty.clone(), expr.span);
+                    let read = HirExpr::new(read, ty, expr.span);
                     bound.push((capture.name.clone(), self.leaf(&read)?));
                 }
                 Ok(Leaf::Function {
@@ -668,6 +701,17 @@ impl<'f> Linearizer<'f> {
                 operand,
                 mutable: false,
             } if matches!(operand.kind, HirExprKind::Variable(_)) => self.leaf(operand),
+            // A closure body reads a borrowed capture through its reference, which stands
+            // for the binding the closure was written beside.
+            HirExprKind::Deref { operand } if matches!(operand.kind, HirExprKind::Variable(_)) => {
+                let leaf = self.leaf(operand)?;
+                match leaf.ty() {
+                    HirType::Reference { inner, .. } if is_scalar(inner) => {
+                        Err(self.refuse(describe_expr(expr), expr.span))
+                    }
+                    _ => Ok(leaf),
+                }
+            }
             HirExprKind::FieldAccess { .. } if is_copied_field(&expr.ty) => {
                 let place = self.rebase_place(expr)?;
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(place)))

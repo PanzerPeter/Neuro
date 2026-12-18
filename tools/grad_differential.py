@@ -1044,6 +1044,56 @@ func through_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         lambda a, b, c: (2.0 * a + 5.5, 4.0 * b + 0.5, 3.0 * c * c + 2.0 * c + 1.0),
     ),
     TensorCase(
+        # One derivative per callee: a recursive helper, a mutually recursive pair, a
+        # recursive tensor helper taking its argument by borrow, a helper shared by a `&mut`
+        # and a `&` call site, and a closure reading an implicitly borrowed capture.
+        "recursive_calls",
+        """
+func rec_power(x: f32, n: i32) -> f32 {
+    if n == 0 { return 1.0 }
+    x * rec_power(x, n - 1)
+}
+
+func rec_ping(n: i32, x: f32) -> f32 {
+    if n == 0 { return x }
+    rec_pong(n - 1, x * 2.0)
+}
+
+func rec_pong(n: i32, x: f32) -> f32 {
+    if n == 0 { return x * x }
+    rec_ping(n - 1, x + 1.0)
+}
+
+func rec_grown(t: &Tensor<f32, [3]>, n: i32) -> Tensor<f32, [3]> {
+    if n == 0 { return t * 1.0 }
+    val u = t * t * 0.5
+    rec_grown(&u, n - 1)
+}
+
+func rec_sq(t: &Tensor<f32, [3]>) -> f32 {
+    (t * t).sum()
+}
+
+@grad
+func recursive_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val doubled = w * 2.0
+    val scale = w * 1.0
+    val read = || (w * scale.clone()).sum()
+    val grown = rec_grown(w, 2)
+    val total = rec_power(w[0], 3) + rec_ping(3, w[1]) + grown.sum()
+    return Tensor::scalar(total + rec_sq(w) + rec_sq(&doubled) + read())
+}
+""",
+        (3,),
+        (1.25, -0.5, 2.0),
+        # w0^3 + (4 w1 + 2)^2 + sum(w^4 / 8) + sum(w^2) + 4 sum(w^2) + sum(w^2).
+        lambda a, b, c: (
+            3.0 * a * a + 0.5 * a ** 3 + 12.0 * a,
+            8.0 * (4.0 * b + 2.0) + 0.5 * b ** 3 + 12.0 * b,
+            0.5 * c ** 3 + 12.0 * c,
+        ),
+    ),
+    TensorCase(
         # A helper that only reads the parameter takes `&`, and the differentiated `&mut`
         # is handed to it directly, as a shared reborrow, instead of through a copy.
         "read_only_helper",

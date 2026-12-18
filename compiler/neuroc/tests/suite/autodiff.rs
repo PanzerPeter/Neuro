@@ -248,27 +248,6 @@ func main() -> i32 {
     assert!(ir.contains("@__loss__rev("), "{ir}");
 }
 
-#[test]
-fn a_recursive_call_in_a_grad_body_is_reported_where_it_recurses() {
-    let test = CompileTest::new();
-    let source = r#"
-func halve(x: f32, n: i32) -> f32 {
-    if n > 0 { return halve(x * 0.5, n - 1) }
-    return x
-}
-
-@grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    return Tensor::scalar(halve(w.sum(), 3))
-}
-"#;
-    let diagnostics = test
-        .check("grad_recursion.nr", source)
-        .expect_err("recursion cannot be inlined into a derivative");
-    assert!(diagnostics.contains("recursive call"), "{diagnostics}");
-    assert!(diagnostics.contains(":3:23"), "{diagnostics}");
-}
-
 /// A `@grad` body may call a closure, a composition, a helper taking a function, and a
 /// traversal, and a function-typed parameter of the `@grad` function gets the target each
 /// `.backward()` call passes it.
