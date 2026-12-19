@@ -168,14 +168,14 @@ pub(super) enum Op {
     /// written.
     Constant(HirExpr),
     /// A call to a callee's generated forward function, `function`, on `inputs` (its
-    /// arguments, then a closure's captures). `derivative` is the callee's reverse function
-    /// for this call's active inputs, `inputs[active[k]]` receiving its `k`-th adjoint; it
-    /// is `None` when no input is active.
+    /// arguments, then a closure's captures). Each of `derivatives` is a reverse function of
+    /// the callee with the inputs it lists active, `inputs[active[k]]` receiving its `k`-th
+    /// adjoint: one for every active input, or one per active input under `split`, and none
+    /// when no input is active.
     Call {
         function: String,
         inputs: Vec<Leaf>,
-        derivative: Option<String>,
-        active: Vec<usize>,
+        derivatives: Vec<(String, Vec<usize>)>,
     },
 }
 
@@ -263,7 +263,9 @@ pub(super) struct Functions<'f> {
     named: HashMap<&'f str, &'f HirFunction>,
     closures: HashMap<&'f str, &'f HirClosure>,
     /// The `@no_grad` functions, which a call runs as written, a constant to the derivative.
-    no_grad: &'f HashSet<String>,
+    pub(super) no_grad: &'f HashSet<String>,
+    /// What `of` was built from, so a second derivative can add the generated functions.
+    pub(super) items: &'f [HirItem],
     /// The callee derivatives the tapes asked for, generated once each.
     pub(super) calls: RefCell<Calls>,
 }
@@ -274,6 +276,7 @@ impl<'f> Functions<'f> {
             named: HashMap::new(),
             closures: HashMap::new(),
             no_grad,
+            items,
             calls: RefCell::new(calls),
         };
         for item in items {
@@ -359,9 +362,9 @@ pub(super) struct Callee<'f> {
 
 /// Linearize `primal`'s body. `differentiated` names the parameters the derivative is
 /// taken with respect to; they seed the activity set. A call to one of `functions` becomes
-/// a call of the callee's own derivative, or, under `inline_calls` (a body a second
-/// derivative is taken of), is linearized in place, its parameters bound to the arguments'
-/// leaves. `bound` gives a function-typed parameter of `primal` the target a call site
+/// a call of the callee's own derivative. Under `split` (a body a second derivative is
+/// taken of) each active input gets a reverse function of its own, so no call the body
+/// makes returns a tuple of adjoints, which no tape can read back. `bound` gives a function-typed parameter of `primal` the target a call site
 /// passed it, and any other parameter it names the leaf it is read as; a function-typed
 /// parameter it does not name has no known target, and a call through it is refused.
 ///
@@ -374,7 +377,7 @@ pub(super) fn linearize<'f>(
     functions: &'f Functions<'f>,
     bound: &HashMap<String, Leaf>,
     fields: &[WrtField],
-    inline_calls: bool,
+    split: bool,
 ) -> Result<Tape, LoweringError> {
     // Every function-typed parameter is bound in `params`, so it takes precedence over a
     // top-level function of the same name, as it does in the primal.
@@ -401,7 +404,7 @@ pub(super) fn linearize<'f>(
     let mut linearizer = Linearizer {
         function: &primal.name,
         functions,
-        inline_calls,
+        split,
         inlining: vec![primal.name.as_str()],
         nodes: Vec::new(),
         aliases: HashMap::new(),
@@ -465,8 +468,8 @@ type ArmBody<'a, 'f> =
 struct Linearizer<'f> {
     function: &'f str,
     functions: &'f Functions<'f>,
-    /// Whether every call is inlined rather than chained to its callee's derivative.
-    inline_calls: bool,
+    /// Whether a chained call takes one reverse function per active input.
+    split: bool,
     /// The functions being inlined, outermost first. A call to one of them is recursion,
     /// which inlining cannot unfold.
     inlining: Vec<&'f str>,
@@ -523,7 +526,7 @@ impl<'f> Linearizer<'f> {
                 Op::ShapeCast { receiver, .. } => self.is_active(receiver),
                 Op::Convert(operand) | Op::Math { operand, .. } => self.is_active(operand),
                 Op::Einsum { operands, .. } => operands.iter().any(|leaf| self.is_active(leaf)),
-                Op::Call { derivative, .. } => derivative.is_some(),
+                Op::Call { derivatives, .. } => !derivatives.is_empty(),
                 Op::Constant(_) => false,
             };
         let name = self.fresh();

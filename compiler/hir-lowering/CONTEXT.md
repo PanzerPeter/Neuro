@@ -105,8 +105,7 @@ input types, result and active inputs, so every call site with the same signatur
 recursive callee calls its own generated pair. The generated function's inputs are bound through
 `linearize`'s `bound` at their passed types, and it is named for diagnostics after the `@grad`
 function whose body first called it. A call that passes an input of another kind (a capture
-holding a function value among them), or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED, as is
-every call under `order: 2` (`inline_calls`): the callee's lowered body is linearized at the call
+holding a function value among them), or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED: the callee's lowered body is linearized at the call
 with its parameters bound to the arguments' leaves (in `params`, apart from `aliases`, so a
 callee assigning to its parameter is refused as the `@grad` function's own is; through a `&mut`
 it would write the caller's value), under empty aliases and scopes so nothing of the caller leaks
@@ -203,19 +202,29 @@ forward replay, reverse sweep and materialized gradients, as a `Derivative` whos
 `hessian_vector_product` extends a CLONE of the first derivative's body with `<gradient_p, v>`
 over a direction parameter `__ad_direction: &Tensor` shaped like `p`, and runs `differentiate`
 again on that synthetic function (function-typed parameters dropped: the first derivative
-inlined every call), wrt `p` alone: its gradient is `H v`, since the Hessian is
+has bound them to their targets), wrt `p` alone: its gradient is `H v`, since the Hessian is
 symmetric. That is `__<key>__hvp__<p>(<params>, <captures>, v) -> Tensor<S>`, one more item.
 `assemble_hessian` then emits into `__<key>__rev` a counted `while` over the `n` elements of `p`:
 a unit tensor built by one element store, re-described at `S`, one call of the HVP (a borrowed
 or numeric parameter passed as it is, an owned tensor as a `.clone()` per call, anything else by
 value refused, `repeated_argument`), and an inner `while` copying the row into an `[n, n]`
 tensor, re-described at `S ++ S` at the end (`hessian_type`) and bundled as `<p>__hessian`
-(`hessian_field`). For the second pass to read the first derivative back, the tape accepts
+(`hessian_field`). The first derivative's calls are chained in SPLIT mode (`linearize`'s
+`split`, carried by each generated reverse function's `Calls` key and `Request`): each active input
+gets a reverse function of its own, so no call returns a tuple of adjoints, and `Op::Call` holds
+one `(reverse function, active inputs)` pair per call it makes, every seed but the last a copy.
+Before the HVPs, `derive_reverse` drains the worklist and builds a second `Functions` over the
+program plus every function built so far (`Calls::built`, `Functions::items`), so the second pass
+chains a call to a generated `__ad_fwd<N>` or `__ad_rev<N>` like any callee; a generated body only
+calls functions already built, so what the second pass asks for is closed, and it is drained
+before the second `Functions` is dropped. A reverse function's seed parameter is
+`__ad_seed<position>`, so the reverse function of a reverse function does not shadow its callee's
+seed. For the second pass to read the first derivative back, the tape accepts
 the one construct the forward replay emits that a user rarely writes: `loop { C; if !t { break
 }; B }` is linearized as `while { C; t } { B }` (`guarded_loop`), in any `@grad` body. The
 one first-derivative construct the tape cannot read back is the element STORE a run-time element
 read's adjoint scatters through, so under `order: 2` such a read is refused at the read
-(`run_time_read`). A method's `wrt:` fields are never reached here: the checker refuses
+(`run_time_read`), in the body or in a split generated body. A method's `wrt:` fields are never reached here: the checker refuses
 `order: 2` on a method.
 
 **`.backward()`** (`autodiff/backward.rs`) never reaches a backend. The three block loops

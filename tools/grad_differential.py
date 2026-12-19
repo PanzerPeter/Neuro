@@ -1794,6 +1794,61 @@ func power_and_magnitude(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         ),
     ),
     HessianCase(
+        # Every call under `order: 2` chained to one derivative per callee: a recursive
+        # helper, a mutually recursive pair, a recursive tensor helper taking its argument by
+        # borrow, and a recursive helper passed a function value, each differentiated twice.
+        "recursive_calls_twice",
+        """
+func twice_power(x: f32, n: i32) -> f32 {
+    if n == 0 { return 1.0 }
+    x * twice_power(x, n - 1)
+}
+
+func twice_ping(n: i32, x: f32) -> f32 {
+    if n == 0 { return x }
+    twice_pong(n - 1, x * 2.0)
+}
+
+func twice_pong(n: i32, x: f32) -> f32 {
+    if n == 0 { return x * x }
+    twice_ping(n - 1, x + 1.0)
+}
+
+func twice_grown(t: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, [2]> {
+    if n == 0 { return t * 1.0 }
+    val u = t * t * 0.5
+    twice_grown(&u, n - 1)
+}
+
+func twice_cube(v: f32) -> f32 { v * v * v }
+
+func twice_apply(f: (f32) -> f32, x: f32, n: i32) -> f32 {
+    if n == 0 { return f(x) }
+    twice_apply(f, x * 0.5, n - 1)
+}
+
+@grad(order: 2)
+func recursive_calls_twice(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val grown = twice_grown(w, 2)
+    val power = twice_power(w[0], 3) + twice_ping(3, w[1])
+    return Tensor::scalar(power + grown.sum() + twice_apply(twice_cube, w[0] * w[1], 2))
+}
+""",
+        (2,),
+        (1.25, -0.5),
+        # a^3 + (4 b + 2)^2 + (a^4 + b^4) / 8 + a^3 b^3 / 64.
+        lambda a, b: (
+            3.0 * a * a + 0.5 * a ** 3 + 3.0 * a * a * b ** 3 / 64.0,
+            8.0 * (4.0 * b + 2.0) + 0.5 * b ** 3 + 3.0 * a ** 3 * b * b / 64.0,
+        ),
+        lambda a, b: [
+            6.0 * a + 1.5 * a * a + 6.0 * a * b ** 3 / 64.0,
+            9.0 * a * a * b * b / 64.0,
+            9.0 * a * a * b * b / 64.0,
+            32.0 + 1.5 * b * b + 6.0 * a ** 3 * b / 64.0,
+        ],
+    ),
+    HessianCase(
         # A shape-generic `@grad(order: 2)` function, derived for its `[2]` instance.
         "generic_cross$g_c2",
         """

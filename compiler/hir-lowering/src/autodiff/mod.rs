@@ -622,7 +622,7 @@ fn differentiate(
     bound: &HashMap<String, Leaf>,
     wrt: &Wrt,
     fields: &[WrtField],
-    inline_calls: bool,
+    split: bool,
 ) -> Result<Derivative, LoweringError> {
     let differentiated: Vec<_> = primal
         .params
@@ -633,7 +633,7 @@ fn differentiate(
         .iter()
         .map(|param| param.name.as_str())
         .collect();
-    let tape = tape::linearize(primal, &names, functions, bound, fields, inline_calls)?;
+    let tape = tape::linearize(primal, &names, functions, bound, fields, split)?;
 
     let mut em = Emitter::new(primal.span);
     sweep::forward(&mut em, &tape.nodes)?;
@@ -711,11 +711,12 @@ fn derive_reverse(
     grad: &GradParams,
     fields: &[WrtField],
 ) -> Result<Vec<HirItem>, LoweringError> {
-    // A second derivative linearizes the first one's body, which must not call generated
-    // reverse functions, whose tuple results the tape cannot read.
+    // A second derivative linearizes the first one's body, so its calls are split: a tuple
+    // of adjoints returned by a generated reverse function is something no tape reads.
     let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, grad.hessian)?;
     let span = primal.span;
     let mut hessians = Vec::new();
+    let mut generated = Vec::new();
     if grad.hessian {
         if !fields.is_empty() {
             return Err(LoweringError::Malformed {
@@ -725,11 +726,21 @@ fn derive_reverse(
                 ),
             });
         }
+        // The first derivative calls generated functions, which the second one chains like
+        // any callee, so they are built first and made callable, with those an earlier
+        // derivative built. Their bodies only call functions already built, so the functions
+        // the second pass asks for are closed.
+        generated = callee::derive_callees(functions)?;
+        let mut callable = functions.items.to_vec();
+        let built = functions.calls.borrow().built.clone();
+        callable.extend(built.into_iter().map(HirItem::Function));
+        let second = Functions::of(&callable, functions.no_grad, functions.calls.take());
         for gradient in &derivative.gradients {
-            let hvp =
-                hessian_vector_product(primal, key, functions, &derivative, gradient, &extra)?;
+            let hvp = hessian_vector_product(primal, key, &second, &derivative, gradient, &extra)?;
             hessians.push((hessian_field(&gradient.field), gradient.ty.clone(), hvp));
         }
+        generated.extend(callee::derive_callees(&second)?);
+        functions.calls.replace(second.calls.into_inner());
     }
 
     let bundle_name = bundle_name(key);
@@ -804,12 +815,14 @@ fn derive_reverse(
             .into_iter()
             .map(|(_, _, hvp)| HirItem::Function(hvp)),
     );
+    items.extend(generated);
     Ok(items)
 }
 
 /// `__<key>__hvp__<param>`: the product of `gradient`'s parameter's Hessian with a
 /// direction `v`, taking `primal`'s parameters (function-typed ones aside, which the
-/// derivative has already inlined), `extra`, and `v` last.
+/// derivative has already bound to their targets), `extra`, and `v` last. `functions` can
+/// also call the generated functions the derivative calls.
 ///
 /// It is reverse mode applied to reverse mode. `derivative`'s body, followed by
 /// `<gradient, v>`, is a function of the parameters whose gradient is `H v`, since the
@@ -823,12 +836,7 @@ fn hessian_vector_product(
     extra: &[HirParam],
 ) -> Result<HirFunction, LoweringError> {
     if let Some(span) = derivative.run_time_read {
-        return Err(LoweringError::NotDifferentiable {
-            function: primal.name.clone(),
-            construct: "an element read at a position known only at run time, under `order: 2`"
-                .to_string(),
-            span,
-        });
+        return Err(run_time_read(&primal.name, span));
     }
     let span = primal.span;
     let Some((element, _)) = emit::tensor_parts(&gradient.ty) else {
@@ -881,7 +889,7 @@ fn hessian_vector_product(
         params: vec![gradient.field.clone()],
         fields: Vec::new(),
     };
-    let second = differentiate(&projection, functions, &HashMap::new(), &wrt, &[], true)?;
+    let second = differentiate(&projection, functions, &HashMap::new(), &wrt, &[], false)?;
     let [hvp] = second.gradients.as_slice() else {
         return Err(LoweringError::Malformed {
             detail: format!("the Hessian of '{}' took other gradients", gradient.field),
@@ -901,6 +909,17 @@ fn hessian_vector_product(
         target: HirTarget::Host,
         span,
     })
+}
+
+/// The refusal of an element read at a position known only at run time under `order: 2`:
+/// its adjoint is an element store, which the second sweep cannot read back.
+fn run_time_read(function: &str, span: Span) -> LoweringError {
+    LoweringError::NotDifferentiable {
+        function: function.to_string(),
+        construct: "an element read at a position known only at run time, under `order: 2`"
+            .to_string(),
+        span,
+    }
 }
 
 /// Emit into `em` the Hessian of a parameter of tensor type `ty`, one row per element:

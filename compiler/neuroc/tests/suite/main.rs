@@ -146,6 +146,7 @@ mod reference_bounds;
 mod return_paths;
 mod returned_reference;
 mod safetensors;
+mod second_derivative_calls;
 mod self_type;
 mod shape_generics;
 mod shape_instance_checks;

@@ -269,28 +269,35 @@ pub(super) fn propagate(
         }
         Op::Call {
             inputs,
-            derivative: Some(derivative),
-            active,
+            derivatives,
             ..
         } => {
-            let types: Vec<HirType> = active
-                .iter()
-                .map(|index| inputs[*index].value_ty().clone())
-                .collect();
-            let [ty] = types.as_slice() else {
+            // Each call moves its seed in, so every call but the last gets a copy.
+            let last = derivatives.len().saturating_sub(1);
+            for (call, (derivative, active)) in derivatives.iter().enumerate() {
+                let seed = match adjoint.ty() {
+                    HirType::Tensor { .. } if call < last => em.copy(adjoint)?,
+                    _ => adjoint.clone(),
+                };
+                let adjoint = &seed;
+                let types: Vec<HirType> = active
+                    .iter()
+                    .map(|index| inputs[*index].value_ty().clone())
+                    .collect();
+                if let [ty] = types.as_slice() {
+                    let contribution = em.call(derivative, inputs, adjoint, ty.clone());
+                    adjoints.add(&inputs[active[0]], contribution);
+                    continue;
+                }
                 let tuple = em.call(derivative, inputs, adjoint, HirType::Tuple(types.clone()));
                 for (field, (index, ty)) in active.iter().zip(types).enumerate() {
                     let contribution = em.tuple_field(&tuple, field, ty);
                     adjoints.add(&inputs[*index], contribution);
                 }
-                return Ok(());
-            };
-            let contribution = em.call(derivative, inputs, adjoint, ty.clone());
-            adjoints.add(&inputs[active[0]], contribution);
+            }
             Ok(())
         }
         Op::Read { .. }
-        | Op::Call { .. }
         | Op::Slice { .. }
         | Op::ShapeCast { .. }
         | Op::Convert(_)

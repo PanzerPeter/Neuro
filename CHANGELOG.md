@@ -13,6 +13,20 @@ means.
 
 ---
 
+## [6.3.0] - 2026-12-19
+
+### Added
+
+- Every call in a `@grad(order: 2)` function now goes through one derivative per callee, as calls
+  at the first order already do. Recursive and mutually recursive helpers, and helpers that take a
+  function value, are differentiated twice, so `.hessian()` works through recursion. Before, each
+  call was copied into the derivative and a recursive call was refused. An element read at a
+  position known only at run time inside a called function is refused at the read, as it is in the
+  `@grad` function itself. See
+  [`examples/tensors/hessian_recursion.nr`](examples/tensors/hessian_recursion.nr).
+
+---
+
 ## [6.2.0] - 2026-12-19
 
 ### Added

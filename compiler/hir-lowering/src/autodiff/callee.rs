@@ -40,7 +40,9 @@ use super::tape::{self, Functions, Leaf};
 const FORWARD_PREFIX: &str = "__ad_fwd";
 const REVERSE_PREFIX: &str = "__ad_rev";
 
-/// The reverse function's last parameter, the adjoint of the callee's result.
+/// Starts the reverse function's last parameter, the adjoint of the callee's result. It
+/// ends in the parameter's position, so the reverse function of a reverse function, which
+/// a second derivative calls, does not shadow its callee's own seed.
 const SEED: &str = "__ad_seed";
 
 /// The prefix of a parameter holding a capture of a function value argument.
@@ -127,6 +129,9 @@ struct Request {
     inputs: Vec<HirType>,
     result: HirType,
     active: Option<Vec<usize>>,
+    /// Whether the body's own calls take one reverse function per active input, as a body
+    /// a second derivative is taken of must.
+    split: bool,
     /// The first call asking for it, standing for a closure's position.
     span: Span,
 }
@@ -136,23 +141,27 @@ struct Request {
 pub(crate) struct Calls {
     names: HashMap<String, String>,
     pending: Vec<Request>,
+    /// Every function built so far, which a second derivative calls like any callee.
+    pub(super) built: Vec<HirFunction>,
 }
 
 impl Calls {
     /// The forward function of a call with `signature`.
     pub(super) fn forward(&mut self, root: &str, signature: &Signature<'_>, span: Span) -> String {
-        self.name(FORWARD_PREFIX, (root, span), signature, None)
+        self.name(FORWARD_PREFIX, (root, span), signature, None, false)
     }
 
-    /// The reverse function of a call with `signature`, the inputs at `active` active.
+    /// The reverse function of a call with `signature`, the inputs at `active` active, its
+    /// own calls split per active input when `split` is set.
     pub(super) fn reverse(
         &mut self,
         root: &str,
         signature: &Signature<'_>,
         active: &[usize],
+        split: bool,
         span: Span,
     ) -> String {
-        self.name(REVERSE_PREFIX, (root, span), signature, Some(active))
+        self.name(REVERSE_PREFIX, (root, span), signature, Some(active), split)
     }
 
     fn name(
@@ -161,6 +170,7 @@ impl Calls {
         (root, span): (&str, Span),
         signature: &Signature<'_>,
         active: Option<&[usize]>,
+        split: bool,
     ) -> String {
         let Signature {
             target,
@@ -172,7 +182,7 @@ impl Calls {
             .iter()
             .map(|bound| (bound.param, bound.target.as_str()))
             .collect();
-        let key = format!("{prefix} {target} {bound:?} {inputs:?} {result:?} {active:?}");
+        let key = format!("{prefix} {target} {bound:?} {inputs:?} {result:?} {active:?} {split}");
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
@@ -186,6 +196,7 @@ impl Calls {
             inputs: inputs.to_vec(),
             result: (*result).clone(),
             active: active.map(<[usize]>::to_vec),
+            split,
             span,
         });
         name
@@ -200,7 +211,9 @@ pub(super) fn derive_callees(functions: &Functions<'_>) -> Result<Vec<HirItem>, 
         let Some(request) = functions.calls.borrow_mut().pending.pop() else {
             return Ok(items);
         };
-        items.push(HirItem::Function(generate(functions, &request)?));
+        let function = generate(functions, &request)?;
+        functions.calls.borrow_mut().built.push(function.clone());
+        items.push(HirItem::Function(function));
     }
 }
 
@@ -283,19 +296,32 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
         .iter()
         .map(|index| params[*index].name.as_str())
         .collect();
-    let tape = tape::linearize(&primal, &differentiated, functions, &bound, &[], false)?;
+    let tape = tape::linearize(
+        &primal,
+        &differentiated,
+        functions,
+        &bound,
+        &[],
+        request.split,
+    )?;
+    // A split body is one a second derivative is taken of, which cannot read back the
+    // element store a run-time read's adjoint is.
+    if let (true, Some(span)) = (request.split, tape::run_time_read(&tape.nodes)) {
+        return Err(super::run_time_read(&request.root, span));
+    }
     let mut em = Emitter::new(span);
     sweep::forward(&mut em, &tape.nodes)?;
 
     let (value, return_type) = match &request.active {
         None => (owned(&mut em, &tape.loss)?, request.result.clone()),
         Some(active) => {
+            let name = format!("{SEED}{}", params.len());
             let seed = Leaf::Var {
-                name: SEED.to_string(),
+                name: name.clone(),
                 ty: request.result.clone(),
             };
             params.push(HirParam {
-                name: SEED.to_string(),
+                name,
                 ty: request.result.clone(),
                 span,
             });

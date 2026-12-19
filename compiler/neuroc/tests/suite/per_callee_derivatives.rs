@@ -210,27 +210,6 @@ func main() -> i32 {{
     assert_eq!(test.run_leak_checked("grad_recursion_leaks.nr", &source), 7);
 }
 
-#[test]
-fn recursion_under_order_two_is_reported_where_it_recurses() {
-    let test = CompileTest::new();
-    let source = r#"
-func halve(x: f32, n: i32) -> f32 {
-    if n > 0 { return halve(x * 0.5, n - 1) }
-    return x
-}
-
-@grad(order: 2)
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    return Tensor::scalar(halve(w.sum(), 3))
-}
-"#;
-    let diagnostics = test
-        .check("grad_recursion_order_two.nr", source)
-        .expect_err("a second derivative still inlines its calls");
-    assert!(diagnostics.contains("recursive call"), "{diagnostics}");
-    assert!(diagnostics.contains(":3:23"), "{diagnostics}");
-}
-
 const APPLY: &str = r#"
 func square(v: f32) -> f32 { v * v }
 

@@ -50,9 +50,6 @@ impl<'f> Linearizer<'f> {
         for arg in args {
             leaves.push(self.leaf(arg)?);
         }
-        if self.inline_calls {
-            return self.inline(&target, captures, leaves, span);
-        }
         self.chain(&target, captures, leaves, span)
     }
 
@@ -123,14 +120,25 @@ impl<'f> Linearizer<'f> {
             result: &result,
         };
         let function = calls.forward(self.function, &signature, span);
-        let derivative = (!active.is_empty() && is_float_valued(&result))
-            .then(|| calls.reverse(self.function, &signature, &active, span));
+        // ponytail: under `split` a call with k active inputs makes k reverse calls, each
+        // replaying the callee; a tape that reads a tuple-valued call is the upgrade (LIM-337).
+        let sets = match (active.is_empty() || !is_float_valued(&result), self.split) {
+            (true, _) => Vec::new(),
+            (false, false) => vec![active],
+            (false, true) => active.into_iter().map(|index| vec![index]).collect(),
+        };
+        let derivatives = sets
+            .into_iter()
+            .map(|set| {
+                let name = calls.reverse(self.function, &signature, &set, self.split, span);
+                (name, set)
+            })
+            .collect();
         drop(calls);
         let op = Op::Call {
             function,
             inputs,
-            derivative,
-            active,
+            derivatives,
         };
         Ok(self.push(&result, span, op))
     }
@@ -195,8 +203,8 @@ impl<'f> Linearizer<'f> {
     /// empty aliases and scopes so nothing of the caller leaks in or out. A closure's
     /// `captures` are bound beside its parameters.
     // ponytail: every call site gets its own copy of the callee's tape and recursion is
-    // refused; kept for a body a second derivative is taken of and for traversals, until
-    // those are chained too.
+    // refused; kept for traversals and for a call `chain` cannot pass, until those are
+    // chained too.
     pub(super) fn inline(
         &mut self,
         target: &str,

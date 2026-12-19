@@ -240,7 +240,7 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
   time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
   buffer holds `n²` elements.
 - Under `order: 2`, an element read at a position computed at run time (`w[i]` in a loop) is refused at
-  the read. So is a parameter passed by value that is neither a number nor a tensor.
+  the read, in the `@grad` function or in any function it calls. So is a parameter passed by value that is neither a number nor a tensor.
 
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
@@ -389,8 +389,9 @@ it, so nothing the callee computes is kept between the two passes. A call that p
 value gets a derivative of the callee for each function passed, the way a generic function gets one
 per type argument, and a passed closure's captures get their gradients like any other input.
 [`examples/tensors/gradient_function_value.nr`](../../examples/tensors/gradient_function_value.nr)
-fits an affine map applied twice by a recursive helper. Every call in an `order: 2` function is still
-copied into the derivative where it is written, and a recursive call reached that way is refused. A method call and a call to a builtin
+fits an affine map applied twice by a recursive helper. The same holds under `order: 2`: a recursive
+callee is differentiated twice, as
+[`examples/tensors/hessian_recursion.nr`](../../examples/tensors/hessian_recursion.nr) shows. A method call and a call to a builtin
 such as `println` are refused. A call to a `@no_grad` function is not differentiated through at
 all. It is a constant.
 
