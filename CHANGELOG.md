@@ -13,6 +13,21 @@ means.
 
 ---
 
+## [6.2.0] - 2026-12-19
+
+### Added
+
+- A call in a `@grad` body that passes a function value, such as `apply(square, x)` or
+  `apply(|v| v * k, x)`, now goes through one derivative of the callee for each function passed,
+  shared by every call passing the same function. Recursion through such a helper differentiates,
+  a passed closure's captured values get their gradients, and a function value handed on to
+  another helper keeps its target. Before, the callee was copied in at each call and a recursive
+  call reached that way was refused. Calls in an `order: 2` function are still copied in.
+  [`examples/tensors/gradient_function_value.nr`](examples/tensors/gradient_function_value.nr)
+  shows it.
+
+---
+
 ## [6.1.0] - 2026-12-18
 
 ### Added

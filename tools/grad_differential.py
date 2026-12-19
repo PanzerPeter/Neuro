@@ -1094,6 +1094,32 @@ func recursive_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         ),
     ),
     TensorCase(
+        # A call passing a function value: a recursive helper specialized on a named
+        # function and on a closure over an active capture, and a function value passed on.
+        "function_value_calls",
+        """
+func fv_square(v: f32) -> f32 { v * v }
+
+func fv_apply(f: (f32) -> f32, x: f32, n: i32) -> f32 {
+    if n == 0 { return f(x) }
+    fv_apply(f, x * 0.5, n - 1)
+}
+
+func fv_twice(f: (f32) -> f32, x: f32) -> f32 { fv_apply(f, fv_apply(f, x, 0), 0) }
+
+@grad
+func function_value_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val k = w[2]
+    val total = fv_apply(fv_square, w[0], 1) + fv_apply(|v| v * k, w[1], 2) + fv_twice(fv_square, w[2])
+    return Tensor::scalar(total)
+}
+""",
+        (3,),
+        (1.25, -0.5, 1.5),
+        # w0^2 / 4 + w1 w2 / 4 + w2^4.
+        lambda a, b, c: (0.5 * a, 0.25 * c, 0.25 * b + 4.0 * c ** 3),
+    ),
+    TensorCase(
         # A helper that only reads the parameter takes `&`, and the differentiated `&mut`
         # is handed to it directly, as a shared reborrow, instead of through a copy.
         "read_only_helper",

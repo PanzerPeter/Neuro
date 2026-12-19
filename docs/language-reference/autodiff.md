@@ -386,8 +386,11 @@ quadratic whose value comes from a recursive Horner evaluation.
 A callee may read a `&mut` parameter but not write through it, and it must return a value. The
 reverse pass of a call runs the callee's forward computation a second time before differentiating
 it, so nothing the callee computes is kept between the two passes. A call that passes a function
-value, and every call in an `order: 2` function, is still copied into the derivative where it is
-written, and a recursive call reached that way is refused. A method call and a call to a builtin
+value gets a derivative of the callee for each function passed, the way a generic function gets one
+per type argument, and a passed closure's captures get their gradients like any other input.
+[`examples/tensors/gradient_function_value.nr`](../../examples/tensors/gradient_function_value.nr)
+fits an affine map applied twice by a recursive helper. Every call in an `order: 2` function is still
+copied into the derivative where it is written, and a recursive call reached that way is refused. A method call and a call to a builtin
 such as `println` are refused. A call to a `@no_grad` function is not differentiated through at
 all. It is a constant.
 

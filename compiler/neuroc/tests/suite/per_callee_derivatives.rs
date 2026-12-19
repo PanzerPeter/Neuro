@@ -230,3 +230,153 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     assert!(diagnostics.contains("recursive call"), "{diagnostics}");
     assert!(diagnostics.contains(":3:23"), "{diagnostics}");
 }
+
+const APPLY: &str = r#"
+func square(v: f32) -> f32 { v * v }
+
+func cube(v: f32) -> f32 { v * v * v }
+
+func apply(f: (f32) -> f32, x: f32, n: i32) -> f32 {
+    if n == 0 { return f(x) }
+    apply(f, x * 2.0, n - 1)
+}
+
+func twice(f: (f32) -> f32, x: f32) -> f32 { apply(f, apply(f, x, 0), 0) }
+"#;
+
+/// A call passing a function value gets a pair per function it names, so recursion through
+/// it differentiates, a closure's active capture gets its adjoint, and a function value
+/// passed on to another helper keeps its target.
+#[test]
+fn a_call_passing_a_function_value_recurses() {
+    let source = format!(
+        "{APPLY}
+@grad
+func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+    val k = w[1]
+    val t = w * 1.0
+    val scaled = |v: f32| -> f32 {{ v * k }}
+    val weighted = |v: f32| -> f32 {{ v * t.sum() }}
+    Tensor::scalar(apply(square, w[0], 2) + apply(scaled, w[0], 1) + apply(|v| v * k, w[1], 0) + twice(cube, w[0]) + apply(weighted, 1.0, 0))
+}}
+
+func main() -> i32 {{
+    mut w: Tensor<f32, [2]> = [1.5, 3.0]
+    val l = loss(&mut w)
+    l.backward()
+    val g = w.grad()
+    println(\"{{l.sum()}} {{g[0]}} {{g[1]}}\")
+    0
+}}
+"
+    );
+    // (4 w0)^2 + 2 w0 w1 + w1^2 + w0^9 + w0 + w1 at w = (1.5, 3):
+    // l = 36 + 9 + 9 + 38.443359375 + 4.5; dl/dw0 = 48 + 6 + 9 w0^8 + 1, dl/dw1 = 3 + 6 + 1.
+    assert_eq!(
+        stdout_of("grad_function_value.nr", &source),
+        "96.94336 285.66016 10.0\n"
+    );
+}
+
+#[test]
+fn a_helper_gets_one_pair_per_function_passed() {
+    let test = CompileTest::new();
+    let source = format!(
+        "{APPLY}
+@grad
+func loss(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+    Tensor::scalar(apply(square, w[0], 1) + apply(square, w[0] * 2.0, 3) + apply(cube, w[0], 1))
+}}
+"
+    );
+    let path = test.write_source("grad_function_pairs.nr", &source);
+    let ir_path = path.with_extension("ll");
+    let output = Command::new(env!("CARGO_BIN_EXE_neuroc"))
+        .args(["compile", "--emit", "llvm-ir", "-o"])
+        .arg(&ir_path)
+        .arg(&path)
+        .output()
+        .expect("run neuroc");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ir = std::fs::read_to_string(&ir_path).expect("read IR");
+    let defined = |prefix: &str| {
+        ir.lines()
+            .filter(|line| line.starts_with("define") && line.contains(prefix))
+            .count()
+    };
+    // `apply` at `square` and at `cube`; `square` and `cube` themselves are called through
+    // the bound parameter, so each gets its own pair too.
+    assert_eq!(defined("@__ad_fwd"), 4, "{ir}");
+    assert_eq!(defined("@__ad_rev"), 4, "{ir}");
+}
+
+/// `apply(|v| v * k, x, 1)` = 2 x k at x = 2, k = 3, written five ways: every form has the
+/// gradient (2 k, 2 x) = (6, 4).
+#[test]
+fn equivalent_forms_of_a_function_value_call_agree() {
+    let source = format!(
+        "{APPLY}
+@grad
+func tail(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+    val k = w[1]
+    Tensor::scalar(apply(|v| v * k, w[0], 1))
+}}
+
+@grad
+func bound(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+    val k = w[1]
+    val f = |v: f32| -> f32 {{ v * k }}
+    val p = apply(f, w[0], 1)
+    return Tensor::scalar(p)
+}}
+
+@grad
+func arm(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+    val k = w[1]
+    val p = if k > 0.0 {{ apply(|v| v * k, w[0], 1) }} else {{ 0.0 }}
+    Tensor::scalar(p)
+}}
+
+@grad
+func nested(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+    val k = w[1]
+    Tensor::scalar(apply(|v| v * k, apply(|v| v, w[0], 0), 1))
+}}
+
+@grad
+func through_closure(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+    val k = w[1]
+    val run = |x: f32| -> f32 {{ apply(|v| v * k, x, 1) }}
+    Tensor::scalar(run(w[0]))
+}}
+
+func main() -> i32 {{
+    mut w: Tensor<f32, [2]> = [2.0, 3.0]
+    val a = tail(&mut w)
+    a.backward()
+    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
+    val b = bound(&mut w)
+    b.backward()
+    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
+    val c = arm(&mut w)
+    c.backward()
+    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
+    val d = nested(&mut w)
+    d.backward()
+    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
+    val e = through_closure(&mut w)
+    e.backward()
+    println(\"{{w.grad()[0]}},{{w.grad()[1]}}\")
+    0
+}}
+"
+    );
+    assert_eq!(
+        stdout_of("grad_function_forms.nr", &source),
+        "6.0,4.0 6.0,4.0 6.0,4.0 6.0,4.0 6.0,4.0\n"
+    );
+}

@@ -90,16 +90,22 @@ leaves and marks activity, keeping `if` as a `Branch` (one tape per arm) and `wh
 input is active, `__ad_rev<N>(<inputs>, seed: R)`, the callee's replay and reverse sweep seeded
 with the result's adjoint, returning one adjoint per active input (a tuple for two or more, which
 the caller's rule moves out by `TupleIndex`). The inputs are the arguments then a closure's
-captures; `passed_type` passes a tensor, struct or array as `&T`, any reference as a shared one,
+captures. A function value argument is not an input: the pair is specialized on its target (a
+`callee::Target` naming the parameter, the function and its capture names), and the passed
+closure's captures follow the callee's own as `__ad_fncap<N>` inputs, so the generated body binds
+that parameter to a `Leaf::Function` and recursion through it reuses the pair. A capture-free
+closure that only forwards its parameters to a function (how `apply(square, x)` lowers `square`)
+is read as that function (`Functions::forwarded`), so every site passing it shares one pair.
+`passed_type` passes a tensor, struct or array as `&T`, any reference as a shared one,
 and a number, `bool` or `char` by value, so the caller keeps everything its reverse pass reads
-again. `Calls` (in a `RefCell` on `Functions`) names each pair by callee, input types, result and
-active inputs, so every call site with the same signature shares one; `items/mod.rs` threads one
+again. `Calls` (in a `RefCell` on `Functions`) names each pair by callee, bound function values,
+input types, result and active inputs, so every call site with the same signature shares one; `items/mod.rs` threads one
 `Calls` through `derive_reverses` and `derive_method_reverses`, each of which ends with
 `derive_callees` draining the worklist, a generated body asking for more as it is linearized. A
 recursive callee calls its own generated pair. The generated function's inputs are bound through
 `linearize`'s `bound` at their passed types, and it is named for diagnostics after the `@grad`
-function whose body first called it. A call that passes a function value or an input of another
-kind, or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED, as is
+function whose body first called it. A call that passes an input of another kind (a capture
+holding a function value among them), or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED, as is
 every call under `order: 2` (`inline_calls`): the callee's lowered body is linearized at the call
 with its parameters bound to the arguments' leaves (in `params`, apart from `aliases`, so a
 callee assigning to its parameter is refused as the `@grad` function's own is; through a `&mut`

@@ -294,6 +294,29 @@ impl<'f> Functions<'f> {
         self.named.get(name).copied()
     }
 
+    /// The function a capture-free closure only forwards its parameters to, as a function
+    /// named as a value lowers (`apply(square, x)`), so every site passing it shares the
+    /// function's own derivative instead of one per lifted closure.
+    pub(super) fn forwarded(&self, name: &str) -> Option<String> {
+        let closure = self.closures.get(name)?;
+        let [HirStmt::Expr(body)] = closure.body.as_slice() else {
+            return None;
+        };
+        let HirExprKind::Call { callee, args } = &body.kind else {
+            return None;
+        };
+        let HirExprKind::Variable(target) = &callee.kind else {
+            return None;
+        };
+        let forwards = closure.captures.is_empty()
+            && args.len() == closure.params.len()
+            && args.iter().zip(&closure.params).all(|(arg, param)| {
+                arg.ty == param.ty
+                    && matches!(&arg.kind, HirExprKind::Variable(read) if *read == param.name)
+            });
+        (forwards && self.function(target).is_some()).then(|| target.clone())
+    }
+
     pub(super) fn callee(&self, name: &str) -> Option<Callee<'f>> {
         if let Some(function) = self.function(name) {
             return Some(Callee {
@@ -670,6 +693,13 @@ impl<'f> Linearizer<'f> {
                 })
             }
             HirExprKind::Closure { name, captures } => {
+                if let Some(target) = self.functions.forwarded(name) {
+                    return Ok(Leaf::Function {
+                        target,
+                        captures: Vec::new(),
+                        ty: expr.ty.clone(),
+                    });
+                }
                 let mut bound = Vec::with_capacity(captures.len());
                 for capture in captures {
                     // A borrowed capture's type is the closure's reference to the binding;

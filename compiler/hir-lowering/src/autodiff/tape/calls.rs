@@ -58,8 +58,9 @@ impl<'f> Linearizer<'f> {
 
     /// A call of `target` on `args` chained to the callee's own derivative: the forward
     /// pass calls its generated forward function, the reverse pass its reverse function for
-    /// the inputs active here. A call this cannot pass its inputs to (a function value, an
-    /// aggregate taken by value) or whose result is not a number or a tensor is inlined.
+    /// the inputs active here. A function value argument specializes the pair on its target.
+    /// A call this cannot pass its inputs to (an aggregate taken by value, a capture holding a
+    /// function value) or whose result is not a number or a tensor is inlined.
     fn chain(
         &mut self,
         target: &str,
@@ -80,8 +81,30 @@ impl<'f> Linearizer<'f> {
         if callee.params.len() != args.len() || callee.captures.len() != captures.len() {
             return Err(self.malformed("a call whose argument count is not its callee's"));
         }
-        let mut inputs = args.clone();
+        // A function value is not passed: the generated pair is specialized on its target,
+        // and its captures are passed after the callee's own.
+        let mut inputs = Vec::with_capacity(args.len() + captures.len());
+        let mut targets = Vec::new();
+        for (param, arg) in args.iter().enumerate() {
+            match arg {
+                Leaf::Function {
+                    target, captures, ..
+                } => targets.push((param, target.clone(), captures.clone())),
+                _ => inputs.push(arg.clone()),
+            }
+        }
         inputs.extend(captures.iter().map(|(_, leaf)| leaf.clone()));
+        for (_, _, captured) in &targets {
+            inputs.extend(captured.iter().map(|(_, leaf)| leaf.clone()));
+        }
+        let targets: Vec<callee::Target> = targets
+            .into_iter()
+            .map(|(param, target, captured)| callee::Target {
+                param,
+                target,
+                captures: captured.into_iter().map(|(name, _)| name).collect(),
+            })
+            .collect();
         let passed: Option<Vec<HirType>> = inputs.iter().map(passed_type).collect();
         let (Some(passed), true) = (passed, callee::is_returned(callee.return_type)) else {
             return self.inline(target, captures, args, span);
@@ -93,9 +116,15 @@ impl<'f> Linearizer<'f> {
             .collect();
         let result = callee.return_type.clone();
         let mut calls = self.functions.calls.borrow_mut();
-        let function = calls.forward(self.function, target, &passed, &result, span);
+        let signature = callee::Signature {
+            target,
+            targets: &targets,
+            inputs: &passed,
+            result: &result,
+        };
+        let function = calls.forward(self.function, &signature, span);
         let derivative = (!active.is_empty() && is_float_valued(&result))
-            .then(|| calls.reverse(self.function, target, &passed, &result, &active, span));
+            .then(|| calls.reverse(self.function, &signature, &active, span));
         drop(calls);
         let op = Op::Call {
             function,
@@ -166,8 +195,8 @@ impl<'f> Linearizer<'f> {
     /// empty aliases and scopes so nothing of the caller leaks in or out. A closure's
     /// `captures` are bound beside its parameters.
     // ponytail: every call site gets its own copy of the callee's tape and recursion is
-    // refused; kept for a call passing a function value and for a body a second derivative
-    // is taken of, until those are chained too.
+    // refused; kept for a body a second derivative is taken of and for traversals, until
+    // those are chained too.
     pub(super) fn inline(
         &mut self,
         target: &str,

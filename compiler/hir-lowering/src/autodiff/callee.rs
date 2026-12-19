@@ -8,7 +8,10 @@
 //! __ad_rev<N>(<inputs>, seed: R) -> A | (A, ...)   its reverse pass, per set of active inputs
 //! ```
 //!
-//! The inputs are the call's arguments followed by a closure's captures. A tensor, struct or
+//! The inputs are the call's arguments followed by a closure's captures. A function value
+//! argument is not an input: the pair is generated per function it names, the way a generic
+//! function gets an instance per type argument, and a passed closure's captures follow the
+//! callee's own. A tensor, struct or
 //! array is passed by shared borrow, a reference as it is, and a number by value, so the
 //! caller keeps every value its own reverse pass reads again. The reverse function takes the
 //! adjoint of the result and returns one adjoint per active input, in input order.
@@ -39,6 +42,9 @@ const REVERSE_PREFIX: &str = "__ad_rev";
 
 /// The reverse function's last parameter, the adjoint of the callee's result.
 const SEED: &str = "__ad_seed";
+
+/// The prefix of a parameter holding a capture of a function value argument.
+const CAPTURE_PREFIX: &str = "__ad_fncap";
 
 /// The type a call passes an input of type `ty` at, `None` for one it cannot pass
 /// without moving or copying it: a function value, or a value of any other kind.
@@ -91,6 +97,25 @@ pub(super) fn pass(leaf: &Leaf, span: Span) -> HirExpr {
     }
 }
 
+/// A function value argument the generated pair is specialized on: the callee parameter
+/// it is passed for, the function or lifted closure it names, and that closure's captures,
+/// which the pair takes as trailing inputs.
+#[derive(Debug, Clone)]
+pub(super) struct Target {
+    pub(super) param: usize,
+    pub(super) target: String,
+    pub(super) captures: Vec<String>,
+}
+
+/// What a generated pair is generated for: the callee, the function values it is called
+/// with, and the types of the inputs it is passed and of its result.
+pub(super) struct Signature<'s> {
+    pub(super) target: &'s str,
+    pub(super) targets: &'s [Target],
+    pub(super) inputs: &'s [HirType],
+    pub(super) result: &'s HirType,
+}
+
 /// One generated function: its name, the callee and the types it is called at, and the
 /// active inputs for a reverse function (`None` for a forward one).
 struct Request {
@@ -98,6 +123,7 @@ struct Request {
     /// The `@grad` function whose body first called it, which a refusal names.
     root: String,
     target: String,
+    targets: Vec<Target>,
     inputs: Vec<HirType>,
     result: HirType,
     active: Option<Vec<usize>>,
@@ -113,48 +139,40 @@ pub(crate) struct Calls {
 }
 
 impl Calls {
-    /// The forward function of `target` called on `inputs`.
-    pub(super) fn forward(
-        &mut self,
-        root: &str,
-        target: &str,
-        inputs: &[HirType],
-        result: &HirType,
-        span: Span,
-    ) -> String {
-        self.name(FORWARD_PREFIX, (root, span), target, inputs, result, None)
+    /// The forward function of a call with `signature`.
+    pub(super) fn forward(&mut self, root: &str, signature: &Signature<'_>, span: Span) -> String {
+        self.name(FORWARD_PREFIX, (root, span), signature, None)
     }
 
-    /// The reverse function of `target` called on `inputs`, the ones at `active` active.
+    /// The reverse function of a call with `signature`, the inputs at `active` active.
     pub(super) fn reverse(
         &mut self,
         root: &str,
-        target: &str,
-        inputs: &[HirType],
-        result: &HirType,
+        signature: &Signature<'_>,
         active: &[usize],
         span: Span,
     ) -> String {
-        self.name(
-            REVERSE_PREFIX,
-            (root, span),
-            target,
-            inputs,
-            result,
-            Some(active),
-        )
+        self.name(REVERSE_PREFIX, (root, span), signature, Some(active))
     }
 
     fn name(
         &mut self,
         prefix: &str,
         (root, span): (&str, Span),
-        target: &str,
-        inputs: &[HirType],
-        result: &HirType,
+        signature: &Signature<'_>,
         active: Option<&[usize]>,
     ) -> String {
-        let key = format!("{prefix} {target} {inputs:?} {result:?} {active:?}");
+        let Signature {
+            target,
+            targets,
+            inputs,
+            result,
+        } = signature;
+        let bound: Vec<(usize, &str)> = targets
+            .iter()
+            .map(|bound| (bound.param, bound.target.as_str()))
+            .collect();
+        let key = format!("{prefix} {target} {bound:?} {inputs:?} {result:?} {active:?}");
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
@@ -164,8 +182,9 @@ impl Calls {
             name: name.clone(),
             root: root.to_string(),
             target: target.to_string(),
+            targets: targets.to_vec(),
             inputs: inputs.to_vec(),
-            result: result.clone(),
+            result: (*result).clone(),
             active: active.map(<[usize]>::to_vec),
             span,
         });
@@ -197,21 +216,54 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
     let span = functions
         .function(&request.target)
         .map_or(request.span, |function| function.span);
-    let names = callee
-        .params
-        .iter()
-        .map(|param| param.name.as_str())
-        .chain(callee.captures.iter().map(|capture| capture.name.as_str()));
-    let mut params = Vec::with_capacity(request.inputs.len() + 1);
+    // The callee's parameters other than those bound to a function value, then its own
+    // captures, then each bound function value's captures, as the call passes them.
+    let mut names: Vec<String> = Vec::with_capacity(request.inputs.len());
     let mut bound = HashMap::with_capacity(request.inputs.len());
-    for (name, ty) in names.zip(&request.inputs) {
+    for (index, param) in callee.params.iter().enumerate() {
+        if !request.targets.iter().any(|bound| bound.param == index) {
+            names.push(param.name.clone());
+        }
+    }
+    names.extend(callee.captures.iter().map(|capture| capture.name.clone()));
+    let mut types = request.inputs.iter().skip(names.len());
+    for target in &request.targets {
+        let Some(param) = callee.params.get(target.param) else {
+            return Err(LoweringError::Malformed {
+                detail: "a function value bound past its callee's parameters".to_string(),
+            });
+        };
+        let mut captures = Vec::with_capacity(target.captures.len());
+        for capture in &target.captures {
+            let name = format!("{CAPTURE_PREFIX}{}", names.len());
+            let Some(ty) = types.next() else {
+                return Err(LoweringError::Malformed {
+                    detail: "a function value's capture has no input".to_string(),
+                });
+            };
+            let leaf = Leaf::Var {
+                name: name.clone(),
+                ty: ty.clone(),
+            };
+            captures.push((capture.clone(), leaf));
+            names.push(name);
+        }
+        let leaf = Leaf::Function {
+            target: target.target.clone(),
+            captures,
+            ty: param.ty.clone(),
+        };
+        let _ = bound.insert(param.name.clone(), leaf);
+    }
+    let mut params = Vec::with_capacity(request.inputs.len() + 1);
+    for (name, ty) in names.into_iter().zip(&request.inputs) {
         let leaf = Leaf::Var {
-            name: name.to_string(),
+            name: name.clone(),
             ty: ty.clone(),
         };
-        let _ = bound.insert(name.to_string(), leaf);
+        let _ = bound.insert(name.clone(), leaf);
         params.push(HirParam {
-            name: name.to_string(),
+            name,
             ty: ty.clone(),
             span,
         });

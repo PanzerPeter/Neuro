@@ -105,6 +105,7 @@ tensors/tensor_einsum.nr              40
 tensors/tensor_functional.nr          24
 tensors/tensor_math.nr                10
 tensors/gradient_recursion.nr         117
+tensors/gradient_function_value.nr    74
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
 tensors/tensor_join.nr                55
@@ -211,7 +212,7 @@ showcase/trainer/optim/schedule.nr                  module
 showcase/trainer/train.nr                           module
 
 # --- integration/training: autodiff and training loops ----------------------
-integration/training/activation_fit.nr              33
+integration/training/activation_fit.nr              44
 integration/training/composed_loss.nr               13
 integration/training/frozen_features.nr             23
 integration/training/gradient_loss.nr               45
