@@ -783,8 +783,10 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     );
 }
 
+/// A `.map` and a `.zip` stay one traversal each, of a generated closure, in the forward
+/// replay and in the reverse pass; the `.reduce` is unrolled.
 #[test]
-fn a_traversal_is_unrolled_one_call_per_element() {
+fn a_map_and_a_zip_are_one_traversal_and_a_reduce_is_unrolled() {
     let program = lower(
         r#"
 @grad
@@ -797,6 +799,16 @@ func loss(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     );
     let reverse = item_function(&program, "__loss__rev");
     assert!(!runs_a_function_value(&reverse.body));
+    let rendered = format!("{:?}", reverse.body);
+    // Forward: one map, one zip. Reverse: the map's input partial, and the zip's two.
+    let traversals = rendered.matches("Closure { name: \"__ad_lambda").count();
+    assert_eq!(traversals, 5, "{rendered}");
+    let lambdas = program
+        .items
+        .iter()
+        .filter(|item| matches!(item, HirItem::Closure(c) if c.name.starts_with("__ad_lambda")))
+        .count();
+    assert_eq!(lambdas, 5);
 }
 
 #[test]

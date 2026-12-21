@@ -202,6 +202,7 @@ mod test_harness;
 mod track_caller;
 mod trait_argument_impls;
 mod traits;
+mod traversal_derivatives;
 mod triple_quoted_strings;
 mod tuple_element_places;
 mod tuples;

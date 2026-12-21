@@ -117,9 +117,20 @@ body's `*capture` (a `Deref` of a variable, how it reads a borrowed capture) is 
 leaf, in an expression and at the root of a field chain; through a reference to a number it is
 refused. `Functions` is the tape's view of every lowered function and closure. A slot of function type is
 refused (`RUN_TIME_TARGET`): that is how a target chosen by a branch or a loop is refused. A
-`.map` / `.zip` / `.reduce` is unrolled (`traverse`): one literal-position element read and one
-inlined call per element, in row-major order, the results rebuilt by a tensor literal; over
-`MAX_UNROLLED_ELEMENTS` or a dynamic axis it is refused (`ponytail:` on `traverse`). A plain block
+`.map` / `.zip` is one `Op::Traverse` (`traversal`): the function's `__ad_fwd` pair is requested
+at the element types plus its captures, and wrapped in a generated closure item (`__ad_lambda<N>`,
+`Calls::closure`) whose captures are the tape values the function captured, by their tape names
+(an owned aggregate borrowed). The replay is `receiver.map(lambda)`; the reverse pass runs one
+`__ad_rev` per active input inside another generated closure, as `x.zip(adjoint, partial)` for a
+`.map` and `x.zip(y, partial) * adjoint` with a unit seed for a `.zip`, a scalar capture's
+partials summed with `.sum()`. Neither needs the extents. Generated closures are emitted by
+`derive_callees` and kept in `Calls::built`, so a second derivative chains through them. A
+generated function's tape numbers its entries past any `__ad_v<N>` parameter, which a closure's
+capture becomes. A `.reduce`, and a `.map` / `.zip` the rule cannot take (an active tensor
+capture, a capture that cannot be passed, a result no call returns), is unrolled (`unrolled`):
+one literal-position element read and one inlined call per element, in row-major order, the
+results rebuilt by a tensor literal; over `MAX_UNROLLED_ELEMENTS` or a dynamic axis it is
+refused (`ponytail:` on `unrolled`). A plain block
 value is linearized in a scope of its own. Recursion through an inlined call (a callee already
 being inlined), a method or builtin call and a callee returning nothing are refused.
 

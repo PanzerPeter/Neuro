@@ -445,9 +445,13 @@ an `if` whose arms give different functions, a function reassigned inside a bran
 function-typed parameter of an ordinary function passed on into a `@grad` call whose `.backward()` runs.
 Write the choice as an `if` around two direct calls instead.
 
-`.map`, `.zip` and `.reduce` are unrolled in the derivative, one call per element, in the order the
-traversal runs. A traversal over more than 1024 elements, or over a tensor with a dynamic axis, is
-refused.
+`.map` and `.zip` are differentiated as traversals of their own. The reverse pass runs the
+function's derivative once per element, so the tensor can be any size, and a scalar the function
+captures gets the sum of its partials over every element. A `.reduce` is still unrolled, one call
+per element in the order the traversal runs, and so is a `.map` or `.zip` whose function reads a
+tensor the derivative depends on (`w.map(|x| x * w[0])` while differentiating `w`). An unrolled
+traversal over more than 1024 elements, or over a tensor with a dynamic axis, is refused. See
+[`examples/tensors/gradient_traversal.nr`](../../examples/tensors/gradient_traversal.nr).
 
 Any other construct in a `@grad` body is a compile error that points at it: a `for` over a collection,
 a `loop` (unless its first way out is `if !condition { break }`, which makes it the `while` it spells),

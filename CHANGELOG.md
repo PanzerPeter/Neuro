@@ -13,6 +13,20 @@ means.
 
 ---
 
+## [6.4.0] - 2026-12-21
+
+### Added
+
+- `.map` and `.zip` in a `@grad` function are now differentiated as traversals of their own:
+  the reverse pass runs the function's derivative once per element instead of copying one call
+  per element into the derivative. A traversal can now be any size (the old limit was 1024
+  elements), a scalar the function captures gets the sum of its partials over every element, and
+  `@grad(order: 2)` differentiates through it. `.reduce` and a function that reads a tensor being
+  differentiated keep the old unrolled form and its limit. See
+  [`examples/tensors/gradient_traversal.nr`](examples/tensors/gradient_traversal.nr).
+
+---
+
 ## [6.3.0] - 2026-12-19
 
 ### Added

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use ast_types::BinaryOp;
-use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirTensorApply, HirType};
+use neuro_hir::{HirCapture, HirExpr, HirExprKind, HirParam, HirStmt, HirTensorApply, HirType};
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
@@ -14,7 +14,16 @@ use crate::autodiff::emit::{self, tensor_parts};
 
 use super::leaf::{clone_call, is_copied_field};
 use super::positions::{coordinates, is_float_valued};
-use super::{ArmBody, GPU_CALL, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, Op, RUN_TIME_TARGET};
+use super::{
+    ArmBody, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, Op, RUN_TIME_TARGET,
+    Traversal,
+};
+
+/// A generated closure's element parameters, `__ad_element0` and `__ad_element1`.
+const ELEMENT_PREFIX: &str = "__ad_element";
+
+/// A `.map` partial's parameter holding the adjoint's element.
+const ADJOINT_ELEMENT: &str = "__ad_adjoint";
 
 impl<'f> Linearizer<'f> {
     /// A call to a user function, or through a function value whose target is known here,
@@ -262,11 +271,9 @@ impl<'f> Linearizer<'f> {
             .ok_or_else(|| self.malformed("a block value has no tail"))
     }
 
-    /// `.map(f)`, `.zip(other, f)` or `.reduce(init, f)`, unrolled: one element read per
-    /// position and one inlined call of `f` per element, in the row-major order the backend
-    /// walks, so a `.reduce` folds in the same order and rounds the same way.
-    // ponytail: unrolled per element, hence MAX_UNROLLED_ELEMENTS; a rule per traversal,
-    // with `f`'s derivative as a traversal of its own, is the upgrade for large tensors.
+    /// `.map(f)`, `.zip(other, f)` or `.reduce(init, f)`. A `.map` or `.zip` is one
+    /// traversal with a rule of its own ([`Self::traversal`]); a `.reduce`, and a `.map` or
+    /// `.zip` that rule cannot take, is unrolled ([`Self::unrolled`]).
     pub(super) fn traverse(
         &mut self,
         kind: HirTensorApply,
@@ -275,10 +282,214 @@ impl<'f> Linearizer<'f> {
         callee: &HirExpr,
         expr: &HirExpr,
     ) -> Result<Leaf, LoweringError> {
+        let Leaf::Function {
+            target, captures, ..
+        } = self.leaf(callee)?
+        else {
+            return Err(self.refuse(RUN_TIME_TARGET, expr.span));
+        };
+        let object = self.leaf(receiver)?;
+        let operand = operand.map(|operand| self.leaf(operand)).transpose()?;
+        if kind != HirTensorApply::Reduce
+            && let Some(value) =
+                self.traversal(kind, &target, &captures, &object, operand.as_ref(), expr)?
+        {
+            return Ok(value);
+        }
+        self.unrolled(kind, &target, &captures, &object, operand, expr)
+    }
+
+    /// `.map(f)` or `.zip(other, f)` as one traversal of a generated closure calling `f`'s
+    /// forward function, and in the reverse pass one traversal per active input calling
+    /// `f`'s reverse function for that input on every element. `None` when a capture cannot
+    /// be passed (a function value, an aggregate), an active capture is a tensor (its
+    /// partial per element is a whole tensor), or `f` returns what no call can chain.
+    fn traversal(
+        &mut self,
+        kind: HirTensorApply,
+        target: &str,
+        captures: &[(String, Leaf)],
+        object: &Leaf,
+        other: Option<&Leaf>,
+        expr: &HirExpr,
+    ) -> Result<Option<Leaf>, LoweringError> {
         let span = expr.span;
-        let Some((element, extents)) = tensor_parts(&receiver.ty) else {
+        let Some(callee) = self.functions.callee(target) else {
+            return Err(self.malformed("a function value names no function"));
+        };
+        if self
+            .functions
+            .function(target)
+            .is_some_and(|function| function.target.has_gpu_body())
+        {
+            return Err(self.refuse(GPU_CALL, span));
+        }
+        let elements: Vec<&Leaf> = std::iter::once(object).chain(other).collect();
+        if callee.params.len() != elements.len() || callee.captures.len() != captures.len() {
+            return Err(self.malformed("a traversal whose function takes other arguments"));
+        }
+        let result = callee.return_type.clone();
+        if !callee::is_returned(&result) {
+            return Ok(None);
+        }
+        // Inside the closures: the elements as parameters, then the callee's captures, each
+        // a tape value the closure captures by its tape name.
+        let mut inner = Vec::with_capacity(elements.len() + captures.len());
+        let mut passed = Vec::with_capacity(inner.capacity());
+        let mut params = Vec::with_capacity(elements.len() + 1);
+        for (index, leaf) in elements.iter().enumerate() {
+            let HirType::Tensor { element, .. } = leaf.value_ty() else {
+                return Err(self.malformed("a traversal over a non-tensor"));
+            };
+            let name = format!("{ELEMENT_PREFIX}{index}");
+            inner.push(Leaf::Var {
+                name: name.clone(),
+                ty: (**element).clone(),
+            });
+            passed.push((**element).clone());
+            params.push(HirParam {
+                name,
+                ty: (**element).clone(),
+                span,
+            });
+        }
+        let mut held: Vec<HirCapture> = Vec::new();
+        for (_, leaf) in captures {
+            let Some(ty) = passed_type(leaf) else {
+                return Ok(None);
+            };
+            if self.is_active(leaf) && matches!(leaf.value_ty(), HirType::Tensor { .. }) {
+                return Ok(None);
+            }
+            passed.push(ty);
+            let Leaf::Var { name, ty } = leaf else {
+                inner.push(leaf.clone());
+                continue;
+            };
+            // An owned aggregate is borrowed, as a closure written in the body would.
+            let (ty, borrowed) = match ty {
+                HirType::Tensor { .. } | HirType::Struct(_) | HirType::Array { .. } => {
+                    let reference = HirType::Reference {
+                        inner: Box::new(ty.clone()),
+                        mutable: true,
+                    };
+                    (reference, true)
+                }
+                _ => (ty.clone(), false),
+            };
+            if !held.iter().any(|capture| capture.name == *name) {
+                held.push(HirCapture {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    borrowed,
+                });
+            }
+            inner.push(Leaf::Var {
+                name: name.clone(),
+                ty,
+            });
+        }
+        let constant = self.functions.no_grad.contains(target) || !is_float_valued(&result);
+        let active: Vec<usize> = (0..inner.len())
+            .filter(|index| {
+                let leaf = match index.checked_sub(elements.len()) {
+                    None => elements[*index],
+                    Some(capture) => &captures[capture].1,
+                };
+                !constant && self.is_active(leaf) && is_float_valued(&passed[*index])
+            })
+            .collect();
+
+        let signature = callee::Signature {
+            target,
+            targets: &[],
+            inputs: &passed,
+            result: &result,
+        };
+        let element_types: Vec<HirType> = params.iter().map(|param| param.ty.clone()).collect();
+        let mut calls = self.functions.calls.borrow_mut();
+        let forward = calls.forward(self.function, &signature, span);
+        let body = emit::call(&forward, &inner, None, &result, span);
+        let forward = Lambda {
+            name: calls.closure(params.clone(), result.clone(), body, held.clone(), span),
+            captures: held.clone(),
+            params: element_types.clone(),
+            ret: result.clone(),
+        };
+        let mut derivatives = Vec::with_capacity(active.len());
+        for index in active {
+            let reverse = calls.reverse(self.function, &signature, &[index], self.split, span);
+            let ty = passed[index].referent().clone();
+            // A `.map`'s partial takes the adjoint element as the seed; a `.zip`'s takes a
+            // unit seed, its traversal already holding two tensors, and is scaled after.
+            let (params, seed) = match kind {
+                HirTensorApply::Map => {
+                    let seed = HirParam {
+                        name: ADJOINT_ELEMENT.to_string(),
+                        ty: result.clone(),
+                        span,
+                    };
+                    let leaf = Leaf::Var {
+                        name: ADJOINT_ELEMENT.to_string(),
+                        ty: result.clone(),
+                    };
+                    let mut params = params.clone();
+                    params.push(seed);
+                    (params, leaf)
+                }
+                _ => {
+                    let one = HirExpr::new(
+                        HirExprKind::Literal(Literal::Float(1.0, None)),
+                        result.clone(),
+                        span,
+                    );
+                    (params.clone(), Leaf::Const(one))
+                }
+            };
+            let body = emit::call(&reverse, &inner, Some(&seed), &ty, span);
+            let types = params.iter().map(|param| param.ty.clone()).collect();
+            let lambda = Lambda {
+                name: calls.closure(params, ty.clone(), body, held.clone(), span),
+                captures: held.clone(),
+                params: types,
+                ret: ty,
+            };
+            let leaf = match index.checked_sub(elements.len()) {
+                None => elements[index].clone(),
+                Some(capture) => captures[capture].1.clone(),
+            };
+            derivatives.push((lambda, leaf));
+        }
+        drop(calls);
+        let op = Op::Traverse(Box::new(Traversal {
+            kind,
+            receiver: object.clone(),
+            other: other.cloned(),
+            forward,
+            derivatives,
+        }));
+        Ok(Some(self.push(&expr.ty, span, op)))
+    }
+
+    /// A traversal unrolled: one element read per position and one inlined call of the
+    /// function per element, in the row-major order the backend walks, so a `.reduce` folds
+    /// in the same order and rounds the same way.
+    // ponytail: unrolled per element, hence MAX_UNROLLED_ELEMENTS and a static shape; a
+    // `.reduce` waits on a counted loop's checkpointed reverse pass, and a `.map` / `.zip`
+    // with an active tensor capture on a partial summed over elements.
+    fn unrolled(
+        &mut self,
+        kind: HirTensorApply,
+        target: &str,
+        captures: &[(String, Leaf)],
+        object: &Leaf,
+        operand: Option<Leaf>,
+        expr: &HirExpr,
+    ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
+        let Some((element, extents)) = tensor_parts(object.ty()) else {
             return Err(self.refuse(
-                "a `.map` / `.zip` / `.reduce` over a tensor of dynamic shape",
+                "a `.reduce` over a tensor of dynamic shape, or a `.map` / `.zip` of one whose function reads a tensor the derivative depends on",
                 span,
             ));
         };
@@ -289,18 +500,10 @@ impl<'f> Linearizer<'f> {
             .filter(|count| *count <= MAX_UNROLLED_ELEMENTS);
         let Some(count) = count else {
             let construct = format!(
-                "a `.map` / `.zip` / `.reduce` over more than the {MAX_UNROLLED_ELEMENTS} elements a traversal is unrolled for"
+                "a `.reduce` over more than {MAX_UNROLLED_ELEMENTS} elements, or a `.map` / `.zip` of that many whose function reads a tensor the derivative depends on"
             );
             return Err(self.refuse(&construct, span));
         };
-        let Leaf::Function {
-            target, captures, ..
-        } = self.leaf(callee)?
-        else {
-            return Err(self.refuse(RUN_TIME_TARGET, span));
-        };
-        let object = self.leaf(receiver)?;
-        let operand = operand.map(|operand| self.leaf(operand)).transpose()?;
         let read = |this: &mut Self, object: &Leaf, element: &HirType, flat: usize| {
             let positions = coordinates(flat, &extents, span);
             let object = object.clone();
@@ -310,8 +513,8 @@ impl<'f> Linearizer<'f> {
         if kind == HirTensorApply::Reduce {
             let mut acc = operand.ok_or_else(|| self.malformed("a `.reduce` with no seed"))?;
             for flat in 0..count {
-                let value = read(self, &object, &element, flat);
-                acc = self.inline(&target, captures.clone(), vec![acc, value], span)?;
+                let value = read(self, object, &element, flat);
+                acc = self.inline(target, captures.to_vec(), vec![acc, value], span)?;
             }
             return Ok(acc);
         }
@@ -324,11 +527,11 @@ impl<'f> Linearizer<'f> {
         };
         let mut results = Vec::with_capacity(count);
         for flat in 0..count {
-            let mut args = vec![read(self, &object, &element, flat)];
+            let mut args = vec![read(self, object, &element, flat)];
             if let Some((element, other)) = &other {
                 args.push(read(self, other, element, flat));
             }
-            results.push(self.inline(&target, captures.clone(), args, span)?);
+            results.push(self.inline(target, captures.to_vec(), args, span)?);
         }
         Ok(self.push(&expr.ty, span, Op::Literal(results)))
     }

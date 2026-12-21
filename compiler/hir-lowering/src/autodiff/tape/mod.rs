@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
     HirCapture, HirClosure, HirExpr, HirExprKind, HirFunction, HirItem, HirMathOp, HirParam,
-    HirReduceOp, HirStmt, HirTensorAxis, HirType,
+    HirReduceOp, HirStmt, HirTensorApply, HirTensorAxis, HirType,
 };
 use shared_types::Span;
 
@@ -50,9 +50,10 @@ const ENTRY_PREFIX: &str = "__ad_v";
 /// The tensor method that copies a buffer into a fresh handle, as every backend spells it.
 pub(super) const CLONE_METHOD: &str = "clone";
 
-/// The most elements a `.map` / `.zip` / `.reduce` in a `@grad` body may walk. Each element
-/// is its own inlined call in the forward replay and the reverse sweep, so the derivative's
-/// size grows with the tensor's.
+/// The most elements an unrolled traversal in a `@grad` body may walk: a `.reduce`, or a
+/// `.map` / `.zip` the traversal rule cannot take. Each element is its own inlined call in
+/// the forward replay and the reverse sweep, so the derivative's size grows with the
+/// tensor's.
 const MAX_UNROLLED_ELEMENTS: usize = 1024;
 
 /// What a function value chosen at run time is refused as.
@@ -177,6 +178,46 @@ pub(super) enum Op {
         inputs: Vec<Leaf>,
         derivatives: Vec<(String, Vec<usize>)>,
     },
+    /// `.map(f)` or `.zip(other, f)` as one traversal, boxed for its size.
+    Traverse(Box<Traversal>),
+}
+
+/// A `.map(f)` or `.zip(other, f)` as one traversal calling `forward`, a closure over the
+/// callee's generated forward function. Each of `derivatives` is a closure giving one
+/// input's partial per element, paired with the leaf it is the partial of: the receiver,
+/// `other`, or a scalar capture, whose adjoint sums the partials over every element.
+#[derive(Debug, Clone)]
+pub(super) struct Traversal {
+    pub(super) kind: HirTensorApply,
+    pub(super) receiver: Leaf,
+    pub(super) other: Option<Leaf>,
+    pub(super) forward: Lambda,
+    pub(super) derivatives: Vec<(Lambda, Leaf)>,
+}
+
+/// A closure the derivative generated: the lifted item's name, the tape values it captures,
+/// and the types of its parameters and result.
+#[derive(Debug, Clone)]
+pub(super) struct Lambda {
+    pub(super) name: String,
+    pub(super) captures: Vec<HirCapture>,
+    pub(super) params: Vec<HirType>,
+    pub(super) ret: HirType,
+}
+
+impl Lambda {
+    /// The closure value, as a traversal's function argument.
+    pub(super) fn value(&self, span: Span) -> HirExpr {
+        let kind = HirExprKind::Closure {
+            name: self.name.clone(),
+            captures: self.captures.clone(),
+        };
+        let ty = HirType::Function {
+            params: self.params.clone(),
+            ret: Box::new(self.ret.clone()),
+        };
+        HirExpr::new(kind, ty, span)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -413,7 +454,15 @@ pub(super) fn linearize<'f>(
         active: differentiated.iter().map(|name| name.to_string()).collect(),
         slots: HashSet::new(),
         wrt: Vec::with_capacity(fields.len()),
-        next: 0,
+        // A generated closure's parameters are tape names of the body it was written in,
+        // so the entries here are numbered past them.
+        next: primal
+            .params
+            .iter()
+            .filter_map(|param| param.name.strip_prefix(ENTRY_PREFIX)?.parse::<usize>().ok())
+            .map(|number| number + 1)
+            .max()
+            .unwrap_or(0),
     };
     for field in fields {
         let copy = linearizer.copy_of(field.place.clone());
@@ -527,6 +576,7 @@ impl<'f> Linearizer<'f> {
                 Op::Convert(operand) | Op::Math { operand, .. } => self.is_active(operand),
                 Op::Einsum { operands, .. } => operands.iter().any(|leaf| self.is_active(leaf)),
                 Op::Call { derivatives, .. } => !derivatives.is_empty(),
+                Op::Traverse(traversal) => !traversal.derivatives.is_empty(),
                 Op::Constant(_) => false,
             };
         let name = self.fresh();

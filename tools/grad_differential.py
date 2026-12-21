@@ -1120,6 +1120,32 @@ func function_value_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         lambda a, b, c: (0.5 * a, 0.25 * c, 0.25 * b + 4.0 * c ** 3),
     ),
     TensorCase(
+        # `.map` and `.zip` differentiated as traversals: a closure over an active capture,
+        # a zip whose second operand is itself a traversal, and a named function.
+        "traversals",
+        """
+func tv_soft(v: f32) -> f32 { v - v * v * v * 0.1 }
+
+@grad
+func traversals(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val k = w[2]
+    val a = w.map(|v: f32| -> f32 { v * v * k })
+    val b = w.zip(a, |x: f32, y: f32| -> f32 { x * y })
+    val c = w.map(tv_soft)
+    return Tensor::scalar(a.sum() + b.sum() + c.sum())
+}
+""",
+        (3,),
+        (1.25, -0.5, 1.5),
+        # k sum(w^2) + k sum(w^3) + sum(w - w^3 / 10), with k = w2.
+        lambda a, b, c: (
+            2.0 * c * a + 3.0 * c * a * a + 1.0 - 0.3 * a * a,
+            2.0 * c * b + 3.0 * c * b * b + 1.0 - 0.3 * b * b,
+            2.0 * c * c + 3.0 * c * c * c + 1.0 - 0.3 * c * c
+            + (a * a + b * b + c * c) + (a ** 3 + b ** 3 + c ** 3),
+        ),
+    ),
+    TensorCase(
         # A helper that only reads the parameter takes `&`, and the differentiated `&mut`
         # is handed to it directly, as a shared reborrow, instead of through a copy.
         "read_only_helper",

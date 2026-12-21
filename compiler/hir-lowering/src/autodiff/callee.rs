@@ -25,7 +25,8 @@
 use std::collections::HashMap;
 
 use neuro_hir::{
-    HirExpr, HirExprKind, HirFunction, HirItem, HirParam, HirStmt, HirTarget, HirType,
+    HirCapture, HirClosure, HirExpr, HirExprKind, HirFunction, HirItem, HirParam, HirStmt,
+    HirTarget, HirType,
 };
 use shared_types::Span;
 
@@ -39,6 +40,7 @@ use super::tape::{self, Functions, Leaf};
 /// The prefixes of the generated functions. No user name contains `__`.
 const FORWARD_PREFIX: &str = "__ad_fwd";
 const REVERSE_PREFIX: &str = "__ad_rev";
+const CLOSURE_PREFIX: &str = "__ad_lambda";
 
 /// Starts the reverse function's last parameter, the adjoint of the callee's result. It
 /// ends in the parameter's position, so the reverse function of a reverse function, which
@@ -141,8 +143,13 @@ struct Request {
 pub(crate) struct Calls {
     names: HashMap<String, String>,
     pending: Vec<Request>,
-    /// Every function built so far, which a second derivative calls like any callee.
-    pub(super) built: Vec<HirFunction>,
+    /// Every function and closure built so far, which a second derivative calls like any
+    /// callee.
+    pub(super) built: Vec<HirItem>,
+    /// Generated closures not yet handed out as items.
+    closures: Vec<HirClosure>,
+    /// How many closures were ever generated, which numbers the next.
+    made: usize,
 }
 
 impl Calls {
@@ -162,6 +169,30 @@ impl Calls {
         span: Span,
     ) -> String {
         self.name(REVERSE_PREFIX, (root, span), signature, Some(active), split)
+    }
+
+    /// Lift a closure with `params`, returning `ret` by `body`, capturing `captures`.
+    pub(super) fn closure(
+        &mut self,
+        params: Vec<HirParam>,
+        ret: HirType,
+        body: HirExpr,
+        captures: Vec<HirCapture>,
+        span: Span,
+    ) -> String {
+        let name = format!("{CLOSURE_PREFIX}{}", self.made);
+        self.made += 1;
+        let closure = HirClosure {
+            name: name.clone(),
+            captures,
+            params,
+            return_type: ret,
+            body: vec![HirStmt::Expr(body)],
+            span,
+        };
+        self.built.push(HirItem::Closure(closure.clone()));
+        self.closures.push(closure);
+        name
     }
 
     fn name(
@@ -208,11 +239,15 @@ impl Calls {
 pub(super) fn derive_callees(functions: &Functions<'_>) -> Result<Vec<HirItem>, LoweringError> {
     let mut items = Vec::new();
     loop {
-        let Some(request) = functions.calls.borrow_mut().pending.pop() else {
+        let mut calls = functions.calls.borrow_mut();
+        let Some(request) = calls.pending.pop() else {
+            items.extend(calls.closures.drain(..).map(HirItem::Closure));
             return Ok(items);
         };
+        drop(calls);
         let function = generate(functions, &request)?;
-        functions.calls.borrow_mut().built.push(function.clone());
+        let built = HirItem::Function(function.clone());
+        functions.calls.borrow_mut().built.push(built);
         items.push(HirItem::Function(function));
     }
 }

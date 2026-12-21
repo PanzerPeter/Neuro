@@ -8,13 +8,13 @@
 
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
-    AxisNames, HirExpr, HirExprKind, HirMathOp, HirPlace, HirReduceOp, HirStmt, HirTensorAxis,
-    HirType, static_shape,
+    AxisNames, HirExpr, HirExprKind, HirMathOp, HirPlace, HirReduceOp, HirStmt, HirTensorApply,
+    HirTensorAxis, HirType, static_shape,
 };
 use shared_types::{Literal, Span};
 
 use super::callee;
-use super::tape::Leaf;
+use super::tape::{Lambda, Leaf};
 use crate::LoweringError;
 
 /// The prefix of a reverse-pass temporary, distinct from the tape's own entries.
@@ -96,6 +96,25 @@ pub(super) fn call(
     let kind = HirExprKind::Call {
         callee: Box::new(callee),
         args,
+    };
+    HirExpr::new(kind, ty.clone(), span)
+}
+
+/// `receiver.map(f)` or `receiver.zip(other, f)` of the generated closure `lambda`, every
+/// tensor operand borrowed.
+pub(super) fn traversal(
+    kind: HirTensorApply,
+    receiver: &Leaf,
+    other: Option<&Leaf>,
+    lambda: &Lambda,
+    ty: &HirType,
+    span: Span,
+) -> HirExpr {
+    let kind = HirExprKind::TensorApply {
+        kind,
+        receiver: Box::new(operand(receiver, span)),
+        operand: other.map(|other| Box::new(operand(other, span))),
+        callee: Box::new(lambda.value(span)),
     };
     HirExpr::new(kind, ty.clone(), span)
 }
@@ -406,6 +425,24 @@ impl Emitter {
             index,
         };
         self.bind(kind, ty)
+    }
+
+    /// `receiver.zip(other, f)` of the generated closure `lambda`, a tensor of `receiver`'s
+    /// shape holding `lambda`'s results.
+    pub(super) fn zip(&mut self, receiver: &Leaf, other: &Leaf, lambda: &Lambda) -> Leaf {
+        let mut ty = receiver.value_ty().clone();
+        if let HirType::Tensor { element, .. } = &mut ty {
+            **element = lambda.ret.clone();
+        }
+        let zipped = traversal(
+            HirTensorApply::Zip,
+            receiver,
+            Some(other),
+            lambda,
+            &ty,
+            self.span,
+        );
+        self.bind(zipped.kind, ty)
     }
 
     pub(super) fn sum_all(&mut self, tensor: &Leaf) -> Leaf {

@@ -21,7 +21,7 @@ use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirTensorAxis, HirType};
 
 use super::emit::{self, Emitter};
 use super::rules::{self, Adjoints};
-use super::tape::{Branch, Entry, Leaf, Loop, Node, Op, Slot};
+use super::tape::{Branch, Entry, Leaf, Loop, Node, Op, Slot, Traversal};
 use crate::LoweringError;
 
 /// Emit the forward computation of `nodes`, with every operand borrowed.
@@ -135,6 +135,18 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
         Op::Call {
             function, inputs, ..
         } => return Ok(emit::call(function, inputs, None, &entry.ty, entry.span)),
+        Op::Traverse(traversal) => {
+            let Traversal {
+                kind,
+                receiver,
+                other,
+                forward,
+                ..
+            } = &**traversal;
+            let traversal =
+                emit::traversal(*kind, receiver, other.as_ref(), forward, &entry.ty, span);
+            return Ok(traversal);
+        }
         Op::Constant(expr) => return Ok(expr.clone()),
     };
     Ok(HirExpr::new(kind, entry.ty.clone(), entry.span))

@@ -7,10 +7,10 @@
 use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirMathOp, HirReduceOp, HirType};
+use neuro_hir::{HirMathOp, HirReduceOp, HirTensorApply, HirType};
 
 use super::emit::{Emitter, element_type, tensor_parts, tensor_type};
-use super::tape::{Entry, Leaf, Op, literal_offset};
+use super::tape::{Entry, Leaf, Op, Traversal, literal_offset};
 use crate::LoweringError;
 
 #[derive(Default)]
@@ -294,6 +294,32 @@ pub(super) fn propagate(
                     let contribution = em.tuple_field(&tuple, field, ty);
                     adjoints.add(&inputs[*index], contribution);
                 }
+            }
+            Ok(())
+        }
+        // The partial of a `.map` input already carries its adjoint element; a `.zip`'s is
+        // scaled by it. A capture's adjoint sums its partials over every element.
+        Op::Traverse(traversal) => {
+            let Traversal {
+                kind,
+                receiver,
+                other,
+                derivatives,
+                ..
+            } = &**traversal;
+            for (lambda, input) in derivatives {
+                let partial = match (kind, other) {
+                    (HirTensorApply::Zip, Some(other)) => {
+                        let unit = em.zip(receiver, other, lambda);
+                        em.binary(BinaryOp::Multiply, &unit, adjoint)?
+                    }
+                    _ => em.zip(receiver, adjoint, lambda),
+                };
+                let contribution = match input.value_ty() {
+                    HirType::Tensor { .. } => partial,
+                    _ => em.sum_all(&partial),
+                };
+                adjoints.add(input, contribution);
             }
             Ok(())
         }

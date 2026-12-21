@@ -733,7 +733,7 @@ fn derive_reverse(
         generated = callee::derive_callees(functions)?;
         let mut callable = functions.items.to_vec();
         let built = functions.calls.borrow().built.clone();
-        callable.extend(built.into_iter().map(HirItem::Function));
+        callable.extend(built);
         let second = Functions::of(&callable, functions.no_grad, functions.calls.take());
         for gradient in &derivative.gradients {
             let hvp = hessian_vector_product(primal, key, &second, &derivative, gradient, &extra)?;

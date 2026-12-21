@@ -4,8 +4,9 @@
 // a GELU built from `.erf()` and bounded with `.clamp(lo, hi)`, `@` the forward pass, and `-=`
 // the update. The fourth activation calls a recursive helper that takes a function value.
 // The derivative is built at compile time for each
-// function value named at the call (a closure literal or a composition). A function chosen
-// at run time is refused, since no derivative was built for it.
+// function value named at the call (a closure literal or a composition), and each `.map`
+// is differentiated as one traversal of that function's derivative. A function chosen at
+// run time is refused, since no derivative was built for it.
 
 // Four samples of two features. The targets are exactly `x @ [1, 2]`.
 
