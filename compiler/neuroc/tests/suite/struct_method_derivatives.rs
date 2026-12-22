@@ -507,3 +507,73 @@ func main() -> i32 {
         "{err}"
     );
 }
+
+/// A `mut` binding that starts as a copy of a parameter or a field, or as a borrow an `if`
+/// chooses, is reassigned in a loop and a branch: `8 sum(w)` twice plus `sum(w)` at
+/// `w = [1, 2]` is 51, gradient `[17, 17]`.
+#[test]
+fn regression_a_cloned_parameter_carried_out_of_a_loop_was_refused() {
+    let source = r#"
+struct Model { export w: Tensor<f32, [2]>, other: Tensor<f32, [2]> }
+
+func grow(x: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, [2]> {
+    mut cur = x.clone()
+    for i in 0..n { cur = &cur * 2.0 }
+    cur
+}
+
+impl Model {
+    @grad(wrt: [self.w])
+    func loss(&mut self, n: i32) -> Tensor<f32, []> {
+        mut cur = self.w.clone()
+        for i in 0..n { cur = &cur * 2.0 }
+        if n > 1 { cur = &cur * 1.0 }
+        val chosen = if n > 1 { &self.w } else { &self.other }
+        Tensor::scalar(cur.sum() + grow(&self.w, n).sum() + chosen.sum())
+    }
+}
+
+func main() -> i32 {
+    mut m = Model { w: [1.0, 2.0], other: [9.0, 9.0] }
+    val l = m.loss(3)
+    l.backward()
+    val g = m.w.grad()
+    println("{l.item()} {g[0]} {g[1]}")
+    0
+}
+"#;
+    assert_eq!(stdout_of("cloned_slot.nr", source), "51.0 17.0 17.0\n");
+}
+
+/// `sum((2 (3 x))^2) = 36 sum(x^2)` at `x = [1, 2]`: 180, gradient `72 x`. Every tensor
+/// argument is a borrowed temporary, one of them a method's own call result.
+#[test]
+fn regression_a_borrowed_temporary_argument_was_refused() {
+    let source = r#"
+struct Scale { k: f32 }
+
+impl Scale {
+    func apply(&self, x: &Tensor<f32, [2]>) -> Tensor<f32, [2]> { x * self.k }
+}
+
+func square_sum(x: &Tensor<f32, [2]>) -> f32 { (x * x).sum() }
+
+@grad
+func f(x: &mut Tensor<f32, [2]>, s: &Scale) -> Tensor<f32, []> {
+    Tensor::scalar(square_sum(&s.apply(&(x * 2.0))))
+}
+
+func main() -> i32 {
+    mut x: Tensor<f32, [2]> = [1.0, 2.0]
+    val l = f(&mut x, &Scale { k: 3.0 })
+    l.backward()
+    val g = x.grad()
+    println("{l.item()} {g[0]} {g[1]}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("borrowed_temporary.nr", source),
+        "180.0 72.0 144.0\n"
+    );
+}

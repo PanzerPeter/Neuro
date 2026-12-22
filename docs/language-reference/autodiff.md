@@ -466,7 +466,8 @@ Write the choice as an `if` around two direct calls instead.
 function's derivative once per element, so the tensor can be any size, and a scalar the function
 captures gets the sum of its partials over every element. A `.reduce` is still unrolled, one call
 per element in the order the traversal runs, and so is a `.map` or `.zip` whose function reads a
-tensor the derivative depends on (`w.map(|x| x * w[0])` while differentiating `w`). An unrolled
+tensor the derivative depends on (`w.map(|x| x * w[0])` while differentiating `w`), a struct
+holding a field listed in `wrt:` included. An unrolled
 traversal over more than 1024 elements, or over a tensor with a dynamic axis, is refused. See
 [`examples/tensors/gradient_traversal.nr`](../../examples/tensors/gradient_traversal.nr).
 

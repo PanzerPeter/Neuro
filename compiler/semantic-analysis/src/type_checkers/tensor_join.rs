@@ -61,7 +61,7 @@ impl TypeChecker {
         };
         let types: Vec<Type> = elements
             .iter()
-            .map(|part| self.check_expr(part, None).unwrap_or(Type::Unknown))
+            .map(|part| self.check_call_operand(part, None).unwrap_or(Type::Unknown))
             .collect();
         let Some(axis_arg) = rest.first().filter(|_| rest.len() == 1) else {
             self.record_error(TypeError::ArgumentCountMismatch {

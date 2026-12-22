@@ -39,6 +39,7 @@ mod collection_string_ownership;
 mod collections;
 mod combinations_5d;
 mod combinations_5e;
+mod combinations_6a;
 mod comparison_chains;
 mod compose_operator;
 mod compound_assignment;

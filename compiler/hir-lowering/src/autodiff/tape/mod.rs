@@ -677,12 +677,18 @@ impl<'f> Linearizer<'f> {
         let _ = self.aliases.insert(name.to_string(), leaf);
     }
 
-    /// A new slot of type `ty` holding one of `values`, active when any of them is.
+    /// A new slot of type `ty` holding one of `values`, active when any of them is. A slot
+    /// owns its tensor, so one standing for a borrow (a copied parameter or field, which the
+    /// tape reads in place) holds a copy of what the borrow names.
     fn slot(&mut self, ty: &HirType, values: &[&Leaf], span: Span) -> Result<Slot, LoweringError> {
         // A function value leaving a branch or a loop is one whose target the path decides.
         if matches!(ty, HirType::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, span));
         }
+        let ty = match ty {
+            HirType::Reference { inner, .. } if matches!(**inner, HirType::Tensor { .. }) => inner,
+            _ => ty,
+        };
         if !is_slot_type(ty) {
             return Err(self.refuse(
                 "a value of this type carried out of a branch or a loop",
@@ -848,21 +854,13 @@ impl<'f> Linearizer<'f> {
                 operand,
                 callee,
             } => self.traverse(*kind, receiver, operand.as_deref(), callee, expr),
-            // Reading through `&x` reads `x`; the replay borrows every tensor operand anyway.
-            // A field is a borrow of its own, and a struct a value the body never writes.
+            // Reading through `&x` reads `x`, a borrowed temporary's tape value included; the
+            // replay borrows every tensor operand anyway. A field is a borrow of its own, and
+            // a struct a value the body never writes.
             HirExprKind::Reference {
                 operand,
                 mutable: false,
-            } if matches!(
-                operand.kind,
-                HirExprKind::Variable(_)
-                    | HirExprKind::FieldAccess { .. }
-                    | HirExprKind::Index { .. }
-                    | HirExprKind::StructLiteral { base: None, .. }
-            ) =>
-            {
-                self.leaf(operand)
-            }
+            } => self.leaf(operand),
             HirExprKind::StructLiteral {
                 fields, base: None, ..
             } => {

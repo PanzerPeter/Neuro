@@ -83,7 +83,7 @@ the sweep leaves its adjoint for the bundle, and `field_borrow` hands every read
 has that path (`receiver_path`) the same borrow. Its bundle field is `self__<step>__...`
 (`field_key`), a name no declaration can spell. `x.clone()` of a tensor is `x` itself on the tape
 (`cloned_tensor`): tape values are never written after they are made. A borrowed tape value is
-copied wherever an owner is needed: into a slot (`store`), as a returned loss, as a chained
+copied wherever an owner is needed: into a slot (`store`; `slot` types it as the owned tensor), as a returned loss, as a chained
 call's result (`owned`).
 A struct the body builds (a `StructLiteral` without `..base`) is a `Leaf::Struct`, its fields held
 as leaves (scalar replacement), so a field read is the field's leaf (`built_field`) and an active
@@ -135,14 +135,14 @@ refused (`RUN_TIME_TARGET`): that is how a target chosen by a branch or a loop i
 `.map` / `.zip` is one `Op::Traverse` (`traversal`): the function's `__ad_fwd` pair is requested
 at the element types plus its captures, and wrapped in a generated closure item (`__ad_lambda<N>`,
 `Calls::closure`) whose captures are the tape values the function captured, by their tape names
-(an owned aggregate borrowed). The replay is `receiver.map(lambda)`; the reverse pass runs one
+(an owned aggregate, or a struct or array place, borrowed). The replay is `receiver.map(lambda)`; the reverse pass runs one
 `__ad_rev` per active input inside another generated closure, as `x.zip(adjoint, partial)` for a
 `.map` and `x.zip(y, partial) * adjoint` with a unit seed for a `.zip`, a scalar capture's
 partials summed with `.sum()`. Neither needs the extents. Generated closures are emitted by
 `derive_callees` and kept in `Calls::built`, so a second derivative chains through them. A
 generated function's tape numbers its entries past any `__ad_v<N>` parameter, which a closure's
 capture becomes. A `.reduce`, and a `.map` / `.zip` the rule cannot take (an active tensor
-capture, a capture that cannot be passed, a result no call returns), is unrolled (`unrolled`):
+capture, a struct holding a `wrt:` field, a capture that cannot be passed, a result no call returns), is unrolled (`unrolled`):
 one literal-position element read and one inlined call per element, in row-major order, the
 results rebuilt by a tensor literal; over `MAX_UNROLLED_ELEMENTS` or a dynamic axis it is
 refused (`ponytail:` on `unrolled`). A plain block
@@ -163,7 +163,9 @@ cloned, a struct or array rebuilt field by field, a `Leaf::Struct` rebuilt from 
 the reverse pass reads it again. A `&mut` argument, and a by-value one `copied` cannot copy (an
 enum, a collection, a type with a `Drop` impl, from `Functions::dropped`), is refused at the
 argument. A `@no_grad` call returning nothing, written as a statement, is a `Void` entry the
-forward replay emits as an expression statement.
+forward replay emits as an expression statement. Under a traversal such a function is a constant
+too: the `.map` / `.zip` closure calls the function itself rather than an `__ad_fwd` of it, and
+`.reduce` runs as written (`constant_fold`).
 A call to a `@gpu` function that is not also `@no_grad` is refused at the call: chaining or
 inlining it would run its body on the host, which `@gpu` forbids.
 
@@ -253,7 +255,10 @@ before the second `Functions` is dropped. A reverse function's seed parameter is
 `__ad_seed<position>`, so the reverse function of a reverse function does not shadow its callee's
 seed. For the second pass to read the first derivative back, the tape accepts
 the one construct the forward replay emits that a user rarely writes: `loop { C; if !t { break
-}; B }` is linearized as `while { C; t } { B }` (`guarded_loop`), in any `@grad` body. The
+}; B }` is linearized as `while { C; t } { B }` (`exit_tested_loop`), in any `@grad` body. A
+`Loop`'s condition tape is not replayed by the reverse pass and its writes end with the last test,
+so a condition that writes an outer binding, or a `C` that declares a user name, takes
+`flagged_loop` instead: `more = true; while more { C; if t { B } else { more = false } }`. The
 one first-derivative construct the tape cannot read back is the element STORE a run-time element
 read's adjoint scatters through, so under `order: 2` such a read is refused at the read
 (`run_time_read`), in the body or in a split generated body. A method's `wrt:` fields are never reached here: the checker refuses

@@ -186,7 +186,7 @@ impl TypeChecker {
     /// The element type of `.zip`'s second tensor, once it is known to be a tensor
     /// carrying the receiver's shape.
     fn zip_operand(&mut self, element: &Type, shape: &[TensorAxis], entry: &Expr) -> Option<Type> {
-        let operand = self.check_expr(entry, None)?;
+        let operand = self.check_call_operand(entry, None)?;
         let Type::Tensor {
             element: other_element,
             shape: other_shape,

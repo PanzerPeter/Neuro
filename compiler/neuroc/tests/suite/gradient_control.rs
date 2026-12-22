@@ -5,7 +5,7 @@
 //! The gradients here are analytic, so each program pins its result in its exit code;
 //! `grad_differential` checks the first-order fences against finite differences of the
 //! function with the fenced values frozen.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, stdout_of};
 use std::process::Command;
 
 fn run(test: &CompileTest, name: &str, source: &str) -> i32 {
@@ -264,4 +264,206 @@ func main() -> i32 { scale() as i32 }
         .check("unknown_attribute.nr", source)
         .expect_err("an unknown attribute must be refused");
     assert!(err.contains("`@no_grda` is not an attribute"), "got: {err}");
+}
+
+/// A `@no_grad` function is a constant under every traversal: `x.reduce` and `x.map` of one
+/// at `x = [1, 2]` add 3 and 11 and no gradient, and `sum(x)` alone gives `[1, 1]`. Its body
+/// is never differentiated, so `bucket` may hold a `match`. Under `order: 2`,
+/// `sum(x^2) * 3 = 15` has gradient `6 x` and Hessian `6 I`.
+#[test]
+fn regression_a_no_grad_function_in_a_traversal_was_differentiated() {
+    let source = r#"
+@no_grad
+func add(a: f32, b: f32) -> f32 { a + b }
+
+@no_grad
+func bucket(v: f32) -> f32 {
+    match v as i32 { 1 => 5.0, 2 => 6.0, _ => 9.0 }
+}
+
+@no_grad
+func pick(v: f32, w: f32) -> f32 {
+    match v as i32 { 1 => 0.0, _ => w - w }
+}
+
+@grad
+func f(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val folded = x.reduce(0.0, add)
+    Tensor::scalar(folded + x.map(bucket).sum() + x.zip(x, pick).sum() + x.sum())
+}
+
+@grad(order: 2)
+func g(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    Tensor::scalar((x * x).sum() * x.reduce(0.0, add))
+}
+
+func main() -> i32 {
+    mut x: Tensor<f32, [2]> = [1.0, 2.0]
+    val l = f(&mut x)
+    l.backward()
+    val d = x.grad()
+    println("{l.item()} {d[0]} {d[1]}")
+    mut y: Tensor<f32, [2]> = [1.0, 2.0]
+    val m = g(&mut y)
+    m.backward()
+    val e = y.grad()
+    val h = y.hessian()
+    println("{m.item()} {e[0]} {e[1]} {h[0, 0]} {h[0, 1]} {h[1, 1]}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("no_grad_traversal.nr", source),
+        "17.0 1.0 1.0\n15.0 6.0 12.0 6.0 0.0 6.0\n"
+    );
+}
+
+/// What a loop's condition writes or declares reaches the body and the code after the loop.
+/// The condition's last run counts too, although no body follows it. At `x = [1, 2]`:
+/// `after` is `4 x * 3`, `overwritten` the same with the body resetting what the condition
+/// wrote, `written` is `8 x`, `declared` is `4 x * 10` past a shadow, `tensor` is `3 * 4 x`,
+/// and `nested` is `(1 + 4 + 27) x * 4`. `twice` is `3 * (4 x)^2`, so its gradient is `96 x`
+/// and its Hessian `96 I`.
+#[test]
+fn regression_a_loop_condition_that_writes_lost_the_write() {
+    let source = r#"
+@grad
+func after(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut i: i32 = 0
+    mut y = x * 1.0
+    loop {
+        i = i + 1
+        if !(i < 3) { break }
+        y = y * 2.0
+    }
+    Tensor::scalar((y * (i as f32)).sum())
+}
+
+@grad
+func overwritten(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut n: i32 = 0
+    mut i: i32 = 0
+    mut y = x * 1.0
+    while { i = n + 1
+        i < 3 } {
+        y = y * 2.0
+        n = n + 1
+        i = 0
+    }
+    Tensor::scalar((y * (i as f32)).sum())
+}
+
+@grad
+func written(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut i: i32 = 0
+    mut y = x * 1.0
+    loop {
+        y = y * 2.0
+        i = i + 1
+        if !(i < 3) { break }
+    }
+    Tensor::scalar(y.sum())
+}
+
+@grad
+func declared(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val a: f32 = 10.0
+    mut i: i32 = 0
+    mut y = x * 1.0
+    loop {
+        val a: f32 = 2.0
+        if !(i < 2) { break }
+        y = y * a
+        i = i + 1
+    }
+    Tensor::scalar((y * a).sum())
+}
+
+@grad
+func tensor(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut n: i32 = 0
+    mut y = x * 1.0
+    mut w = x * 1.0
+    while { w = &y * 3.0
+        n < 2 } {
+        y = y * 2.0
+        w = &y * 7.0
+        n = n + 1
+    }
+    Tensor::scalar(w.sum())
+}
+
+func total(x: &Tensor<f32, [2]>) -> f32 {
+    mut n: i32 = 0
+    mut sum = x * 0.0
+    while { n = n + 1
+        n < 4 } {
+        mut j: i32 = 0
+        mut p = x * 1.0
+        loop {
+            val limit = n
+            j = j + 1
+            if !(j < limit) { break }
+            p = p * (limit as f32)
+        }
+        sum = sum + p * (j as f32)
+    }
+    (sum * (n as f32)).sum()
+}
+
+@grad
+func nested(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(total(x)) }
+
+@grad(order: 2)
+func twice(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut n: i32 = 0
+    mut i: i32 = 0
+    mut y = x * 1.0
+    while { i = n + 1
+        i < 3 } {
+        y = y * 2.0
+        n = n + 1
+        i = 0
+    }
+    val z = &y * &y
+    Tensor::scalar((z * (i as f32)).sum())
+}
+
+func main() -> i32 {
+    mut a: Tensor<f32, [2]> = [1.0, 2.0]
+    mut b: Tensor<f32, [2]> = [1.0, 2.0]
+    mut c: Tensor<f32, [2]> = [1.0, 2.0]
+    mut d: Tensor<f32, [2]> = [1.0, 2.0]
+    mut e: Tensor<f32, [2]> = [1.0, 2.0]
+    mut g: Tensor<f32, [2]> = [1.0, 2.0]
+    mut h: Tensor<f32, [2]> = [1.0, 2.0]
+    val la = after(&mut a)
+    la.backward()
+    println("{la.item()} {a.grad()[0]} {a.grad()[1]}")
+    val lb = overwritten(&mut b)
+    lb.backward()
+    println("{lb.item()} {b.grad()[0]} {b.grad()[1]}")
+    val lc = written(&mut c)
+    lc.backward()
+    println("{lc.item()} {c.grad()[0]} {c.grad()[1]}")
+    val ld = declared(&mut d)
+    ld.backward()
+    println("{ld.item()} {d.grad()[0]} {d.grad()[1]}")
+    val le = tensor(&mut e)
+    le.backward()
+    println("{le.item()} {e.grad()[0]} {e.grad()[1]}")
+    val lg = nested(&mut g)
+    lg.backward()
+    println("{lg.item()} {g.grad()[0]} {g.grad()[1]}")
+    val lh = twice(&mut h)
+    lh.backward()
+    println("{lh.item()} {h.grad()[1]} {h.hessian()[0, 0]} {h.hessian()[0, 1]}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("loop_condition_writes.nr", source),
+        "36.0 12.0 12.0\n36.0 12.0 12.0\n24.0 8.0 8.0\n120.0 40.0 40.0\n36.0 12.0 12.0\n\
+         384.0 128.0 128.0\n240.0 192.0 96.0 0.0\n"
+    );
 }

@@ -12,15 +12,12 @@ use crate::LoweringError;
 use super::leaf::is_arithmetic;
 use super::positions::{constant_stride, describe_stmt, integer_min, is_float_valued, stmt_span};
 use super::{
-    Arm, ArmBody, Branch, Carried, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop, Node, Op,
-    RUN_TIME_STRIDE, Slot,
+    Arm, ArmBody, Branch, Carried, ENTRY_PREFIX, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop,
+    Node, Op, RUN_TIME_STRIDE, Slot,
 };
 
-/// `loop { C; if !t { break }; B }` as the `while { C; t } { B }` it is: the condition, a
-/// block value when `C` is not empty, and the body `B`. It is the form a derivative's own
-/// forward replay gives a `while`, so a second derivative reads one back through it. Any
-/// other `loop` is `None`.
-pub(super) fn guarded_loop(body: &[HirStmt], span: Span) -> Option<(HirExpr, &[HirStmt])> {
+/// `loop { C; if !t { break }; B }` split into `C`, `t` and `B`. Any other `loop` is `None`.
+pub(super) fn guarded_loop(body: &[HirStmt]) -> Option<(&[HirStmt], &HirExpr, &[HirStmt])> {
     let exit = body.iter().position(is_loop_exit)?;
     let HirStmt::If { condition, .. } = &body[exit] else {
         return None;
@@ -28,14 +25,7 @@ pub(super) fn guarded_loop(body: &[HirStmt], span: Span) -> Option<(HirExpr, &[H
     let HirExprKind::Unary { operand: test, .. } = &condition.kind else {
         return None;
     };
-    let prelude = &body[..exit];
-    if prelude.is_empty() {
-        return Some(((**test).clone(), &body[exit + 1..]));
-    }
-    let mut stmts = prelude.to_vec();
-    stmts.push(HirStmt::Expr((**test).clone()));
-    let condition = HirExpr::new(HirExprKind::Block { stmts }, HirType::Bool, span);
-    Some((condition, &body[exit + 1..]))
+    Some((&body[..exit], test, &body[exit + 1..]))
 }
 
 /// `if !t { break }`, with no label, value or other arm.
@@ -198,10 +188,10 @@ impl<'f> Linearizer<'f> {
                 ty: HirType::Void,
                 span,
             }) => {
-                let Some((condition, body)) = guarded_loop(body, *span) else {
+                let Some((prelude, test, body)) = guarded_loop(body) else {
                     return Err(self.refuse("a `loop`", *span));
                 };
-                self.while_loop(&condition, body, *span)
+                self.exit_tested_loop(prelude, test, body, *span)
             }
             HirStmt::Expr(call) if self.calls_a_kernel(call) => {
                 Err(self.refuse(KERNEL_CALL, call.span))
@@ -315,6 +305,76 @@ impl<'f> Linearizer<'f> {
         Ok(value)
     }
 
+    /// `loop { prelude; if !test { break }; body }`, as `while { prelude; test } { body }`
+    /// when the prelude declares nothing the body could read. That is the form a derivative's
+    /// own forward replay gives a `while`, so a second derivative reads one back through it.
+    fn exit_tested_loop(
+        &mut self,
+        prelude: &[HirStmt],
+        test: &HirExpr,
+        body: &[HirStmt],
+        span: Span,
+    ) -> Result<(), LoweringError> {
+        if prelude.is_empty() {
+            return self.while_loop(test, body, span);
+        }
+        let declares = prelude.iter().any(
+            |stmt| matches!(stmt, HirStmt::VarDecl { name, .. } if !name.starts_with(ENTRY_PREFIX)),
+        );
+        if declares {
+            return self.flagged_loop(prelude, test, body, span);
+        }
+        let mut stmts = prelude.to_vec();
+        stmts.push(HirStmt::Expr(test.clone()));
+        let condition = HirExpr::new(HirExprKind::Block { stmts }, HirType::Bool, span);
+        self.while_loop(&condition, body, span)
+    }
+
+    /// The same loop as `more = true; while more { prelude; if test { body } else { more =
+    /// false } }`. A [`Loop`]'s condition is not replayed by its reverse pass and its writes
+    /// do not outlive the last test, so one the body or the code after the loop depends on
+    /// runs in the body instead.
+    fn flagged_loop(
+        &mut self,
+        prelude: &[HirStmt],
+        test: &HirExpr,
+        body: &[HirStmt],
+        span: Span,
+    ) -> Result<(), LoweringError> {
+        let more = self.fresh();
+        let flag = |value| {
+            HirExpr::new(
+                HirExprKind::Literal(Literal::Boolean(value)),
+                HirType::Bool,
+                span,
+            )
+        };
+        self.stmt(&HirStmt::VarDecl {
+            name: more.clone(),
+            ty: HirType::Bool,
+            init: Some(flag(true)),
+            mutable: true,
+            span,
+        })?;
+        let mut looped = prelude.to_vec();
+        looped.push(HirStmt::If {
+            condition: test.clone(),
+            then_block: body.to_vec(),
+            else_if_blocks: Vec::new(),
+            else_block: Some(vec![HirStmt::Assign {
+                place: HirPlace::Var {
+                    name: more.clone(),
+                    ty: HirType::Bool,
+                },
+                value: flag(false),
+                span,
+            }]),
+            span,
+        });
+        let condition = HirExpr::new(HirExprKind::Variable(more), HirType::Bool, span);
+        self.while_loop(&condition, &looped, span)
+    }
+
     /// `while condition { body }`. A first pass finds the bindings the body reassigns;
     /// the body is then linearized reading each through its slot, again whenever a slot
     /// turns out to be active only because the body makes it so.
@@ -325,10 +385,16 @@ impl<'f> Linearizer<'f> {
         span: Span,
     ) -> Result<(), LoweringError> {
         let before = self.aliases.clone();
+        let mut condition_writes = false;
         let discovery = self.scoped(&before, &mut |this: &mut Self| {
             let _ = this.leaf(condition)?;
+            condition_writes = !changed(&before, [&this.aliases]).is_empty();
             this.block(body).map(|()| None)
         })?;
+        if condition_writes {
+            self.aliases = before;
+            return self.flagged_loop(&[], condition, body, span);
+        }
         let mut carried = Vec::new();
         for (name, entry) in changed(&before, [&discovery.exit]) {
             let slot = self.slot(entry.ty(), &[&entry], span)?;

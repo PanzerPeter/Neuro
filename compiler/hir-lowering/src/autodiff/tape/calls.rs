@@ -424,6 +424,9 @@ impl<'f> Linearizer<'f> {
         };
         let object = self.leaf(receiver)?;
         let operand = operand.map(|operand| self.leaf(operand)).transpose()?;
+        if kind == HirTensorApply::Reduce && self.functions.no_grad.contains(&target) {
+            return self.constant_fold(&target, &object, operand.as_ref(), expr);
+        }
         if kind != HirTensorApply::Reduce
             && let Some(value) =
                 self.traversal(kind, &target, &captures, &object, operand.as_ref(), expr)?
@@ -433,11 +436,61 @@ impl<'f> Linearizer<'f> {
         self.unrolled(kind, &target, &captures, &object, operand, expr)
     }
 
+    /// `.reduce(init, f)` of a `@no_grad` function, run as written and a constant to the
+    /// derivative, as a call of one is.
+    fn constant_fold(
+        &mut self,
+        target: &str,
+        object: &Leaf,
+        init: Option<&Leaf>,
+        expr: &HirExpr,
+    ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
+        let Some(callee) = self.functions.callee(target) else {
+            return Err(self.malformed("a function value names no function"));
+        };
+        let elements: Vec<Leaf> = callee
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| Leaf::Var {
+                name: format!("{ELEMENT_PREFIX}{index}"),
+                ty: param.ty.clone(),
+            })
+            .collect();
+        let params: Vec<HirParam> = elements
+            .iter()
+            .filter_map(|leaf| {
+                Some(HirParam {
+                    name: leaf.var_name()?.to_string(),
+                    ty: leaf.ty().clone(),
+                    span,
+                })
+            })
+            .collect();
+        let ret = callee.return_type.clone();
+        let body = emit::call(target, &elements, None, &ret, span);
+        let types = params.iter().map(|param| param.ty.clone()).collect();
+        let mut calls = self.functions.calls.borrow_mut();
+        let lambda = Lambda {
+            name: calls.closure(params, ret.clone(), body, Vec::new(), span),
+            captures: Vec::new(),
+            params: types,
+            ret,
+        };
+        drop(calls);
+        let kind = HirTensorApply::Reduce;
+        let fold = emit::traversal(kind, object, init, &lambda, &expr.ty, span);
+        Ok(self.push(&expr.ty, span, Op::Constant(fold)))
+    }
+
     /// `.map(f)` or `.zip(other, f)` as one traversal of a generated closure calling `f`'s
     /// forward function, and in the reverse pass one traversal per active input calling
     /// `f`'s reverse function for that input on every element. `None` when a capture cannot
     /// be passed (a function value, an aggregate), an active capture is a tensor (its
-    /// partial per element is a whole tensor), or `f` returns what no call can chain.
+    /// partial per element is a whole tensor) or a struct holding a `wrt:` field (its
+    /// partial would be lost), or `f` returns what no call can chain. A `@no_grad` `f` is
+    /// called itself, since it has no derivative and its body may be past this transform.
     fn traversal(
         &mut self,
         kind: HirTensorApply,
@@ -492,10 +545,23 @@ impl<'f> Linearizer<'f> {
             let Some(ty) = passed_type(leaf) else {
                 return Ok(None);
             };
-            if self.is_active(leaf) && matches!(leaf.value_ty(), HirType::Tensor { .. }) {
+            let active_tensor =
+                self.is_active(leaf) && matches!(leaf.value_ty(), HirType::Tensor { .. });
+            if active_tensor || self.reaches_wrt(leaf) {
                 return Ok(None);
             }
             passed.push(ty);
+            // A place is rooted at a binding the closure does not capture, so the closure
+            // captures a borrow of it.
+            let borrowed_place = match leaf {
+                Leaf::Const(place)
+                    if matches!(place.ty, HirType::Struct(_) | HirType::Array { .. }) =>
+                {
+                    Some(self.borrow_of(place.clone()))
+                }
+                _ => None,
+            };
+            let leaf = borrowed_place.as_ref().unwrap_or(leaf);
             let Leaf::Var { name, ty } = leaf else {
                 inner.push(leaf.clone());
                 continue;
@@ -523,7 +589,8 @@ impl<'f> Linearizer<'f> {
                 ty,
             });
         }
-        let constant = self.functions.no_grad.contains(target) || !is_float_valued(&result);
+        let no_grad = self.functions.no_grad.contains(target);
+        let constant = no_grad || !is_float_valued(&result);
         let active: Vec<usize> = (0..inner.len())
             .filter(|index| {
                 let leaf = match index.checked_sub(elements.len()) {
@@ -542,7 +609,10 @@ impl<'f> Linearizer<'f> {
         };
         let element_types: Vec<HirType> = params.iter().map(|param| param.ty.clone()).collect();
         let mut calls = self.functions.calls.borrow_mut();
-        let forward = calls.forward(self.function, &signature, span);
+        let forward = match no_grad {
+            true => target.to_string(),
+            false => calls.forward(self.function, &signature, span),
+        };
         let body = emit::call(&forward, &inner, None, &result, span);
         let forward = Lambda {
             name: calls.closure(params.clone(), result.clone(), body, held.clone(), span),

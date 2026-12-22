@@ -13,6 +13,29 @@ means.
 
 ---
 
+## [6.5.1] - 2026-12-22
+
+### Fixed
+
+- A `@grad` function could silently return a wrong loss and a zero gradient when a loop's
+  condition is a block that writes a variable and the code after the loop reads it. Other loops of
+  this kind, and a `loop` that writes or declares something before its `if !(...) { break }`,
+  failed to compile with an internal `undefined variable` error.
+- `.map` and `.zip` in a `@grad` body silently dropped part of the gradient when the closure
+  captured a struct holding a field listed in `wrt:`. That part now reaches the field.
+- A `.map` or `.zip` closure that captures a struct or array field in a `@grad` body no longer
+  fails with an internal `undefined variable` error.
+- A `@no_grad` function given to `.map`, `.zip` or `.reduce` is now a constant, as a call to one
+  is. `.reduce` added its gradient to the result, and all three refused a body the derivative does
+  not support.
+- A copy of a parameter or field (`mut cur = x.clone()`) can be reassigned in a branch or a loop of
+  a `@grad` body.
+- A `@grad` body can borrow a temporary in a call (`f(&(x * 2.0))`).
+- `.zip`, `.select`, `.gather`, `Tensor::concat` and `einsum` accept a borrowed temporary
+  (`x.zip(&(&x * 2.0), f)`), as every other call does.
+
+---
+
 ## [6.5.0] - 2026-12-22
 
 ### Added

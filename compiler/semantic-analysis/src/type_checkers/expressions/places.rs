@@ -5,6 +5,7 @@
 
 use super::TypeChecker;
 use crate::errors::TypeError;
+use crate::type_checkers::statements::temporary_borrow_position;
 use crate::types::Type;
 use ast_types::{Expr, TensorIndexArg};
 use shared_types::{Literal, Span};
@@ -169,6 +170,19 @@ impl TypeChecker {
             inner: Box::new(inner),
             mutable,
         })
+    }
+
+    /// The type of `operand`, a whole argument of a builtin tensor call, which only reads it:
+    /// a shared borrow of a temporary may stand there, as in any call.
+    pub(crate) fn check_call_operand(
+        &mut self,
+        operand: &Expr,
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        self.temporary_borrow_slot = temporary_borrow_position(operand);
+        let ty = self.check_expr(operand, expected);
+        self.temporary_borrow_slot = None;
+        ty
     }
 
     /// A shared borrow of a temporary passed as a whole call argument. The temporary lives

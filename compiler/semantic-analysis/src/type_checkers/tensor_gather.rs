@@ -42,7 +42,7 @@ impl TypeChecker {
                 return Type::Unknown;
             }
         };
-        let ids_ty = self.check_expr(ids, None).unwrap_or(Type::Unknown);
+        let ids_ty = self.check_call_operand(ids, None).unwrap_or(Type::Unknown);
         if matches!(ids_ty, Type::Unknown) {
             return Type::Unknown;
         }

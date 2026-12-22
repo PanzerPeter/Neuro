@@ -806,7 +806,8 @@ field, tuple element, or array / slice / `Vec` element chain rooted in one, poss
 deref (`is_borrowable_sub_place`; a temporary or a tensor coordinate is `CannotBorrowValue`,
 unless an earlier error left the operand `Unknown`, which was reported already). The
 one exception is a shared borrow of a `Copy` temporary that is a whole call argument
-(`temporary_borrow_slot`, set by the argument loops and by `select_operator_method` for the
+(`temporary_borrow_slot`, set by the argument loops, by `check_call_operand` for the tensor
+builtins that take a second tensor, whose results keep no borrow, and by `select_operator_method` for the
 right operand of an operator with several impls of its trait): it is accepted and recorded in
 `call_temporary_borrows`, and the call refuses it as `TemporaryBorrowEscapes` when its result can
 hold a reference or a function value (`refuse_escaping_temporary_borrows`) or a `&mut` argument

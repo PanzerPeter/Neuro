@@ -200,3 +200,65 @@ func loss(w: &mut Tensor<f32, [64, 64]>) -> Tensor<f32, []> {{
         assert!(diagnostics.contains(":4:20"), "{diagnostics}");
     }
 }
+
+/// `sum(x k0) + sum(x k0)` at `x = [1, 2]`, `k = [2, 3]`: 12, `dl/dk = [6, 0]`. The closure
+/// reaches the `wrt:` field through `self`, and through a borrow of the struct holding it.
+#[test]
+fn regression_a_traversal_closure_reading_a_wrt_field_lost_its_gradient() {
+    let source = r#"
+struct Layer { export k: Tensor<f32, [2]> }
+struct Model { export layer: Layer }
+
+impl Model {
+    @grad(wrt: [self.layer.k])
+    func loss(&mut self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+        val layer = &self.layer
+        val a = x.map(|v| v * self.layer.k[0]).sum()
+        val b = x.zip(x, |v, _w| v * layer.k[0]).sum()
+        Tensor::scalar(a + b)
+    }
+}
+
+func main() -> i32 {
+    mut m = Model { layer: Layer { k: [2.0, 3.0] } }
+    val x: Tensor<f32, [2]> = [1.0, 2.0]
+    val l = m.loss(&x)
+    l.backward()
+    val g = m.layer.k.grad()
+    println("{l.item()} {g[0]} {g[1]}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("traversal_wrt_capture.nr", source),
+        "12.0 6.0 0.0\n"
+    );
+}
+
+/// `sum(3 x) + sum(4 x)` at `x = [1, 2]`, the factors read through borrows of a nested
+/// struct and an array element: `9 + 12 = 21`, gradient `[7, 7]`.
+#[test]
+fn regression_a_traversal_closure_over_a_borrowed_struct_place_compiles() {
+    let source = r#"
+struct Inner { k: f32 }
+struct Outer { one: Inner, many: [Inner; 2] }
+
+@grad
+func f(x: &mut Tensor<f32, [2]>, o: &Outer) -> Tensor<f32, []> {
+    val one = &o.one
+    val second = &o.many[1]
+    Tensor::scalar(x.map(|v| v * one.k).sum() + x.zip(x, |v, _w| v * second.k).sum())
+}
+
+func main() -> i32 {
+    mut x: Tensor<f32, [2]> = [1.0, 2.0]
+    val o = Outer { one: Inner { k: 3.0 }, many: [Inner { k: 9.0 }, Inner { k: 4.0 }] }
+    val l = f(&mut x, &o)
+    l.backward()
+    val g = x.grad()
+    println("{l.item()} {g[0]} {g[1]}")
+    0
+}
+"#;
+    assert_eq!(stdout_of("traversal_place.nr", source), "21.0 7.0 7.0\n");
+}

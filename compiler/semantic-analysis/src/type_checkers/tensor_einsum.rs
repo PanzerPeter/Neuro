@@ -142,7 +142,10 @@ impl TypeChecker {
 
         let operand_types: Vec<Type> = operands
             .iter()
-            .map(|operand| self.check_expr(operand, None).unwrap_or(Type::Unknown))
+            .map(|operand| {
+                self.check_call_operand(operand, None)
+                    .unwrap_or(Type::Unknown)
+            })
             .collect();
 
         let parsed = match parse_subscripts(text) {

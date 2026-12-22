@@ -59,13 +59,13 @@ impl TypeChecker {
         };
         let first_expectation = self.scalar_broadcast_expectation(on_false);
         let mut first = self
-            .check_expr(on_true, first_expectation.as_ref())
+            .check_call_operand(on_true, first_expectation.as_ref())
             .unwrap_or(Type::Unknown)
             .auto_deref();
         let second_expectation =
             Self::tensor_element_expectation(&first).unwrap_or_else(|| first.clone());
         let second = self
-            .check_expr(on_false, Some(&second_expectation))
+            .check_call_operand(on_false, Some(&second_expectation))
             .unwrap_or(Type::Unknown)
             .auto_deref();
         if first_expectation.is_none()

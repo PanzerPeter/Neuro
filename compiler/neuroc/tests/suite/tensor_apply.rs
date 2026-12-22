@@ -7,6 +7,7 @@
 //
 // An exit code is one byte, so each expected value is kept below 256.
 
+use crate::combinations_5d::{Row, check};
 use crate::compile_harness::{rejected, run};
 
 #[test]
@@ -239,4 +240,45 @@ func main() -> i32 {
         diagnostics.contains("`.zip` walks two tensors at the same index"),
         "unexpected diagnostics: {diagnostics}"
     );
+}
+
+/// A tensor builtin takes a borrowed temporary as a user function does: at `x = [1, 2]` the
+/// `.zip` is 10, the `.select` 12, the `concat` 18, the `einsum` 10, the `.gather` 3, the
+/// generic `.zip` 10, the chained one 8 and the `@grad` one's second partial 8, so 79. Ten
+/// rounds under AddressSanitizer release every temporary.
+#[test]
+fn regression_a_borrowed_temporary_was_refused_by_tensor_builtins() {
+    check(&Row {
+        name: "borrowed_temporary_operands",
+        files: &[(
+            "borrowed_temporary_operands.nr",
+            r#"func gen<N>(x: &Tensor<f32, [N]>) -> f32 { x.zip(&(x * 2.0), |a, b| a * b).sum() }
+struct H { t: Tensor<f32, [2]>, n: string }
+func mk(x: &Tensor<f32, [2]>) -> H { H { t: x * 3.0, n: "ab" + "c" } }
+@grad
+func f(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(x.zip(&(x * 2.0), |a, b| a * b).sum()) }
+func main() -> i32 {
+    mut t: f32 = 0.0
+    for r in 0..10 {
+        mut x: Tensor<f32, [2]> = [1.0, 2.0]
+        val m: Tensor<bool, [2]> = [true, false]
+        val y = x.zip(&(&x * 2.0), |a, b| a * b)
+        val s = (&m).select(&(&x * 2.0), &(&x * 5.0))
+        val z = Tensor::concat([&x, &(&x * 2.0), &mk(&x).t], axis: 0)
+        val e = einsum("i,i->", &(&x * 1.0), &(&x * 2.0))
+        val ids: Tensor<i32, [2]> = [0, 1]
+        val g = x.gather(&(&ids * 1))
+        val c = x.zip(&(&x * 1.0), |a, b| a * b).zip(&x, |a, b| a + b)
+        t += y.sum() + s.sum() + z.sum() + e + g.sum() + gen(&x) + c.sum()
+        val l = f(&mut x)
+        l.backward()
+        t += x.grad()[1]
+    }
+    (t / 10.0) as i32
+}
+"#,
+        )],
+        exit: 79,
+        device: false,
+    });
 }
