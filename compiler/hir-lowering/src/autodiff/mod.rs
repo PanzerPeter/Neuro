@@ -28,8 +28,8 @@
 //! A `@grad` method is derived the same way, keyed `Type__method`: `GradsOf_Type__method`
 //! and a method `__method__rev` in the same `impl`, taking the receiver as the primal
 //! does. The tape reads the receiver's fields as constants, except the tensors a `wrt:`
-//! path names (`self.encoder.w`, `self.heads[1]`): each is copied once at the top of the
-//! derivative and that copy is differentiated like a parameter, its gradient going in the
+//! path names (`self.encoder.w`, `self.heads[1]`): each is borrowed once at the top of the
+//! derivative and that borrow is differentiated like a parameter, its gradient going in the
 //! bundle field `self__encoder__w`.
 //!
 //! A call through a function value is chained or inlined like any other call, so its
@@ -643,8 +643,11 @@ fn differentiate(
             detail: format!("`@grad` function '{}' returns a constant", primal.name),
         });
     };
-    // Taken before the sweep, which rebuilds a loop's carried values in place.
-    let loss = if tape.slots.contains(name) {
+    // Taken before the sweep, which rebuilds a loop's carried values in place. A borrowed
+    // loss (a field read as the result) is copied, since the bundle returns it owned.
+    let borrowed = matches!(loss_ty, HirType::Reference { .. });
+    let loss_ty = loss_ty.referent();
+    let loss = if tape.slots.contains(name) || borrowed {
         em.snapshot(&tape.loss)?
     } else {
         tape.loss.clone()
@@ -664,13 +667,18 @@ fn differentiate(
             (name, name, param.ty.referent().clone(), param.span)
         })
         .collect();
-    for (field, copy) in fields.iter().zip(&tape.fields) {
-        let Some(copy) = copy.var_name() else {
+    for (field, borrow) in fields.iter().zip(&tape.fields) {
+        let Some(borrow) = borrow.var_name() else {
             return Err(LoweringError::Malformed {
-                detail: format!("the `wrt:` field '{}' was not copied", field.name),
+                detail: format!("the `wrt:` field '{}' was not borrowed", field.name),
             });
         };
-        targets.push((&field.name, copy, field.place.ty.clone(), field.place.span));
+        targets.push((
+            &field.name,
+            borrow,
+            field.place.ty.clone(),
+            field.place.span,
+        ));
     }
 
     let mut gradients = Vec::with_capacity(targets.len());
@@ -863,11 +871,28 @@ fn hessian_vector_product(
         span,
     });
 
+    // A parameter the Hessian's loop cannot pass by value on every call (a struct, an array,
+    // a string) is taken by shared borrow, and the body reads it through the borrow.
+    let mut bound = HashMap::new();
     let mut params: Vec<HirParam> = primal
         .params
         .iter()
         .filter(|param| !matches!(param.ty, HirType::Function { .. }))
         .cloned()
+        .map(|mut param| {
+            if !is_repeated(&param.ty) {
+                param.ty = HirType::Reference {
+                    inner: Box::new(param.ty),
+                    mutable: false,
+                };
+                let leaf = Leaf::Var {
+                    name: param.name.clone(),
+                    ty: param.ty.clone(),
+                };
+                let _ = bound.insert(param.name.clone(), leaf);
+            }
+            param
+        })
         .collect();
     params.extend_from_slice(extra);
     params.push(HirParam {
@@ -889,7 +914,7 @@ fn hessian_vector_product(
         params: vec![gradient.field.clone()],
         fields: Vec::new(),
     };
-    let second = differentiate(&projection, functions, &HashMap::new(), &wrt, &[], false)?;
+    let second = differentiate(&projection, functions, &bound, &wrt, &[], false)?;
     let [hvp] = second.gradients.as_slice() else {
         return Err(LoweringError::Malformed {
             detail: format!("the Hessian of '{}' took other gradients", gradient.field),
@@ -946,9 +971,11 @@ fn assemble_hessian(
     let flat_ty = emit::tensor_type(&element, &[count]);
     let square_ty = emit::tensor_type(&element, &[count, count]);
 
+    // Each parameter as the derivative holds it: the primal's own, then the extra ones.
     let mut args = Vec::with_capacity(hvp.params.len());
     for param in &hvp.params[..hvp.params.len().saturating_sub(1)] {
-        args.push(repeated_argument(primal, param)?);
+        let held = primal.params.iter().find(|held| held.name == param.name);
+        args.push(repeated_argument(held.unwrap_or(param)));
     }
     let callee = HirExpr::new(
         HirExprKind::Variable(hvp.name.clone()),
@@ -1058,10 +1085,18 @@ fn assemble_hessian(
     em.reshape(&square, hessian_ty)
 }
 
-/// What the Hessian's loop passes for `param` on every one of its calls. A borrow or a
-/// number is passed as it is; an owned tensor is copied, since each call consumes one. Any
-/// other value passed by value is refused, having no copy the compiler can make.
-fn repeated_argument(primal: &HirFunction, param: &HirParam) -> Result<HirExpr, LoweringError> {
+/// Whether the Hessian's loop passes a parameter of type `ty` as it is on every call: a
+/// borrow or a number, or an owned tensor, which it copies.
+fn is_repeated(ty: &HirType) -> bool {
+    matches!(ty, HirType::Reference { .. } | HirType::Tensor { .. })
+        || crate::is_numeric(ty)
+        || matches!(ty, HirType::Bool | HirType::Char)
+}
+
+/// What the Hessian's loop passes for `param` of `primal` on every one of its calls. A
+/// borrow or a number is passed as it is, and an owned tensor copied, since each call
+/// consumes one. Any other value is lent: the Hessian-vector product takes it by borrow.
+fn repeated_argument(param: &HirParam) -> HirExpr {
     let span = param.span;
     let read = HirExpr::new(
         HirExprKind::Variable(param.name.clone()),
@@ -1069,19 +1104,6 @@ fn repeated_argument(primal: &HirFunction, param: &HirParam) -> Result<HirExpr, 
         span,
     );
     match &param.ty {
-        HirType::Reference { .. }
-        | HirType::F32
-        | HirType::F64
-        | HirType::Bool
-        | HirType::Char
-        | HirType::I8
-        | HirType::I16
-        | HirType::I32
-        | HirType::I64
-        | HirType::U8
-        | HirType::U16
-        | HirType::U32
-        | HirType::U64 => Ok(read),
         HirType::Tensor { .. } => {
             let method = HirExpr::new(
                 HirExprKind::FieldAccess {
@@ -1091,19 +1113,26 @@ fn repeated_argument(primal: &HirFunction, param: &HirParam) -> Result<HirExpr, 
                 param.ty.clone(),
                 span,
             );
-            Ok(HirExpr::new(
+            HirExpr::new(
                 HirExprKind::Call {
                     callee: Box::new(method),
                     args: Vec::new(),
                 },
                 param.ty.clone(),
                 span,
-            ))
+            )
         }
-        _ => Err(LoweringError::NotDifferentiable {
-            function: primal.name.clone(),
-            construct: "a parameter passed by value that is neither a number nor a tensor, under `order: 2`, whose Hessian calls its derivative once per element".to_string(),
+        ty if is_repeated(ty) => read,
+        ty => HirExpr::new(
+            HirExprKind::Reference {
+                operand: Box::new(read),
+                mutable: false,
+            },
+            HirType::Reference {
+                inner: Box::new(ty.clone()),
+                mutable: false,
+            },
             span,
-        }),
+        ),
     }
 }

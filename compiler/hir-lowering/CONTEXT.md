@@ -71,17 +71,25 @@ method and no HIR node changed. The transform reads the method body as a functio
 a free variable. The receiver is a constant: a field chain rooted in a struct the tape reaches
 (`self`, a parameter, a generated callee function's input, or the caller's value an inlined
 callee's parameter stands for;
-`rebase_place` renames the root) is read into an inactive entry, by value for a number, `bool`
-or `char`, and as a `.clone()` for a tensor (`field_copy`), since the primal can only read a
-tensor field in place and the tape does not yet bind a borrow of a field (LIM-132). A literal array position
+`rebase_place` renames the root) is read by `place_value`: into an inactive entry by value for a
+number, `bool` or `char`, as an inactive `&place` entry for a tensor (`field_borrow`), and as a
+`Leaf::Const` holding the rebased place for a struct or array, which a call passes as `&place` and
+an inlined callee's field reads rebase through. A literal array position
 (`self.heads[1]`) is a step of the chain like a field; a computed one is refused. Any other field
 is refused. A `wrt:` field path is the exception to "constant": `derive_method_reverses` builds
-its place (`field_place`, typed from `Lowerer::structs`), `linearize` copies it once ahead of the
+its place (`field_place`, typed from `Lowerer::structs`), `linearize` borrows it once ahead of the
 body into an entry whose NAME seeds the activity set while the entry itself stays inactive, so
-the sweep leaves its adjoint for the bundle, and `field_copy` hands every read whose rebased place
-has that path (`receiver_path`) the same copy. Its bundle field is `self__<step>__...`
+the sweep leaves its adjoint for the bundle, and `field_borrow` hands every read whose rebased place
+has that path (`receiver_path`) the same borrow. Its bundle field is `self__<step>__...`
 (`field_key`), a name no declaration can spell. `x.clone()` of a tensor is `x` itself on the tape
-(`cloned_tensor`): tape values are never written after they are made.
+(`cloned_tensor`): tape values are never written after they are made. A borrowed tape value is
+copied wherever an owner is needed: into a slot (`store`), as a returned loss, as a chained
+call's result (`owned`).
+A struct the body builds (a `StructLiteral` without `..base`) is a `Leaf::Struct`, its fields held
+as leaves (scalar replacement), so a field read is the field's leaf (`built_field`) and an active
+tensor in it is differentiated like any tape value. `passed_type` refuses one, so a call passing it
+is inlined; `emit::operand` rebuilds it as a fresh literal (tensor fields cloned) where a value is
+needed, a `@no_grad` argument. A slot refuses it, so it cannot leave a branch or a loop.
 The generated items follow every other item. `tape/` flattens the body into one-operation entries over
 leaves and marks activity, keeping `if` as a `Branch` (one tape per arm) and `while` as a `Loop`
 (condition and body tapes). A call to a user function is CHAINED to one derivative per callee
@@ -96,6 +104,11 @@ closure's captures follow the callee's own as `__ad_fncap<N>` inputs, so the gen
 that parameter to a `Leaf::Function` and recursion through it reuses the pair. A capture-free
 closure that only forwards its parameters to a function (how `apply(square, x)` lowers `square`)
 is read as that function (`Functions::forwarded`), so every site passing it shares one pair.
+A method call (`Call` with a `FieldAccess` callee on a struct, enum or newtype receiver) and an
+associated function call (`Path` callee) are calls of the callee keyed `Type__name`, the receiver
+the first argument: `Functions` indexes every `impl` method under that key with its receiver as a
+leading parameter named `self` (`add_impl`), so the generated pair is a free function taking
+`self: &T`. The derived `.clone()` of a struct is the receiver itself.
 `passed_type` passes a tensor, struct or array as `&T`, any reference as a shared one,
 and a number, `bool` or `char` by value, so the caller keeps everything its reverse pass reads
 again. `Calls` (in a `RefCell` on `Functions`) names each pair by callee, bound function values,
@@ -105,7 +118,9 @@ input types, result and active inputs, so every call site with the same signatur
 recursive callee calls its own generated pair. The generated function's inputs are bound through
 `linearize`'s `bound` at their passed types, and it is named for diagnostics after the `@grad`
 function whose body first called it. A call that passes an input of another kind (a capture
-holding a function value among them), or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED: the callee's lowered body is linearized at the call
+holding a function value, or a `Leaf::Struct`, among them), an input holding a `wrt:` field (the
+receiver itself, or a place on a listed path: `reaches_wrt`, since a generated function would read
+the field as a constant), or whose callee returns anything but a number, `bool`, `char` or tensor, is INLINED: the callee's lowered body is linearized at the call
 with its parameters bound to the arguments' leaves (in `params`, apart from `aliases`, so a
 callee assigning to its parameter is refused as the `@grad` function's own is; through a `&mut`
 it would write the caller's value), under empty aliases and scopes so nothing of the caller leaks
@@ -132,7 +147,8 @@ one literal-position element read and one inlined call per element, in row-major
 results rebuilt by a tensor literal; over `MAX_UNROLLED_ELEMENTS` or a dynamic axis it is
 refused (`ponytail:` on `unrolled`). A plain block
 value is linearized in a scope of its own. Recursion through an inlined call (a callee already
-being inlined), a method or builtin call and a callee returning nothing are refused.
+being inlined; `RECURSION_THROUGH_WRT` when it was inlined for `reaches_wrt`), a builtin call and a
+callee returning nothing are refused.
 
 The two gradient fences are constants on the tape (`Op::Constant`, never active), so no adjoint
 passes them. `.detach()` lowers to `HirExprKind::TensorDetach` (a node of its own so a reshape to
@@ -141,9 +157,13 @@ receiver's leaf, since the reverse pass reads the receiver again and a second pa
 derivative (`order: 2`) must meet the fence rather than a copy it differentiates through. A call
 to a `@no_grad` function (`lower_program` collects their lowered names, instances included, and
 hands them to `derive_reverses` / `derive_method_reverses`, which put them in `Functions`) is not
-inlined: `constant_call` replays the call as written, an owned tensor argument as a `.clone()`
-of its leaf, a `&T` argument as a shared borrow, a number as it is. A `&mut` argument, or one
-taken by value that is neither, is refused at the argument: the reverse pass reads it again.
+inlined: `constant_call` replays the call as written, a `&T` argument as a shared borrow, a
+number as it is, and any other argument taken by value as a copy (`copied`: a tensor or string
+cloned, a struct or array rebuilt field by field, a `Leaf::Struct` rebuilt from its leaves), since
+the reverse pass reads it again. A `&mut` argument, and a by-value one `copied` cannot copy (an
+enum, a collection, a type with a `Drop` impl, from `Functions::dropped`), is refused at the
+argument. A `@no_grad` call returning nothing, written as a statement, is a `Void` entry the
+forward replay emits as an expression statement.
 A call to a `@gpu` function that is not also `@no_grad` is refused at the call: chaining or
 inlining it would run its body on the host, which `@gpu` forbids.
 
@@ -217,8 +237,9 @@ has bound them to their targets), wrt `p` alone: its gradient is `H v`, since th
 symmetric. That is `__<key>__hvp__<p>(<params>, <captures>, v) -> Tensor<S>`, one more item.
 `assemble_hessian` then emits into `__<key>__rev` a counted `while` over the `n` elements of `p`:
 a unit tensor built by one element store, re-described at `S`, one call of the HVP (a borrowed
-or numeric parameter passed as it is, an owned tensor as a `.clone()` per call, anything else by
-value refused, `repeated_argument`), and an inner `while` copying the row into an `[n, n]`
+or numeric parameter passed as it is, an owned tensor as a `.clone()` per call, `repeated_argument`;
+any other by-value parameter, a struct say, is taken by the HVP as `&T` and lent, the second pass
+reading it through `linearize`'s `bound`), and an inner `while` copying the row into an `[n, n]`
 tensor, re-described at `S ++ S` at the end (`hessian_type`) and bundled as `<p>__hessian`
 (`hessian_field`). The first derivative's calls are chained in SPLIT mode (`linearize`'s
 `split`, carried by each generated reverse function's `Calls` key and `Request`): each active input

@@ -168,6 +168,7 @@ mod string_splitting;
 mod string_temporaries;
 mod string_type;
 mod struct_by_value;
+mod struct_method_derivatives;
 mod struct_shorthand_update;
 mod structs;
 mod supertraits;

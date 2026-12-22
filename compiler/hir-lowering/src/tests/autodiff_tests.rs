@@ -678,6 +678,10 @@ fn a_constant_receivers_fields_are_read_into_the_derivative() {
                 init: Some(init), ..
             } => match &init.kind {
                 HirExprKind::FieldAccess { field, .. } => Some(field.clone()),
+                HirExprKind::Reference { operand, .. } => match &operand.kind {
+                    HirExprKind::FieldAccess { field, .. } => Some(format!("&{field}")),
+                    _ => None,
+                },
                 HirExprKind::Call { callee, .. } => match &callee.kind {
                     HirExprKind::FieldAccess { object, field } => match &object.kind {
                         HirExprKind::FieldAccess { field: of, .. } => Some(format!("{of}.{field}")),
@@ -690,7 +694,8 @@ fn a_constant_receivers_fields_are_read_into_the_derivative() {
             _ => None,
         })
         .collect();
-    assert_eq!(reads, ["factor", "y.clone"]);
+    // A tensor field is borrowed, never copied.
+    assert_eq!(reads, ["factor", "&y"]);
 }
 
 #[test]
@@ -1177,8 +1182,8 @@ func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 /// The Hessian calls the derivative once per element, so a value passed by value must be
 /// passed again each time: a number is, a tensor is copied, anything else is refused.
 #[test]
-fn a_struct_passed_by_value_is_refused_under_order_two() {
-    refusal_at(
+fn a_struct_passed_by_value_is_lent_to_the_hessian_vector_product() {
+    let program = lower(
         r#"
 struct Config { scale: f32 }
 
@@ -1188,7 +1193,16 @@ func loss(w: &mut Tensor<f32, [2]>, config: Config) -> Tensor<f32, []> {
     return Tensor::scalar(s.sum() * config.scale)
 }
 "#,
-        "config: Config",
+    );
+    let hvp = item_function(&program, "__loss__hvp__w");
+    let config = hvp.params.iter().find(|param| param.name == "config");
+    assert!(
+        matches!(
+            config.map(|param| &param.ty),
+            Some(HirType::Reference { mutable: false, .. })
+        ),
+        "{:?}",
+        hvp.params
     );
 }
 

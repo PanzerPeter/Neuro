@@ -1146,6 +1146,37 @@ func traversals(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         ),
     ),
     TensorCase(
+        # Struct values and methods: an associated function building a struct of tape
+        # values, and two methods reading its active tensor field.
+        "struct_methods",
+        """
+struct SmPair {
+    a: Tensor<f32, [3]>,
+    k: f32
+}
+
+impl SmPair {
+    func make(w: &Tensor<f32, [3]>, k: f32) -> SmPair { SmPair { a: w * w, k: k } }
+    func dot(&self, w: &Tensor<f32, [3]>) -> f32 { (&self.a * w).sum() * self.k }
+    func total(&self) -> f32 { self.a.sum() }
+}
+
+@grad
+func struct_methods(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val p = SmPair::make(w, 0.5)
+    return Tensor::scalar(p.dot(w) + p.total() * w[1])
+}
+""",
+        (3,),
+        (1.25, -0.5, 1.5),
+        # sum(w^3) / 2 + sum(w^2) w1.
+        lambda a, b, c: (
+            1.5 * a * a + 2.0 * a * b,
+            1.5 * b * b + 2.0 * b * b + (a * a + b * b + c * c),
+            1.5 * c * c + 2.0 * c * b,
+        ),
+    ),
+    TensorCase(
         # A helper that only reads the parameter takes `&`, and the differentiated `&mut`
         # is handed to it directly, as a shared reborrow, instead of through a copy.
         "read_only_helper",

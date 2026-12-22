@@ -1,7 +1,8 @@
 // Fine-tuning a model's head while its feature layer stays frozen. Integration
 // example: `@grad(wrt: [...])` naming the head's tensors through exported fields, so
-// `.backward()` fills only their gradients. Also `@`, broadcast arithmetic, a `pool` around
-// each step, nested structs, `&mut self` methods and a `Vec` of `Copy` records. The
+// `.backward()` fills only their gradients, through a call to the head's own `forward`
+// method that reads them by borrow. Also `@`, broadcast arithmetic, a `pool` around each
+// step, nested structs, `&mut self` methods and a `Vec` of `Copy` records. The
 // features are fixed "pretrained" values. Three fine-tuning budgets are compared, each on a
 // fresh copy of the model.
 
@@ -15,6 +16,12 @@ struct Model {
     export head: Dense
 }
 
+impl Dense {
+    func forward(&self, hidden: &Tensor<f32, [4, 2]>) -> Tensor<f32, [4, 1]> {
+        hidden @ &self.w + &self.b
+    }
+}
+
 @derive(Copy, Clone)
 struct Budget {
     steps: i32,
@@ -22,16 +29,12 @@ struct Budget {
 }
 
 impl Model {
-    // `wrt:` picks the head; `features` is read but never differentiated. A tensor field
-    // cannot be borrowed yet, so the body works on copies of the fields it multiplies.
+    // `wrt:` picks the head; `features` is read but never differentiated. The head's
+    // tensors are read inside `forward`, and their gradients still reach the head.
     @grad(wrt: [self.head.w, self.head.b])
     func loss(&mut self, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> Tensor<f32, []> {
-        val features = self.features.clone()
-        val hidden = x @ features
-        val w = self.head.w.clone()
-        val out = hidden @ w
-        val shifted = out + self.head.b.clone()
-        val residual = shifted - y
+        val hidden = x @ &self.features
+        val residual = self.head.forward(&hidden) - y
         val squares = &residual * &residual
         return Tensor::scalar(squares.mean())
     }

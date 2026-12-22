@@ -51,9 +51,11 @@ const SEED: &str = "__ad_seed";
 const CAPTURE_PREFIX: &str = "__ad_fncap";
 
 /// The type a call passes an input of type `ty` at, `None` for one it cannot pass
-/// without moving or copying it: a function value, or a value of any other kind.
+/// without moving or copying it: a function value, a struct the body built (its fields are
+/// tape values, which a call is passed one by one by inlining it), or a value of any other
+/// kind.
 pub(super) fn passed_type(leaf: &Leaf) -> Option<HirType> {
-    if matches!(leaf, Leaf::Function { .. }) {
+    if matches!(leaf, Leaf::Function { .. } | Leaf::Struct { .. }) {
         return None;
     }
     let ty = leaf.ty();

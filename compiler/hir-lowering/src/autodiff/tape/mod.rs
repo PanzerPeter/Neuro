@@ -22,8 +22,9 @@ use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
-    HirCapture, HirClosure, HirExpr, HirExprKind, HirFunction, HirItem, HirMathOp, HirParam,
-    HirReduceOp, HirStmt, HirTensorApply, HirTensorAxis, HirType,
+    HirCapture, HirClosure, HirExpr, HirExprKind, HirFunction, HirImpl, HirItem, HirMathOp,
+    HirMethod, HirParam, HirReduceOp, HirSelfParam, HirStmt, HirStruct, HirTensorApply,
+    HirTensorAxis, HirType,
 };
 use shared_types::Span;
 
@@ -31,9 +32,9 @@ use crate::{LoweringError, is_numeric};
 
 use super::callee::Calls;
 use super::emit::{self, tensor_parts};
-use super::{FieldPath, WrtField};
+use super::{FieldPath, METHOD_SEPARATOR, RECEIVER, WrtField};
 use control::returns;
-use leaf::{clone_call, cloned_tensor, is_arithmetic, is_array, is_copied_field};
+use leaf::{clone_call, cloned_tensor, is_arithmetic, is_array};
 use positions::{
     describe_expr, is_float_valued, is_scalar, is_slot_type, literal_index, repeats, slice_sources,
 };
@@ -60,6 +61,9 @@ const MAX_UNROLLED_ELEMENTS: usize = 1024;
 const RUN_TIME_TARGET: &str =
     "a function value chosen at run time; call each function directly where the choice is made";
 
+/// The trait whose impl runs code when a value is dropped.
+const DROP_TRAIT: &str = "Drop";
+
 /// What a call to a `@gpu` function is refused as. Differentiating through a call runs the
 /// callee's body inside the host derivative, which `@gpu` forbids.
 const GPU_CALL: &str = "a call to a `@gpu` function, whose body would run on the host inside the derivative; mark it `@no_grad` to call it as a constant";
@@ -78,8 +82,17 @@ pub(super) enum Leaf {
     /// A tape entry, a slot, a parameter, or a module constant, at the type it is read
     /// at: a parameter keeps its reference type.
     Var { name: String, ty: HirType },
-    /// A scalar literal, which is `Copy` and can be written wherever it is needed.
+    /// A value written in place wherever it is needed: a scalar literal, which is `Copy`,
+    /// or a struct or array place rooted at a binding of the derivative function, which the
+    /// body cannot assign to, so every read of it is the same value.
     Const(HirExpr),
+    /// A struct value the body built, held field by field: a read of a field is the field's
+    /// leaf, so an active tensor in it is differentiated like any other tape value. It
+    /// becomes a struct again only where a call needs one by value ([`emit::operand`]).
+    Struct {
+        fields: Vec<(String, Leaf)>,
+        ty: HirType,
+    },
     /// A function value whose target is known here: a function or a lifted closure by
     /// name, each capture bound to the leaf it snapshots where the closure was written.
     /// It is never an operand. A call through it calls the target, and a slot refuses
@@ -94,7 +107,7 @@ pub(super) enum Leaf {
 impl Leaf {
     pub(super) fn ty(&self) -> &HirType {
         match self {
-            Leaf::Var { ty, .. } | Leaf::Function { ty, .. } => ty,
+            Leaf::Var { ty, .. } | Leaf::Function { ty, .. } | Leaf::Struct { ty, .. } => ty,
             Leaf::Const(expr) => &expr.ty,
         }
     }
@@ -107,7 +120,7 @@ impl Leaf {
     pub(super) fn var_name(&self) -> Option<&str> {
         match self {
             Leaf::Var { name, .. } => Some(name),
-            Leaf::Const(_) | Leaf::Function { .. } => None,
+            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Struct { .. } => None,
         }
     }
 }
@@ -294,15 +307,23 @@ pub(super) struct Tape {
     /// Every slot's name. A slot is reassigned after the forward pass (a loop's reverse
     /// pass rebuilds its carried values in place), so a loss held in one must be copied.
     pub(super) slots: HashSet<String>,
-    /// The copy of each `wrt:` field, in the order `linearize` was given them: the value
+    /// The borrow of each `wrt:` field, in the order `linearize` was given them: the value
     /// whose adjoint is that field's gradient.
     pub(super) fields: Vec<Leaf>,
 }
 
-/// Every lowered function and lifted closure of the program by name: what a call reaches.
+/// Every lowered function, method and lifted closure of the program by name: what a call
+/// reaches.
 pub(super) struct Functions<'f> {
     named: HashMap<&'f str, &'f HirFunction>,
     closures: HashMap<&'f str, &'f HirClosure>,
+    /// Each method and associated function by its `Type__name` key, with its parameters as
+    /// a call passes them: the receiver first, as a parameter named `self`.
+    methods: HashMap<String, (Vec<HirParam>, &'f HirMethod)>,
+    /// Every struct by name, which a by-value copy walks.
+    pub(super) structs: HashMap<&'f str, &'f HirStruct>,
+    /// The types with a `Drop` impl, which no copy the derivative makes may duplicate.
+    pub(super) dropped: HashSet<&'f str>,
     /// The `@no_grad` functions, which a call runs as written, a constant to the derivative.
     pub(super) no_grad: &'f HashSet<String>,
     /// What `of` was built from, so a second derivative can add the generated functions.
@@ -316,6 +337,9 @@ impl<'f> Functions<'f> {
         let mut functions = Functions {
             named: HashMap::new(),
             closures: HashMap::new(),
+            methods: HashMap::new(),
+            structs: HashMap::new(),
+            dropped: HashSet::new(),
             no_grad,
             items,
             calls: RefCell::new(calls),
@@ -328,10 +352,39 @@ impl<'f> Functions<'f> {
                 HirItem::Closure(closure) => {
                     let _ = functions.closures.insert(closure.name.as_str(), closure);
                 }
+                HirItem::Struct(declared) => {
+                    let _ = functions.structs.insert(declared.name.as_str(), declared);
+                }
+                HirItem::Impl(block) => functions.add_impl(block),
                 _ => {}
             }
         }
         functions
+    }
+
+    fn add_impl(&mut self, block: &'f HirImpl) {
+        if block.trait_name.as_deref() == Some(DROP_TRAIT) {
+            let _ = self.dropped.insert(block.type_name.as_str());
+        }
+        for method in &block.methods {
+            let mut params = Vec::with_capacity(method.params.len() + 1);
+            let receiver = match method.self_param {
+                Some(HirSelfParam::Ref) => Some(reference(&block.self_type, false)),
+                Some(HirSelfParam::RefMut) => Some(reference(&block.self_type, true)),
+                Some(HirSelfParam::Owned) => Some(block.self_type.clone()),
+                None => None,
+            };
+            if let Some(ty) = receiver {
+                params.push(HirParam {
+                    name: RECEIVER.to_string(),
+                    ty,
+                    span: method.span,
+                });
+            }
+            params.extend(method.params.iter().cloned());
+            let key = format!("{}{METHOD_SEPARATOR}{}", block.type_name, method.name);
+            let _ = self.methods.insert(key, (params, method));
+        }
     }
 
     pub(super) fn function(&self, name: &str) -> Option<&'f HirFunction> {
@@ -361,7 +414,16 @@ impl<'f> Functions<'f> {
         (forwards && self.function(target).is_some()).then(|| target.clone())
     }
 
-    pub(super) fn callee(&self, name: &str) -> Option<Callee<'f>> {
+    pub(super) fn callee(&'f self, name: &str) -> Option<Callee<'f>> {
+        if let Some((key, (params, method))) = self.methods.get_key_value(name) {
+            return Some(Callee {
+                name: key,
+                captures: &[],
+                params,
+                return_type: &method.return_type,
+                body: &method.body,
+            });
+        }
         if let Some(function) = self.function(name) {
             return Some(Callee {
                 name: &function.name,
@@ -379,6 +441,13 @@ impl<'f> Functions<'f> {
             return_type: &closure.return_type,
             body: &closure.body,
         })
+    }
+}
+
+fn reference(ty: &HirType, mutable: bool) -> HirType {
+    HirType::Reference {
+        inner: Box::new(ty.clone()),
+        mutable,
     }
 }
 
@@ -409,7 +478,7 @@ pub(super) struct Callee<'f> {
 /// passed it, and any other parameter it names the leaf it is read as; a function-typed
 /// parameter it does not name has no known target, and a call through it is refused.
 ///
-/// Each of `fields` is copied once, ahead of the body, and that copy seeds the activity
+/// Each of `fields` is borrowed once, ahead of the body, and that borrow seeds the activity
 /// set too: every read of the field, in a branch, a loop or an inlined callee, is that one
 /// value, so all of their adjoints meet in it.
 pub(super) fn linearize<'f>(
@@ -465,13 +534,13 @@ pub(super) fn linearize<'f>(
             .unwrap_or(0),
     };
     for field in fields {
-        let copy = linearizer.copy_of(field.place.clone());
+        let borrow = linearizer.borrow_of(field.place.clone());
         // Active by name only: the entry itself stays inactive, so the reverse sweep leaves
         // its adjoint in place for the bundle to take, as it does a parameter's.
-        if let Some(name) = copy.var_name() {
+        if let Some(name) = borrow.var_name() {
             let _ = linearizer.active.insert(name.to_string());
         }
-        linearizer.wrt.push((field.path.clone(), copy));
+        linearizer.wrt.push((field.path.clone(), borrow));
     }
     let loss = linearizer.body_value(&primal.body, &primal.return_type)?;
     Ok(Tape {
@@ -533,7 +602,7 @@ struct Linearizer<'f> {
     scopes: Vec<Scope>,
     active: HashSet<String>,
     slots: HashSet<String>,
-    /// The copy each `wrt:` field path is read through.
+    /// The borrow each `wrt:` field path is read through.
     wrt: Vec<(FieldPath, Leaf)>,
     next: usize,
 }
@@ -780,10 +849,32 @@ impl<'f> Linearizer<'f> {
                 callee,
             } => self.traverse(*kind, receiver, operand.as_deref(), callee, expr),
             // Reading through `&x` reads `x`; the replay borrows every tensor operand anyway.
+            // A field is a borrow of its own, and a struct a value the body never writes.
             HirExprKind::Reference {
                 operand,
                 mutable: false,
-            } if matches!(operand.kind, HirExprKind::Variable(_)) => self.leaf(operand),
+            } if matches!(
+                operand.kind,
+                HirExprKind::Variable(_)
+                    | HirExprKind::FieldAccess { .. }
+                    | HirExprKind::Index { .. }
+                    | HirExprKind::StructLiteral { base: None, .. }
+            ) =>
+            {
+                self.leaf(operand)
+            }
+            HirExprKind::StructLiteral {
+                fields, base: None, ..
+            } => {
+                let mut values = Vec::with_capacity(fields.len());
+                for field in fields {
+                    values.push((field.name.clone(), self.leaf(&field.value)?));
+                }
+                Ok(Leaf::Struct {
+                    fields: values,
+                    ty: expr.ty.clone(),
+                })
+            }
             // A closure body reads a borrowed capture through its reference, which stands
             // for the binding the closure was written beside.
             HirExprKind::Deref { operand } if matches!(operand.kind, HirExprKind::Variable(_)) => {
@@ -795,23 +886,13 @@ impl<'f> Linearizer<'f> {
                     _ => Ok(leaf),
                 }
             }
-            HirExprKind::FieldAccess { .. } if is_copied_field(&expr.ty) => {
-                let place = self.rebase_place(expr)?;
-                Ok(self.push(&expr.ty, expr.span, Op::Constant(place)))
-            }
-            HirExprKind::FieldAccess { .. } if matches!(expr.ty, HirType::Tensor { .. }) => {
-                self.field_copy(expr)
-            }
-            HirExprKind::Index { object, .. } if is_array(&object.ty) => {
-                if is_copied_field(&expr.ty) {
-                    let place = self.rebase_place(expr)?;
-                    return Ok(self.push(&expr.ty, expr.span, Op::Constant(place)));
+            HirExprKind::FieldAccess { .. } => {
+                if let Some(value) = self.built_field(expr)? {
+                    return Ok(value);
                 }
-                if !matches!(expr.ty, HirType::Tensor { .. }) {
-                    return Err(self.refuse(describe_expr(expr), expr.span));
-                }
-                self.field_copy(expr)
+                self.place_value(expr)
             }
+            HirExprKind::Index { object, .. } if is_array(&object.ty) => self.place_value(expr),
             HirExprKind::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,

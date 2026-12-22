@@ -13,6 +13,25 @@ means.
 
 ---
 
+## [6.5.0] - 2026-12-22
+
+### Added
+
+- A `@grad` function can now call methods and associated functions (`self.layer.forward(x)`,
+  `m.score(&x)`, `Layer::init(x)`). Each is differentiated through like a plain function, and the
+  `wrt:` fields a called method reads still get their gradients.
+- A `@grad` function can build structs, read their fields, pass them to functions and methods,
+  and get them back from helpers. The gradient of a tensor stored in such a struct flows back to
+  whatever it was computed from.
+- A tensor field can be borrowed in a `@grad` body (`x @ &self.w`). Field reads no longer copy the
+  tensor in the derivative.
+- A `@no_grad` call in a `@grad` function can take a struct, an array or a string by value, and can
+  return nothing when written as a statement.
+- `@grad(order: 2)` accepts a parameter of any type taken by value, a struct included.
+- See [`examples/tensors/gradient_methods.nr`](examples/tensors/gradient_methods.nr).
+
+---
+
 ## [6.4.0] - 2026-12-21
 
 ### Added

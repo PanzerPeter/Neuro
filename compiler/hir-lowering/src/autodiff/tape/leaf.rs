@@ -7,7 +7,7 @@ use neuro_hir::{HirExpr, HirExprKind, HirType};
 use crate::autodiff::{FieldPath, PathStep, RECEIVER};
 use crate::{LoweringError, is_numeric};
 
-use super::positions::literal_position;
+use super::positions::{describe_expr, literal_position};
 use super::{CLONE_METHOD, Leaf, Linearizer, Op, Slot};
 
 pub(super) fn is_arithmetic(op: BinaryOp) -> bool {
@@ -96,29 +96,80 @@ impl Slot {
 }
 
 impl<'f> Linearizer<'f> {
-    /// A copy of the tensor field `place` names, taken once where the body reads it. The
-    /// primal can only read such a field in place (a reduction's receiver, an element
-    /// read's object), since it is reached through a borrow. The replay and the reverse
-    /// pass read an operand wherever their rules need it, and only a binding of the
-    /// derivative's own can be read that way without moving the field out of the receiver.
-    // ponytail: one buffer copy per read of the field; a borrow of the field instead once
-    // `&self.field` is a place the checker and backends accept (BUG-033).
-    pub(super) fn field_copy(&mut self, place: &HirExpr) -> Result<Leaf, LoweringError> {
+    /// The value of the field or array element `place`, read from a struct or array the
+    /// body cannot write: a number, `bool` or `char` is copied, a tensor borrowed, and a
+    /// struct or array is the place itself.
+    pub(super) fn place_value(&mut self, place: &HirExpr) -> Result<Leaf, LoweringError> {
+        if is_copied_field(&place.ty) {
+            let read = self.rebase_place(place)?;
+            return Ok(self.push(&place.ty, place.span, Op::Constant(read)));
+        }
+        match place.ty {
+            HirType::Tensor { .. } => self.field_borrow(place),
+            HirType::Struct(_) | HirType::Array { .. } => {
+                Ok(Leaf::Const(self.rebase_place(place)?))
+            }
+            _ => Err(self.refuse(describe_expr(place), place.span)),
+        }
+    }
+
+    /// The field `field` of a struct the body built, when `expr` reads one: `None` when
+    /// the struct it reads is a place.
+    pub(super) fn built_field(&mut self, expr: &HirExpr) -> Result<Option<Leaf>, LoweringError> {
+        let HirExprKind::FieldAccess { object, field } = &expr.kind else {
+            return Ok(None);
+        };
+        let object = match &object.kind {
+            HirExprKind::Deref { operand } => operand,
+            _ => object,
+        };
+        let base = match &object.kind {
+            HirExprKind::Variable(name) => self
+                .aliases
+                .get(name)
+                .or_else(|| self.params.get(name))
+                .cloned(),
+            HirExprKind::FieldAccess { .. } => self.built_field(object)?,
+            HirExprKind::StructLiteral { base: None, .. } => Some(self.leaf(object)?),
+            _ => None,
+        };
+        let Some(Leaf::Struct { fields, .. }) = base else {
+            return Ok(None);
+        };
+        match fields.into_iter().find(|(name, _)| name == field) {
+            Some((_, value)) => Ok(Some(value)),
+            None => Err(self.malformed("a field read the struct value does not have")),
+        }
+    }
+
+    /// A borrow of the tensor field `place` names, taken where the body reads it. The primal
+    /// reads such a field through a borrow of the receiver, so the derivative does the same:
+    /// the replay and the reverse pass read every operand through a borrow anyway, and the
+    /// receiver is never written while the derivative runs.
+    pub(super) fn field_borrow(&mut self, place: &HirExpr) -> Result<Leaf, LoweringError> {
         let place = self.rebase_place(place)?;
         let listed = receiver_path(&place)
             .and_then(|path| self.wrt.iter().find(|(listed, _)| *listed == path));
-        if let Some((_, copy)) = listed {
-            return Ok(copy.clone());
+        if let Some((_, borrow)) = listed {
+            return Ok(borrow.clone());
         }
-        Ok(self.copy_of(place))
+        Ok(self.borrow_of(place))
     }
 
-    /// A fresh copy of the tensor at `place`, which is already rooted at a binding of the
-    /// derivative function.
-    pub(super) fn copy_of(&mut self, place: HirExpr) -> Leaf {
-        let (ty, span) = (place.ty.clone(), place.span);
-        let copy = clone_call(place, &ty);
-        self.push(&ty, span, Op::Constant(copy))
+    /// A shared borrow of the tensor at `place`, which is already rooted at a binding of
+    /// the derivative function.
+    pub(super) fn borrow_of(&mut self, place: HirExpr) -> Leaf {
+        let span = place.span;
+        let ty = HirType::Reference {
+            inner: Box::new(place.ty.clone()),
+            mutable: false,
+        };
+        let kind = HirExprKind::Reference {
+            operand: Box::new(place),
+            mutable: false,
+        };
+        let borrow = HirExpr::new(kind, ty.clone(), span);
+        self.push(&ty, span, Op::Constant(borrow))
     }
 
     /// The field chain `place` with its root renamed to the binding that holds it in the
@@ -132,10 +183,18 @@ impl<'f> Linearizer<'f> {
     /// be that element.
     pub(super) fn rebase_place(&mut self, place: &HirExpr) -> Result<HirExpr, LoweringError> {
         let kind = match &place.kind {
-            HirExprKind::FieldAccess { object, field } => HirExprKind::FieldAccess {
-                object: Box::new(self.rebase_place(object)?),
-                field: field.clone(),
-            },
+            HirExprKind::FieldAccess { object, field } => {
+                // A struct the body built holds a place as one of its fields.
+                let object = match self.built_field(object)? {
+                    Some(Leaf::Const(inner)) => inner,
+                    Some(_) => return Err(self.refuse("a field of a computed value", place.span)),
+                    None => self.rebase_place(object)?,
+                };
+                HirExprKind::FieldAccess {
+                    object: Box::new(object),
+                    field: field.clone(),
+                }
+            }
             HirExprKind::Index { object, index } => {
                 if literal_position(index).is_none() {
                     return Err(self.refuse("an array element at a computed position", index.span));
@@ -154,6 +213,15 @@ impl<'f> Linearizer<'f> {
                     if matches!(ty.referent(), HirType::Struct(_) | HirType::Array { .. }) =>
                 {
                     return Ok(HirExpr::new(HirExprKind::Variable(name), ty, place.span));
+                }
+                // An inlined callee's parameter standing for a field of the caller's value.
+                Leaf::Const(inner)
+                    if matches!(
+                        inner.ty.referent(),
+                        HirType::Struct(_) | HirType::Array { .. }
+                    ) =>
+                {
+                    return Ok(inner);
                 }
                 _ => {
                     return Err(self.refuse(

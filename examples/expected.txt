@@ -108,6 +108,7 @@ tensors/gradient_recursion.nr         117
 tensors/gradient_function_value.nr    74
 tensors/gradient_traversal.nr         6
 tensors/hessian_recursion.nr          113
+tensors/gradient_methods.nr           18
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
 tensors/tensor_join.nr                55

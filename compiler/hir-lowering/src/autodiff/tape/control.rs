@@ -206,6 +206,15 @@ impl<'f> Linearizer<'f> {
             HirStmt::Expr(call) if self.calls_a_kernel(call) => {
                 Err(self.refuse(KERNEL_CALL, call.span))
             }
+            // A call made for its effect: only a `@no_grad` one gets past `call`, which
+            // refuses any other callee returning nothing.
+            HirStmt::Expr(
+                call @ HirExpr {
+                    kind: HirExprKind::Call { .. },
+                    ty: HirType::Void,
+                    ..
+                },
+            ) => self.leaf(call).map(drop),
             other => Err(self.refuse(describe_stmt(other), stmt_span(other))),
         }
     }

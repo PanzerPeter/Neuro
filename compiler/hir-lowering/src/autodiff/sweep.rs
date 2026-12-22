@@ -28,6 +28,11 @@ use crate::LoweringError;
 pub(super) fn forward(em: &mut Emitter, nodes: &[Node]) -> Result<(), LoweringError> {
     for node in nodes {
         match node {
+            // A `@no_grad` call returning nothing is run for its effect.
+            Node::Entry(entry) if entry.ty == HirType::Void => {
+                let call = replay(em, entry)?;
+                em.push(HirStmt::Expr(call));
+            }
             Node::Entry(entry) => {
                 let init = replay(em, entry)?;
                 em.declare(entry.name.clone(), init);
@@ -220,7 +225,8 @@ fn forward_loop(em: &mut Emitter, looped: &Loop) -> Result<(), LoweringError> {
 ///
 /// A value `nodes` declared, used by no later slot, is moved; anything else is copied,
 /// since it is still read after this block (a value of the enclosing tape) or is about
-/// to be overwritten (a slot of the same loop).
+/// to be overwritten (a slot of the same loop). A borrow (a field read) is always copied,
+/// since the slot owns its value.
 fn store(
     em: &mut Emitter,
     slots: &[&Slot],
@@ -236,12 +242,14 @@ fn store(
             values.push(None);
             continue;
         }
-        let moved = name.is_some_and(|name| {
-            locals.contains(name)
-                && !outs[index + 1..]
-                    .iter()
-                    .any(|later| later.var_name() == Some(name))
-        });
+        let borrowed = matches!(out.ty(), HirType::Reference { .. });
+        let moved = !borrowed
+            && name.is_some_and(|name| {
+                locals.contains(name)
+                    && !outs[index + 1..]
+                        .iter()
+                        .any(|later| later.var_name() == Some(name))
+            });
         let owned = if moved {
             out.clone()
         } else {

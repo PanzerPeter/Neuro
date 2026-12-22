@@ -117,22 +117,26 @@ From [`examples/integration/training/frozen_features.nr`](../../examples/integra
 the head of a model learns:
 
 ```neuro
+impl Dense {
+    func forward(&self, hidden: &Tensor<f32, [4, 2]>) -> Tensor<f32, [4, 1]> {
+        hidden @ &self.w + &self.b
+    }
+}
+
+impl Model {
     @grad(wrt: [self.head.w, self.head.b])
     func loss(&mut self, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> Tensor<f32, []> {
-        val features = self.features.clone()
-        val hidden = x @ features
-        val w = self.head.w.clone()
-        val out = hidden @ w
-        val shifted = out + self.head.b.clone()
-        val residual = shifted - y
+        val hidden = x @ &self.features
+        val residual = self.head.forward(&hidden) - y
         val squares = &residual * &residual
         return Tensor::scalar(squares.mean())
     }
+}
 ```
 
 After `loss.backward()`, `model.head.w.grad()` and `model.head.b.grad()` hold the gradients, and
-`model.features` has none. Every read of a listed field, in a branch, a loop or a function the body
-calls, adds to that field's one gradient.
+`model.features` has none. Every read of a listed field, in a branch, a loop or a function or method
+the body calls, adds to that field's one gradient.
 
 A `wrt:` entry that is not a parameter, is not a tensor, is listed twice, is a tensor not borrowed
 `&mut`, reaches through a private field, indexes past an array's end, or names `self` in a function
@@ -176,13 +180,14 @@ where an ordinary method of the same type trains it with `self.loss(&mut w, &mut
 - The receiver is borrowed, as `&self` or `&mut self`. A method taking `self` by value is a type
   error. Differentiating the receiver's fields writes their gradients into the receiver after the call
   returns, and a consumed receiver cannot hold them.
-- The body may read a field of the receiver, or of a struct parameter, that is a number, a `bool`, a
-  `char` or a tensor, through any chain of struct fields and literal array positions
-  (`self.penalty.strength`, `self.heads[1]`). A tensor field is read the ways a borrowed receiver
-  allows: its elements, reductions such as `.sum()`, and `.clone()`, which makes it an operand of `@`
-  or `*`. Any other field, and an array element at a run-time position, is refused.
+- The body may read a field of the receiver, or of a struct parameter, through any chain of struct
+  fields and literal array positions (`self.penalty.strength`, `self.heads[1]`). A number, `bool` or
+  `char` is copied, a tensor is read through a borrow (`x @ &self.w`), and a struct or array field may
+  be passed on or have its methods called. A string or enum field, and an array element at a run-time
+  position, is refused.
 - `@grad` is not yet accepted on an associated function (one without `self`), on a method of a trait
-  `impl`, or on a method of a generic `impl`. A `@grad` body still cannot call a method.
+  `impl`, or on a method of a generic `impl`. A `@grad` body may call any method (see
+  [Calls](#calls)).
 - A method takes first derivatives only. `@grad(order: 2)` on a method is refused at `order`.
 
 ## Second derivatives: `order: 2`
@@ -240,7 +245,7 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
   time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
   buffer holds `n²` elements.
 - Under `order: 2`, an element read at a position computed at run time (`w[i]` in a loop) is refused at
-  the read, in the `@grad` function or in any function it calls. So is a parameter passed by value that is neither a number nor a tensor.
+  the read, in the `@grad` function or in any function it calls.
 
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
@@ -289,9 +294,11 @@ settles on a different line.
 - **`@no_grad` takes no arguments and annotates a free function.** It cannot share a function with
   `@grad`, and it is not accepted on a method yet. Outside a derivative the function is an ordinary one.
 - **A `@no_grad` call only reads its arguments.** The derivative reads them again after the call, so an
-  owned tensor argument is passed as a copy. An argument the function borrows `&mut`, or takes by value
-  when it is neither a number nor a tensor, is refused at that argument. Like any call in a `@grad`
-  body, the call must return a value. Inside a branch or a loop, the derivative may run it more than once.
+  argument taken by value is passed as a copy: a tensor or string cloned, a struct or array copied
+  field by field. An argument the function borrows `&mut` is refused, and so is one taken by value that
+  the derivative cannot copy: an enum, a collection, or a type with a `Drop` impl. A `@no_grad` call
+  may return nothing, as a statement (`log(loss)`). Inside a branch or a loop, the derivative may run
+  it more than once.
 - **Both fences hold at every order.** Under `order: 2` a fenced value is a constant to the second
   derivative too. So `.hessian()` is the derivative of the gradient with the fenced values held fixed.
 
@@ -383,6 +390,16 @@ which also calls a shape-generic helper that branches.
 [`examples/tensors/gradient_recursion.nr`](../../examples/tensors/gradient_recursion.nr) fits a
 quadratic whose value comes from a recursive Horner evaluation.
 
+A method is called the same way, with its receiver as the first argument: `self.layer.forward(x)`,
+`m.score(&x)` and the associated function `Layer::init(x)` each get a derivative of their own. A
+struct the body builds (`Pair { a: x * 2.0, b: k }`), or a helper returns, is held field by field, so
+the gradient of a tensor inside it reaches whatever that tensor was computed from. Such a struct may be
+read by field, passed to a function or method, and returned from one, but not reassigned in a branch
+or a loop. A call that passes the receiver of a method whose `wrt:` names a field, or a struct holding
+such a field, is followed into the callee, so the field's reads there add to its gradient. That call
+cannot be recursive. [`examples/tensors/gradient_methods.nr`](../../examples/tensors/gradient_methods.nr)
+trains a linear layer through its own `forward` method and a batch struct the loss builds.
+
 A callee may read a `&mut` parameter but not write through it, and it must return a value. The
 reverse pass of a call runs the callee's forward computation a second time before differentiating
 it, so nothing the callee computes is kept between the two passes. A call that passes a function
@@ -391,8 +408,8 @@ per type argument, and a passed closure's captures get their gradients like any 
 [`examples/tensors/gradient_function_value.nr`](../../examples/tensors/gradient_function_value.nr)
 fits an affine map applied twice by a recursive helper. The same holds under `order: 2`: a recursive
 callee is differentiated twice, as
-[`examples/tensors/hessian_recursion.nr`](../../examples/tensors/hessian_recursion.nr) shows. A method call and a call to a builtin
-such as `println` are refused. A call to a `@no_grad` function is not differentiated through at
+[`examples/tensors/hessian_recursion.nr`](../../examples/tensors/hessian_recursion.nr) shows. A call
+to a builtin such as `println` is refused. A call to a `@no_grad` function is not differentiated through at
 all. It is a constant.
 
 ### Where the derivative runs

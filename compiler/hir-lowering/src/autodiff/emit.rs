@@ -8,13 +8,13 @@
 
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
-    AxisNames, HirExpr, HirExprKind, HirMathOp, HirPlace, HirReduceOp, HirStmt, HirTensorApply,
-    HirTensorAxis, HirType, static_shape,
+    AxisNames, HirExpr, HirExprKind, HirFieldInit, HirMathOp, HirPlace, HirReduceOp, HirStmt,
+    HirTensorApply, HirTensorAxis, HirType, static_shape,
 };
 use shared_types::{Literal, Span};
 
 use super::callee;
-use super::tape::{Lambda, Leaf};
+use super::tape::{CLONE_METHOD, Lambda, Leaf};
 use crate::LoweringError;
 
 /// The prefix of a reverse-pass temporary, distinct from the tape's own entries.
@@ -25,6 +25,7 @@ const TEMP_PREFIX: &str = "__ad_t";
 pub(super) fn operand(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf {
         Leaf::Const(expr) => expr.clone(),
+        Leaf::Struct { .. } => built_struct(leaf, span),
         // No rule reads a function value (a call through one names its target, and a slot
         // refuses one), so this only keeps the match total. It names the target.
         Leaf::Function { target, ty, .. } => {
@@ -55,6 +56,7 @@ pub(super) fn operand(leaf: &Leaf, span: Span) -> HirExpr {
 pub(super) fn operand_owned(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf {
         Leaf::Const(expr) => expr.clone(),
+        Leaf::Struct { .. } => built_struct(leaf, span),
         Leaf::Function { target, ty, .. } => {
             HirExpr::new(HirExprKind::Variable(target.clone()), ty.clone(), span)
         }
@@ -62,6 +64,49 @@ pub(super) fn operand_owned(leaf: &Leaf, span: Span) -> HirExpr {
             HirExpr::new(HirExprKind::Variable(name.clone()), ty.clone(), span)
         }
     }
+}
+
+/// A struct value the body built, as a fresh literal: each tensor field a copy of its tape
+/// value, which the derivative reads again after the struct is gone, and each other field
+/// read as it is.
+fn built_struct(leaf: &Leaf, span: Span) -> HirExpr {
+    let field = |leaf: &Leaf| match leaf {
+        Leaf::Struct { .. } => built_struct(leaf, span),
+        _ if matches!(leaf.value_ty(), HirType::Tensor { .. }) => {
+            let ty = leaf.value_ty().clone();
+            let method = HirExpr::new(
+                HirExprKind::FieldAccess {
+                    object: Box::new(operand_owned(leaf, span)),
+                    field: CLONE_METHOD.to_string(),
+                },
+                ty.clone(),
+                span,
+            );
+            let call = HirExprKind::Call {
+                callee: Box::new(method),
+                args: Vec::new(),
+            };
+            HirExpr::new(call, ty, span)
+        }
+        _ => operand_owned(leaf, span),
+    };
+    let (Leaf::Struct { fields, ty }, HirType::Struct(name)) = (leaf, leaf.ty()) else {
+        return operand_owned(leaf, span);
+    };
+    let fields = fields
+        .iter()
+        .map(|(name, value)| HirFieldInit {
+            name: name.clone(),
+            value: Box::new(field(value)),
+            span,
+        })
+        .collect();
+    let kind = HirExprKind::StructLiteral {
+        name: name.clone(),
+        fields,
+        base: None,
+    };
+    HirExpr::new(kind, ty.clone(), span)
 }
 
 /// A call of the generated function `function` on `inputs`, each passed as
@@ -274,7 +319,7 @@ impl Emitter {
     /// about to change: a tensor is copied, a scalar read, a constant kept as written.
     pub(super) fn snapshot(&mut self, leaf: &Leaf) -> Result<Leaf, LoweringError> {
         match leaf {
-            Leaf::Const(_) | Leaf::Function { .. } => Ok(leaf.clone()),
+            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Struct { .. } => Ok(leaf.clone()),
             Leaf::Var { .. } if tensor_parts(leaf.ty()).is_some() => self.copy(leaf),
             Leaf::Var { name, ty } => {
                 let read = HirExprKind::Variable(name.clone());

@@ -5,19 +5,28 @@
 use std::collections::HashMap;
 
 use ast_types::BinaryOp;
-use neuro_hir::{HirCapture, HirExpr, HirExprKind, HirParam, HirStmt, HirTensorApply, HirType};
+use neuro_hir::{
+    HirCapture, HirExpr, HirExprKind, HirFieldInit, HirParam, HirStmt, HirTensorApply, HirType,
+};
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
+use crate::autodiff::RECEIVER;
 use crate::autodiff::callee::{self, passed_type};
 use crate::autodiff::emit::{self, tensor_parts};
 
-use super::leaf::{clone_call, is_copied_field};
+use super::leaf::{clone_call, is_copied_field, receiver_path};
 use super::positions::{coordinates, is_float_valued};
 use super::{
-    ArmBody, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, Op, RUN_TIME_TARGET,
-    Traversal,
+    ArmBody, CLONE_METHOD, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS,
+    METHOD_SEPARATOR, Op, RUN_TIME_TARGET, Traversal,
 };
+
+/// What a recursive call passing a struct that holds a `wrt:` field is refused as. Such a
+/// call is inlined, so that the field's reads inside it are the field's own borrow, and
+/// inlining cannot unfold recursion.
+const RECURSION_THROUGH_WRT: &str =
+    "a recursive call passing a struct that holds a `wrt:` field; pass the field's tensor instead";
 
 /// A generated closure's element parameters, `__ad_element0` and `__ad_element1`.
 const ELEMENT_PREFIX: &str = "__ad_element";
@@ -36,7 +45,21 @@ impl<'f> Linearizer<'f> {
     ) -> Result<Leaf, LoweringError> {
         let target = match &callee.kind {
             HirExprKind::Variable(_) | HirExprKind::Closure { .. } => self.leaf(callee)?,
-            _ => return Err(self.refuse("a method call", span)),
+            HirExprKind::FieldAccess { object, field } => {
+                return self.method_call(object, field, args, span);
+            }
+            HirExprKind::Path { type_name, member } => {
+                let key = format!("{type_name}{METHOD_SEPARATOR}{member}");
+                if self.functions.callee(&key).is_none() {
+                    return Err(self.refuse("a call to a builtin or a method", span));
+                }
+                let leaves = args
+                    .iter()
+                    .map(|arg| self.leaf(arg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return self.chain(&key, Vec::new(), leaves, span);
+            }
+            _ => return Err(self.refuse("a call to a builtin or a method", span)),
         };
         let Leaf::Function {
             target,
@@ -60,6 +83,40 @@ impl<'f> Linearizer<'f> {
             leaves.push(self.leaf(arg)?);
         }
         self.chain(&target, captures, leaves, span)
+    }
+
+    /// `object.method(args)` on a struct, enum or newtype receiver: the method of the
+    /// receiver's type, called with the receiver as its first argument. The derived
+    /// `.clone()` of a struct is the receiver itself, since no tape value is ever written.
+    fn method_call(
+        &mut self,
+        object: &HirExpr,
+        method: &str,
+        args: &[HirExpr],
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        let owner = match object.ty.referent() {
+            HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. } => {
+                Some(name)
+            }
+            _ => None,
+        };
+        let key = owner.map(|name| format!("{name}{METHOD_SEPARATOR}{method}"));
+        let Some(key) = key.filter(|key| self.functions.callee(key).is_some()) else {
+            if method == CLONE_METHOD
+                && args.is_empty()
+                && matches!(object.ty.referent(), HirType::Struct(_))
+            {
+                return self.leaf(object);
+            }
+            return Err(self.refuse("a call to a builtin method", span));
+        };
+        let mut leaves = Vec::with_capacity(args.len() + 1);
+        leaves.push(self.leaf(object)?);
+        for arg in args {
+            leaves.push(self.leaf(arg)?);
+        }
+        self.chain(&key, Vec::new(), leaves, span)
     }
 
     /// A call of `target` on `args` chained to the callee's own derivative: the forward
@@ -112,7 +169,13 @@ impl<'f> Linearizer<'f> {
             })
             .collect();
         let passed: Option<Vec<HirType>> = inputs.iter().map(passed_type).collect();
-        let (Some(passed), true) = (passed, callee::is_returned(callee.return_type)) else {
+        let reaches_wrt = inputs.iter().any(|input| self.reaches_wrt(input));
+        if reaches_wrt && self.inlining.contains(&target) {
+            return Err(self.refuse(RECURSION_THROUGH_WRT, span));
+        }
+        let (Some(passed), true, false) =
+            (passed, callee::is_returned(callee.return_type), reaches_wrt)
+        else {
             return self.inline(target, captures, args, span);
         };
         let active: Vec<usize> = (0..inputs.len())
@@ -152,10 +215,26 @@ impl<'f> Linearizer<'f> {
         Ok(self.push(&result, span, op))
     }
 
+    /// Whether `input` is a struct or array holding a `wrt:` field: the receiver, or a place
+    /// under it on a listed path. A generated function would take it as a constant, so a
+    /// call passing it is inlined, where every read of the field is the field's own borrow.
+    fn reaches_wrt(&self, input: &Leaf) -> bool {
+        if self.wrt.is_empty() {
+            return false;
+        }
+        match input {
+            Leaf::Var { name, .. } => name == RECEIVER,
+            Leaf::Const(place) => receiver_path(place)
+                .is_some_and(|path| self.wrt.iter().any(|(listed, _)| listed.starts_with(&path))),
+            Leaf::Struct { .. } | Leaf::Function { .. } => false,
+        }
+    }
+
     /// A call to the `@no_grad` function `target`, run as written and a constant to the
     /// derivative. Its arguments are read, never consumed or written: the reverse pass reads
-    /// a tape value again after the call, so an owned tensor is passed as a copy, a borrow
-    /// as a shared one, a number as it is, and anything else is refused.
+    /// a tape value again after the call, so a value taken by value is passed as a copy, a
+    /// borrow as a shared one, and a number as it is. A call returning nothing is an entry
+    /// the replay emits as a statement.
     pub(super) fn constant_call(
         &mut self,
         target: &str,
@@ -166,9 +245,6 @@ impl<'f> Linearizer<'f> {
         let Some(function) = self.functions.function(target) else {
             return Err(self.malformed("a `@no_grad` call names no function"));
         };
-        if function.return_type == HirType::Void {
-            return Err(self.refuse("a call to a function that returns nothing", span));
-        }
         if super::visible_params(function).len() != args.len() {
             return Err(self.malformed("a call whose argument count is not its callee's"));
         }
@@ -178,7 +254,9 @@ impl<'f> Linearizer<'f> {
             let read = emit::operand_owned(&leaf, arg.span);
             let operand = match &param.ty {
                 HirType::Tensor { .. } => clone_call(read, &param.ty),
-                HirType::Reference { mutable: false, .. } if !matches!(leaf.ty(), HirType::Reference { .. }) => {
+                HirType::Reference { mutable: false, .. }
+                    if !matches!(leaf.ty(), HirType::Reference { .. }) =>
+                {
                     HirExpr::new(
                         HirExprKind::Reference {
                             operand: Box::new(read),
@@ -189,13 +267,22 @@ impl<'f> Linearizer<'f> {
                     )
                 }
                 HirType::Reference { mutable: false, .. } => read,
-                other if is_copied_field(other) => read,
-                _ => {
-                    return Err(self.refuse(
-                        "an argument a `@no_grad` call borrows mutably, or takes by value when it is neither a number nor a tensor",
-                        arg.span,
-                    ))
+                HirType::Reference { mutable: true, .. } => {
+                    return Err(
+                        self.refuse("an argument a `@no_grad` call borrows mutably", arg.span)
+                    );
                 }
+                // A struct the body built is a fresh literal already.
+                _ if matches!(leaf, Leaf::Struct { .. }) => read,
+                other => match self.copied(read, other) {
+                    Some(copy) => copy,
+                    None => {
+                        return Err(self.refuse(
+                            "an argument a `@no_grad` call takes by value that the derivative cannot copy (an enum, a collection, or a type with a `Drop` impl); pass it by reference",
+                            arg.span,
+                        ));
+                    }
+                },
             };
             operands.push(operand);
         }
@@ -206,6 +293,53 @@ impl<'f> Linearizer<'f> {
         };
         let call = HirExpr::new(call, function.return_type.clone(), span);
         Ok(self.push(&function.return_type, span, Op::Constant(call)))
+    }
+
+    /// A copy of the value `read` of type `ty`, field by field: the derivative reads its
+    /// arguments again after a call that takes one by value, so the call is given a copy.
+    /// `None` for a value the derivative cannot copy: an enum, a collection, or a type
+    /// whose `Drop` impl a copy would run twice.
+    fn copied(&self, read: HirExpr, ty: &HirType) -> Option<HirExpr> {
+        let span = read.span;
+        let part = |kind: HirExprKind, ty: &HirType| HirExpr::new(kind, ty.clone(), span);
+        let kind = match ty {
+            _ if is_copied_field(ty) => return Some(read),
+            HirType::Tensor { .. } | HirType::String => return Some(clone_call(read, ty)),
+            HirType::Struct(name) if !self.functions.dropped.contains(name.as_str()) => {
+                let declared = self.functions.structs.get(name.as_str())?;
+                let mut fields = Vec::with_capacity(declared.fields.len());
+                for field in &declared.fields {
+                    let access = HirExprKind::FieldAccess {
+                        object: Box::new(read.clone()),
+                        field: field.name.clone(),
+                    };
+                    fields.push(HirFieldInit {
+                        name: field.name.clone(),
+                        value: Box::new(self.copied(part(access, &field.ty), &field.ty)?),
+                        span,
+                    });
+                }
+                HirExprKind::StructLiteral {
+                    name: name.clone(),
+                    fields,
+                    base: None,
+                }
+            }
+            HirType::Array { element, size } => {
+                let mut elements = Vec::with_capacity(*size);
+                for index in 0..*size {
+                    let position = HirExprKind::Literal(Literal::Integer(index as i128, None));
+                    let access = HirExprKind::Index {
+                        object: Box::new(read.clone()),
+                        index: Box::new(part(position, &HirType::U64)),
+                    };
+                    elements.push(self.copied(part(access, element), element)?);
+                }
+                HirExprKind::ArrayLiteral { elements }
+            }
+            _ => return None,
+        };
+        Some(part(kind, ty))
     }
 
     /// The body of the function or closure `target` run at the call on `args`, under
