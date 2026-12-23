@@ -13,6 +13,16 @@ means.
 
 ---
 
+## [6.5.2] - 2026-12-23
+
+### Changed
+
+- Every crate's `CONTEXT.md` is cut to what its source cannot say: invariants another slice relies
+  on, orderings that break silently, traps, and designs whose obvious alternative was ruled out.
+  Field lists, function walk-throughs, restated language rules and bug history are gone.
+
+---
+
 ## [6.5.1] - 2026-12-22
 
 ### Fixed
