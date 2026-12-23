@@ -2,7 +2,8 @@
 // device-tensor form is in `device_operations.rs` and the `@gpu` form in `gpu_attribute.rs`.
 
 use crate::compile_harness::{
-    CompileTest, assert_check_error, compile_rejected, compile_tagged, stdout_of,
+    CompileTest, assert_check_error, compile_rejected, compile_tagged, exit_code, stdout_of,
+    stdout_text,
 };
 
 /// Prints a rank-1 tensor's elements on one line.
@@ -181,12 +182,12 @@ func main() -> i32 {{
             );
             let output = std::process::Command::new(exe).output().expect("runs");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_ne!(output.status.code(), Some(0));
+            assert_ne!(exit_code(output.status), Some(0));
             assert!(
                 stderr.contains("panic: tensor index out of bounds at") && stderr.contains(":5:18"),
                 "{stderr}"
             );
-            assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+            assert!(stdout_text(&output).is_empty());
         }
     }
 }

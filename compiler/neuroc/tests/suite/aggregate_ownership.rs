@@ -5,7 +5,7 @@
 //! than layout ones: the aggregate moves when it holds a move-tracked value, a sub-place
 //! gives up one element at a time, and reading the aggregate as a whole afterwards is a
 //! use of a partially moved value.
-use crate::compile_harness::{CompileTest, stdout_of};
+use crate::compile_harness::{CompileTest, exit_code, stdout_of, stdout_text};
 
 #[test]
 fn an_array_of_strings_round_trips_through_codegen() {
@@ -317,8 +317,8 @@ func main() -> i32 {
     let run = std::process::Command::new(&exe)
         .output()
         .expect("run executable");
-    assert_eq!(run.status.code(), Some(1));
-    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(exit_code(run.status), Some(1));
+    let stdout = stdout_text(&run);
     for id in [1, 2] {
         assert_eq!(
             stdout.matches(&format!("drop {id}")).count(),
@@ -675,8 +675,8 @@ func main() -> i32 {
     let run = std::process::Command::new(&exe)
         .output()
         .expect("run executable");
-    assert_eq!(run.status.code(), Some(4));
-    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(exit_code(run.status), Some(4));
+    let stdout = stdout_text(&run);
     for id in [1, 2, 3] {
         assert_eq!(
             stdout.matches(&format!("drop {id}")).count(),

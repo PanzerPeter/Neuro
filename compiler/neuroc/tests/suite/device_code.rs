@@ -7,7 +7,7 @@
 // a run test returns early where no GPU is usable.
 
 #[cfg(target_os = "linux")]
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 #[cfg(target_os = "linux")]
 use crate::kernel_attribute::run_at;
 
@@ -87,10 +87,7 @@ fn assert_runs(name: &str, source: &str, stdout: &str) {
             return;
         };
         assert_eq!(
-            (
-                output.status.code(),
-                String::from_utf8_lossy(&output.stdout).as_ref()
-            ),
+            (exit_code(output.status), stdout_text(&output).as_str()),
             (Some(0), stdout),
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
@@ -340,7 +337,7 @@ func main() -> i32 {
     if stderr.contains("none is usable") || stderr.contains("LeakSanitizer has encountered") {
         return;
     }
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "7.0\n", "{stderr}");
+    assert_eq!(stdout_text(&output), "7.0\n", "{stderr}");
     assert!(!stderr.contains("ERROR: "), "{stderr}");
 }
 

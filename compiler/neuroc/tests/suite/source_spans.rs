@@ -2,7 +2,7 @@
 //! module names that module's own file, line and column, and one raised in a prelude body
 //! names the prelude rather than a position in the program's file.
 
-use crate::compile_harness::{CompileTest, neuroc_path};
+use crate::compile_harness::{CompileTest, neuroc_path, stdout_text};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -40,7 +40,7 @@ fn check_of(files: &[(&str, &str)]) -> String {
         .expect("run neuroc");
     format!(
         "{}{}",
-        String::from_utf8_lossy(&output.stdout),
+        stdout_text(&output),
         String::from_utf8_lossy(&output.stderr)
     )
 }

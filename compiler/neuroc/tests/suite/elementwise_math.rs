@@ -5,7 +5,7 @@
 // Every program answers through its exit code, one digit or bit per check, so a wrong
 // value is identifiable from the code alone. Values are compared within a tolerance
 // wide enough for `f32` rounding and far too narrow for a wrong function.
-use crate::compile_harness::{CompileTest, compile_tagged, stdout_of};
+use crate::compile_harness::{CompileTest, compile_tagged, exit_code, stdout_of};
 
 /// `|a - b| < 1e-4`, written in Neuro so every program can share it.
 const CLOSE: &str = r#"
@@ -482,7 +482,7 @@ fn host_math_agrees_across_equivalent_forms() {
             let status = std::process::Command::new(&exe)
                 .status()
                 .expect("run the program");
-            assert_eq!(status.code(), Some(0), "{ty} at -O{level}:\n{source}");
+            assert_eq!(exit_code(status), Some(0), "{ty} at -O{level}:\n{source}");
         }
     }
 }

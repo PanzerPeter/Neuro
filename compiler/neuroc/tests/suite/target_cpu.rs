@@ -4,7 +4,7 @@
 
 use std::process::{Command, Output};
 
-use crate::compile_harness::{CompileTest, neuroc_path};
+use crate::compile_harness::{CompileTest, exit_code, neuroc_path, stdout_text};
 
 /// One `f32` product written four ways: as a tail expression, through `einsum` bound and
 /// returned, as either arm of an `if`, transposed twice, and read through a borrowing call.
@@ -78,7 +78,7 @@ fn build(test: &CompileTest, name: &str, cpu: &str) -> Output {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(output)
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn every_target_computes_the_same_product() {
     };
     for cpu in cpus {
         let output = build(&test, "product", cpu);
-        assert_eq!(output.status.code(), Some(0), "{cpu}: {output:?}");
+        assert_eq!(exit_code(output.status), Some(0), "{cpu}: {output:?}");
         assert_eq!(stdout(&output), PRODUCT_STDOUT, "{cpu}");
     }
     // The default build, at -O0 and with no flag, agrees too.
@@ -115,7 +115,7 @@ fn an_unknown_cpu_is_refused_by_name() {
             .output()
             .expect("neuroc runs");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{cpu}: {stderr}");
+        assert_eq!(exit_code(output.status), Some(2), "{cpu}: {stderr}");
         assert!(
             stderr.contains(&format!("invalid value '{cpu}' for '--target-cpu <CPU>'"))
                 && stderr.contains("`generic`"),
@@ -137,7 +137,7 @@ fn a_binary_checks_its_cpu_at_start() {
         && std::arch::is_x86_feature_detected!("avx512dq")
         && std::arch::is_x86_feature_detected!("avx512vl");
     if avx512 {
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(exit_code(output.status), Some(0), "{output:?}");
         assert_eq!(stdout(&output), PRODUCT_STDOUT);
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);

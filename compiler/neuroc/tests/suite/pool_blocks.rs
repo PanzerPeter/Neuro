@@ -9,7 +9,7 @@
 //
 // The `PoolAware` sweep is the exception: it IS observable, because the order the arena
 // calls `bulk_release` in is the order the program prints in. Those tests read stdout.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 use std::process::Command;
 
 /// Compile and run `source`, returning its standard output with line endings
@@ -19,7 +19,7 @@ fn stdout_of(test: &CompileTest, filename: &str, source: &str) -> String {
     let source_path = test.write_source(filename, source);
     let exe = test.compile(&source_path).expect("compile failed");
     let output = Command::new(&exe).output().expect("run failed");
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(&output)
 }
 
 /// A type that is both `Drop` and `PoolAware`, printing from all three hooks so a test
@@ -550,9 +550,9 @@ func main() -> i32 {
         .compile(&test.write_source("pool_jumps.nr", source))
         .expect("the program compiles");
     let output = std::process::Command::new(exe).output().expect("run");
-    assert_eq!(output.status.code(), Some(199));
+    assert_eq!(exit_code(output.status), Some(199));
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        stdout_text(&output),
         "body 0\nswept 0\ndropD 200\nswept 1\ndropD 201\nswept 2\ndropD 202\ndropD 100\n=\n\
          body 0\nswept 0\ndropD 200\nswept 1\ndropD 201\nbody 2\nswept 2\ndropD 202\n\
          swept 3\ndropD 203\ndropD 100\n"

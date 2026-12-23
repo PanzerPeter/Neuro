@@ -9,6 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Passed to every rust-cache step. A cache hit is never saved again, so bump this to
+  # discard caches whose contents are bad while their key still matches.
+  RUST_CACHE_PREFIX: v1-rust
 
 permissions:
   contents: read
@@ -32,7 +35,9 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
 
       - name: Setup LLVM 23 + MLIR 23
         uses: ./.github/actions/setup-llvm
@@ -42,7 +47,8 @@ jobs:
 
   # No Windows LLVM release carries MLIR, so the Windows legs link a prefix built from
   # source and cached (see the setup-llvm action). This job builds it when the cache has
-  # none, once, before any Windows leg needs it; with the cache warm it only checks it.
+  # none, once, before any Windows leg needs it; with the cache warm it only looks the
+  # entry up, without downloading it.
   windows_toolchain:
     name: Windows LLVM + MLIR Toolchain
     runs-on: windows-latest
@@ -69,6 +75,8 @@ jobs:
 
   test:
     name: Test Suite
+    # The nightly toolchain runs weekly instead, in nightly.yml.
+    #
     # The VSA architecture tests run here too: they are part of the neuroc test
     # target that `cargo test --workspace` builds, so a separate job would only
     # install LLVM a second time to run them again.
@@ -91,38 +99,19 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        rust_version: [stable, nightly]
-        exclude:
-          # nightly is an early warning that a future rustc breaks the build, and
-          # that break is not OS-specific. One leg reports it; the macOS and
-          # Windows nightly legs only re-link LLVM to learn the same thing, and
-          # being continue-on-error they can never block a merge either way.
-          - os: macos-latest
-            rust_version: nightly
-          - os: windows-latest
-            rust_version: nightly
-    # Allow the nightly leg to fail without failing the whole workflow
-    continue-on-error: ${{ matrix.rust_version == 'nightly' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
 
-      - name: Install Rust (${{ matrix.rust_version }})
-        # Use @master (toolchain is a required input) when the channel varies by
-        # matrix value. Pinning to @stable hardcodes the channel in the action
-        # ref, so overriding it via `toolchain:` is unsupported and the nightly
-        # leg bails out in the action's parse step.
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # stable as of v1
         with:
-          toolchain: ${{ matrix.rust_version }}
+          toolchain: stable
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Separate cache keys per OS + toolchain to avoid poisoning
-          key: ${{ matrix.os }}-${{ matrix.rust_version }}
-          # Each new nightly changes the key, so a saved nightly cache is rarely restored
-          # and only pushes stable caches toward the repository's size limit.
-          save-if: ${{ matrix.rust_version == 'stable' }}
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
+          key: ${{ matrix.os }}-stable
 
       - name: Setup LLVM 23 + MLIR 23
         uses: ./.github/actions/setup-llvm
@@ -153,7 +142,7 @@ jobs:
 
       # Doctests are not OS-specific, and each one links its own binary.
       - name: Run Doctests
-        if: matrix.os == 'ubuntu-latest' && matrix.rust_version == 'stable'
+        if: matrix.os == 'ubuntu-latest'
         run: cargo test --workspace --doc
 
   benchmark_regression:
@@ -167,7 +156,9 @@ jobs:
         with:
           toolchain: stable
       - name: Rust Cache
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
       - name: Setup LLVM 23 + MLIR 23
         uses: ./.github/actions/setup-llvm
       - name: Setup Python
@@ -201,8 +192,9 @@ jobs:
         with:
           toolchain: stable
       - name: Rust Cache
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
           key: ${{ matrix.os }}-stable
       - name: Setup LLVM 23 + MLIR 23
         uses: ./.github/actions/setup-llvm
@@ -244,7 +236,9 @@ jobs:
         with:
           toolchain: stable
       - name: Rust Cache
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
       - name: Setup LLVM 23 + MLIR 23
         uses: ./.github/actions/setup-llvm
       - name: Install tarpaulin

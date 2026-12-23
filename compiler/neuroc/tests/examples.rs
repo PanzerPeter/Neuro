@@ -176,6 +176,9 @@ fn run_example(exe: &Path) -> Result<(i32, String), String> {
         .status
         .code()
         .ok_or_else(|| format!("{} terminated by signal", exe.display()))?;
+    // Unix keeps the low 8 bits of an exit code and Windows all 32. A negative code is a
+    // Windows crash status, so it must not be masked into a plausible one.
+    let code = if code < 0 { code } else { code & 0xff };
     // Line endings are normalized: on Windows the runtime's `\n` leaves the CRT's
     // text-mode fd 1 as `\r\n`, and the golden files are checked out with whichever
     // ending git was configured for. Neither is what an example is asserting.

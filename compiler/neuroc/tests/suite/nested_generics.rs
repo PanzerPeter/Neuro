@@ -1,7 +1,7 @@
 // A generic instantiated with an enclosing type parameter: `Option<T>` in a generic
 // function's signature, a `Wrapper<U>` field in a generic struct, `Cell<T>` and `Self` in a
 // generic impl, and the calls that infer through them.
-use crate::compile_harness::{CompileTest, compile_rejected, run};
+use crate::compile_harness::{CompileTest, compile_rejected, exit_code, run, stdout_text};
 
 #[test]
 fn a_generic_function_returns_and_takes_an_option_of_its_parameter() {
@@ -50,11 +50,8 @@ func main() -> i32 {
     let run = std::process::Command::new(&exe)
         .output()
         .expect("run executable");
-    assert_eq!(run.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
-        "hi\n"
-    );
+    assert_eq!(exit_code(run.status), Some(0));
+    assert_eq!(stdout_text(&run), "hi\n");
 }
 
 #[test]

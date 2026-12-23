@@ -1,7 +1,7 @@
 // Static tensor type syntax (Phase 2B): `Tensor<T, [d0, ...]>` in every type position.
 // These cover the annotation itself; construction of tensor *values* is covered by
 // `tensor_values.rs`.
-use crate::compile_harness::neuroc_path;
+use crate::compile_harness::{neuroc_path, stdout_text};
 use std::fs;
 use std::process::Command;
 use tempfile::TempDir;
@@ -17,7 +17,7 @@ fn run(command: &str, source: &str) -> (bool, String) {
         .output()
         .expect("Failed to execute neuroc");
 
-    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+    let mut text = stdout_text(&output);
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     (output.status.success(), text)
 }

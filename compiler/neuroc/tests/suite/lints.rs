@@ -1,6 +1,6 @@
 // Integration tests for compiler lint warnings emitted via the CLI.
 
-use crate::compile_harness::neuroc_path;
+use crate::compile_harness::{exit_code, neuroc_path, stdout_text};
 use std::fs;
 use std::process::Command;
 use tempfile::TempDir;
@@ -16,8 +16,8 @@ fn run_check(source: &str) -> (i32, String, String) {
         .output()
         .expect("run neuroc");
     (
-        output.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
+        exit_code(output.status).unwrap_or(-1),
+        stdout_text(&output),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
 }

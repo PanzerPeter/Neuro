@@ -1,5 +1,5 @@
 // Function call tests: parameters, nested calls, and function composition
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 #[test]
 fn test_function_call() {
@@ -187,16 +187,12 @@ func main() -> i32 {
             crate::compile_harness::compile_tagged(source, &format!("bug_164_O{level}"), level);
         let output = std::process::Command::new(&exe).output().expect("run");
         assert_eq!(
-            output.status.code(),
+            exit_code(output.status),
             Some(0),
             "-O{level}: stderr {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-            "abcd\n42\n",
-            "-O{level}"
-        );
+        assert_eq!(stdout_text(&output), "abcd\n42\n", "-O{level}");
     }
 }
 

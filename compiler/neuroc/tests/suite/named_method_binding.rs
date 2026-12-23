@@ -4,7 +4,9 @@
 // Each program is written so that binding by the wrong declaration, or evaluating in
 // declaration order, gives a different answer from the one asserted.
 
-use crate::compile_harness::{CompileTest, assert_exit, compile_rejected, run, stdout_of};
+use crate::compile_harness::{
+    CompileTest, assert_exit, compile_rejected, run, stdout_of, stdout_text,
+};
 
 /// Two types declare `get` with their parameter names in opposite orders. Each labelled call
 /// binds to its own receiver's declaration, so both answer `first * 10 + second` = 12.
@@ -122,7 +124,7 @@ func main() -> i32 {
     let exe = test.compile(&path).expect("compiles");
     let output = std::process::Command::new(&exe).output().expect("runs");
     assert!(!output.status.success(), "the index is out of bounds");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(stdout_text(&output), "");
     assert!(String::from_utf8_lossy(&output.stderr).contains("out of bounds"));
 }
 

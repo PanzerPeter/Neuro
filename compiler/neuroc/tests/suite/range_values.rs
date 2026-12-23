@@ -3,7 +3,9 @@
 // `Rev<T>` and `Step<T>`; each walks the values its `for`-head form walks, to the edges of
 // every integer type; adapters and generic consumers take them as any iterator; and the
 // diagnostics for what a range value cannot do.
-use crate::compile_harness::{CompileTest, assert_check_error, assert_exit, stdout_of};
+use crate::compile_harness::{
+    CompileTest, assert_check_error, assert_exit, exit_code, stdout_of, stdout_text,
+};
 
 use std::process::Command;
 
@@ -198,9 +200,9 @@ func main() -> i32 {
     let path = test.write_source("range_values_adapters.nr", &source);
     let exe = test.compile(&path).expect("compile failed");
     let output = Command::new(&exe).output().expect("run binary");
-    assert_eq!(output.status.code(), Some(55));
+    assert_eq!(exit_code(output.status), Some(55));
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        stdout_text(&output),
         "1 4 9 16 \n9 6 3 0 \n0:3 1:2 2:1 3:0 \n1 3 5 7 \n"
     );
 }

@@ -5,7 +5,7 @@
 // (`span.start + 1`) clobbered the child comparison's slot. The leftmost comparison of an
 // `&&` / `||` was then codegen'd with `left_ty = Bool`, truncating its i32 operands to i1.
 // e.g. `c >= 48 && c <= 57` with `c = 51` wrongly evaluated to `false`.
-use crate::compile_harness::compile_tagged;
+use crate::compile_harness::{compile_tagged, exit_code};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -26,7 +26,7 @@ fn cond_prog(cond: &str) -> String {
 
 fn assert_cond(cond: &str, expected: i32, tag: &str) {
     let exe = compile_source(&cond_prog(cond), tag);
-    let code = run(&exe).status.code();
+    let code = exit_code(run(&exe).status);
     assert_eq!(
         code,
         Some(expected),

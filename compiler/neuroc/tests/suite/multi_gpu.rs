@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 const VIOLATION: &str = "fake-cuda: violation";
 
@@ -83,8 +83,8 @@ func main() -> i32 {
     let test = CompileTest::new();
     let output = run_on_fake(&compile(&test, PROGRAM), 2);
     let stderr = assert_no_violation(&output);
-    assert_eq!(output.status.code(), Some(21), "stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "1.0 6.0\n");
+    assert_eq!(exit_code(output.status), Some(21), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "1.0 6.0\n");
 }
 
 #[test]
@@ -146,8 +146,8 @@ func main() -> i32 {{
     let test = CompileTest::new();
     let output = run_on_fake(&compile(&test, &program), 2);
     let stderr = assert_no_violation(&output);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "done\n");
 
     let count = |line: &str| stderr.lines().filter(|l| *l == line).count();
     let modules = count("fake-cuda: module on device 0");
@@ -193,5 +193,5 @@ func main() -> i32 {{
         Some(6),
         "expected SIGABRT: {stderr}"
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+    assert_eq!(stdout_text(&output), "before\n");
 }

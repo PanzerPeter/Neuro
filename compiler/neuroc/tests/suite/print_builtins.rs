@@ -4,7 +4,7 @@
 // `println` appends a newline. These tests compile each program and assert on the bytes
 // the process actually wrote, its exit code, and (since the panic runtime owns stderr)
 // that nothing leaked onto the error stream.
-use crate::compile_harness::{compile_tagged, rejected};
+use crate::compile_harness::{compile_tagged, exit_code, rejected, stdout_text};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -32,7 +32,7 @@ fn check_error(source: &str, tag: &str) -> String {
 /// convention a native tool is expected to follow. These tests assert *which text* was
 /// written, not the platform's line-ending policy, so the translation is undone here.
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(output)
 }
 
 #[test]
@@ -50,7 +50,7 @@ func main() -> i32 {
 
     assert_eq!(stdout(&output), "hello\nworld\n");
     assert!(output.stderr.is_empty(), "stderr: {:?}", output.stderr);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(exit_code(output.status), Some(0));
 }
 
 #[test]
@@ -139,7 +139,7 @@ func main() -> i32 {
     );
 
     assert_eq!(stdout(&output), "kept\nkept\n");
-    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(exit_code(output.status), Some(4));
 }
 
 #[test]
@@ -197,7 +197,7 @@ func main() -> i32 {
     );
 
     assert!(output.stdout.is_empty(), "stdout: {:?}", output.stdout);
-    assert_eq!(output.status.code(), Some(22));
+    assert_eq!(exit_code(output.status), Some(22));
 }
 
 #[test]
@@ -301,7 +301,7 @@ func main() -> i32 {
         "stderr: {:?}",
         output.stderr
     );
-    assert_ne!(output.status.code(), Some(0));
+    assert_ne!(exit_code(output.status), Some(0));
 }
 
 #[test]
@@ -321,5 +321,5 @@ func main() -> i32 {
     );
 
     assert_eq!(stdout(&output), "counted up to the limit\n");
-    assert_ne!(output.status.code(), Some(0));
+    assert_ne!(exit_code(output.status), Some(0));
 }

@@ -5,7 +5,7 @@
 // program are built here byte by byte, so the format is checked against the specification rather
 // than against the library's own writer.
 
-use crate::compile_harness::{CompileTest, assert_check_error};
+use crate::compile_harness::{CompileTest, assert_check_error, exit_code, stdout_text};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -51,8 +51,8 @@ fn run_with(source: &str, files: &[(&str, Vec<u8>)]) -> (i32, String, CompileTes
         .current_dir(&dir)
         .output()
         .expect("run the program");
-    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-    (output.status.code().unwrap_or(-1), stdout, test, dir)
+    let stdout = stdout_text(&output);
+    (exit_code(output.status).unwrap_or(-1), stdout, test, dir)
 }
 
 fn read(dir: &Path, name: &str) -> Vec<u8> {
@@ -365,11 +365,8 @@ func main() -> i32 {
         .current_dir(&dir)
         .output()
         .expect("run the program");
-    assert_ne!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "2 -1\n"
-    );
+    assert_ne!(exit_code(output.status), Some(0));
+    assert_eq!(stdout_text(&output), "2 -1\n");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("dynamic extent `B` is 2 but `n` has 3"),
@@ -593,7 +590,7 @@ func main() -> i32 {
         .current_dir(&dir)
         .output()
         .expect("run the program");
-    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let stdout = stdout_text(&output);
     let expected: String = cases
         .iter()
         .map(|(name, _, problem)| {
@@ -738,7 +735,7 @@ func main() -> i32 {
     if String::from_utf8_lossy(&output.stderr).contains("needs an NVIDIA GPU") {
         return;
     }
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(exit_code(output.status), Some(0));
     let file = read(&dir, "gpu.safetensors");
     let header = String::from_utf8_lossy(&file);
     assert!(header.contains(r#""d":{"dtype":"F32","shape":[3],"data_offsets":[0,12]}"#));

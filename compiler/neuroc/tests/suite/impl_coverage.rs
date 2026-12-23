@@ -1,7 +1,7 @@
 // End-to-end tests for impl coverage: an `impl` for one instance of a generic type, for a
 // subset of its instances, or with renamed or reordered parameters gives its methods to the
 // instances its arguments match, and two impls an instance matches may not both supply one.
-use crate::compile_harness::{CompileTest, rejected};
+use crate::compile_harness::{CompileTest, exit_code, rejected, stdout_text};
 
 /// One computation through every impl form, written several ways, in a loop so a lost
 /// buffer would show under LeakSanitizer. By hand: `Pair { 3, 4.5 }.score()` is
@@ -86,11 +86,8 @@ func main() -> i32 {
     let path = test.write_source("one_instance.nr", source);
     let exe = test.compile(&path).expect("compiles");
     let output = std::process::Command::new(&exe).output().expect("runs");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "drop 1.5\nsum 5\n"
-    );
-    assert_eq!(output.status.code(), Some(10));
+    assert_eq!(stdout_text(&output), "drop 1.5\nsum 5\n");
+    assert_eq!(exit_code(output.status), Some(10));
 }
 
 #[test]

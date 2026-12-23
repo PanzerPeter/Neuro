@@ -251,6 +251,40 @@ fn test_integration_tests_locate_neuroc_via_cargo_bin_exe() {
 }
 
 #[test]
+fn test_suite_reads_program_output_through_the_harness() {
+    // Windows keeps all 32 bits of an exit code and prints `\r\n`, so an assertion on either
+    // one read raw passes on Unix and fails only on CI's Windows leg.
+    let suite = workspace_root().join("compiler/neuroc/tests/suite");
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(&suite).expect("read the suite").flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read a suite file");
+        // Whitespace is dropped so a call rustfmt broke over lines still matches.
+        let compact: String = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let raw_stdout = compact
+            .split("from_utf8_lossy(&")
+            .skip(1)
+            .any(|rest| rest.split(')').next().unwrap_or("").ends_with(".stdout"));
+        if raw_stdout || compact.contains("status.code()") {
+            offenders.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    offenders.sort();
+    assert!(
+        offenders.is_empty(),
+        "Use compile_harness's exit_code and stdout_text instead of the raw status or stdout: {}",
+        offenders.join(", ")
+    );
+}
+
+#[test]
 fn test_ast_types_in_infrastructure() {
     // Verify AST types are in infrastructure, not syntax-parsing
     let root = workspace_root();

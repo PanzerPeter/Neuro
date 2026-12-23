@@ -5,7 +5,7 @@
 // once the dropping scope has closed. This exercises scope-exit insertion, LIFO
 // order, move elision (a moved value is not double-dropped), and the Copy/Drop
 // conflict rule end-to-end.
-use crate::compile_harness::{CompileTest, check_source};
+use crate::compile_harness::{CompileTest, check_source, exit_code, stdout_text};
 
 use std::process::Command;
 
@@ -901,9 +901,9 @@ func main() -> i32 {
     );
     let exe = test.compile(&source).expect("compile failed");
     let output = Command::new(&exe).output().expect("failed to run");
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(exit_code(output.status), Some(0));
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        stdout_text(&output),
         "drop 1\ndrop 2\ndrop 4\ndrop 7\nend\ndrop 6\ndrop 8\ndrop 5\ndrop 3\n",
         "each displaced token goes at its store, the rest at scope exit in reverse order"
     );
@@ -1023,8 +1023,8 @@ func main() -> i32 {
         .compile(&test.write_source("temporary_partial_drop.nr", source))
         .expect("compile failed");
     let run = std::process::Command::new(&exe).output().expect("run");
-    assert_eq!(run.status.code(), Some(2 + 4 + 1));
-    let stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+    assert_eq!(exit_code(run.status), Some(2 + 4 + 1));
+    let stdout = stdout_text(&run);
     for id in 1..=4 {
         assert_eq!(
             stdout.matches(&format!("drop {id}\n")).count(),

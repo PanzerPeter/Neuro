@@ -1,7 +1,7 @@
 // End-to-end tests for fixed-size arrays `[T; N]`: literals, indexing,
 // element assignment, `.len()`, `for x in arr` / `for x in &arr` iteration, and
 // the debug-build out-of-bounds panic.
-use crate::compile_harness::{CompileTest, neuroc_path};
+use crate::compile_harness::{CompileTest, exit_code, neuroc_path};
 
 use std::process::Command;
 
@@ -226,7 +226,7 @@ fn test_bug_068_out_of_range_index_panics_in_release_build() {
         assert!(
             !run.status.success() && stderr.contains(message),
             "{shape}: an out-of-range index must panic at -O2, got status {:?} and: {stderr}",
-            run.status.code()
+            exit_code(run.status)
         );
     }
 }

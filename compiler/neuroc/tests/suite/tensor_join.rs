@@ -2,7 +2,9 @@
 // end on the host. The device-tensor forms are in `device_operations.rs` and the `@gpu` form in
 // `gpu_attribute.rs`.
 
-use crate::compile_harness::{CompileTest, assert_check_error, compile_rejected, stdout_of};
+use crate::compile_harness::{
+    CompileTest, assert_check_error, compile_rejected, exit_code, stdout_of, stdout_text,
+};
 
 /// Prints a rank-1 `f32` tensor's elements on one line.
 const DUMP: &str = r#"
@@ -200,13 +202,13 @@ func main() -> i32 {
         .compile(&test.write_source("split_dynamic.nr", source))
         .expect("compiles");
     let output = std::process::Command::new(exe).output().expect("runs");
-    assert_ne!(output.status.code(), Some(0));
+    assert_ne!(exit_code(output.status), Some(0));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("panic: tensor index out of bounds"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+    assert!(stdout_text(&output).is_empty());
 }
 
 fn with_tensors(line: &str) -> String {

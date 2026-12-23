@@ -4,7 +4,7 @@
 // runs the result, so each run test accepts either outcome a machine can
 // produce and asserts it fully: the right answer on a GPU, or the startup abort without one.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 /// An element-wise kernel over a grid that does not divide by its blocks, checked against
 /// the same arithmetic on the host, then again with the output already on the device.
@@ -231,8 +231,12 @@ fn a_kernel_runs_on_the_gpu_or_the_program_aborts_at_startup() {
             assert!(output.stdout.is_empty(), "main must not run: {stderr}");
             return;
         }
-        assert_eq!(output.status.code(), Some(0), "{optimization}: {stderr}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "main ran\n");
+        assert_eq!(
+            exit_code(output.status),
+            Some(0),
+            "{optimization}: {stderr}"
+        );
+        assert_eq!(stdout_text(&output), "main ran\n");
     }
 }
 
@@ -298,7 +302,7 @@ fn an_integer_overflow_stops_the_kernel_on_the_debug_tier_only() {
             assert_eq!(output.status.signal(), Some(6), "-O0: {stderr}");
             assert!(stderr.contains("CUDA_ERROR_ASSERT"), "-O0: {stderr}");
         } else {
-            assert_eq!(String::from_utf8_lossy(&output.stdout), "-2147483648\n");
+            assert_eq!(stdout_text(&output), "-2147483648\n");
         }
     }
 }
@@ -364,8 +368,8 @@ func main() -> i32 {
     if stderr.contains("none is usable") {
         return;
     }
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "eval 1\neval 2\n");
-    assert_eq!(output.status.code(), Some(16 * 3 + 2));
+    assert_eq!(stdout_text(&output), "eval 1\neval 2\n");
+    assert_eq!(exit_code(output.status), Some(16 * 3 + 2));
 }
 
 /// A kernel body may shift, and read a local or module `const`, each as the host computes
@@ -403,7 +407,10 @@ func main() -> i32 {
     if String::from_utf8_lossy(&output.stderr).contains("none is usable") {
         return;
     }
-    assert_eq!(output.status.code(), Some((15 << 1) * 3 + 2 + (15 << 2)));
+    assert_eq!(
+        exit_code(output.status),
+        Some((15 << 1) * 3 + 2 + (15 << 2))
+    );
 
     let past_width = source.replace("x << 2", "x << 40");
     let exe = test
@@ -465,10 +472,7 @@ fn assert_kernel_matches_host(name: &str, body: &str) {
             return;
         };
         assert_eq!(
-            (
-                output.status.code(),
-                String::from_utf8_lossy(&output.stdout).as_ref()
-            ),
+            (exit_code(output.status), stdout_text(&output).as_str()),
             (Some(0), "ok\n"),
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
@@ -533,7 +537,7 @@ fn a_range_step_that_is_not_positive_fails_on_the_gpu() {
     let Some(output) = run_at(&test, "map_step_ok.nr", &fixed, "0") else {
         return;
     };
-    assert_eq!(output.status.code(), Some(45), "{output:?}");
+    assert_eq!(exit_code(output.status), Some(45), "{output:?}");
 }
 
 /// A `loop` in a kernel body yields its `break` value, a labeled one included, of any
@@ -678,7 +682,7 @@ if (n as f64).is_nan() { acc += 1 }
                     && stderr.contains("map_shr.nr:3:56"),
                 "{stderr}"
             ),
-            Some(code) => assert_eq!(output.status.code(), Some(code), "{stderr}"),
+            Some(code) => assert_eq!(exit_code(output.status), Some(code), "{stderr}"),
         }
     }
 }
@@ -740,10 +744,7 @@ func main() -> i32 {
             return;
         };
         assert_eq!(
-            (
-                output.status.code(),
-                String::from_utf8_lossy(&output.stdout).as_ref()
-            ),
+            (exit_code(output.status), stdout_text(&output).as_str()),
             (Some(0), "ok\n"),
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)

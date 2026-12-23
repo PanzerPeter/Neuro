@@ -4,8 +4,9 @@ inputs:
   build:
     description: >-
       Windows only: build the LLVM + MLIR prefix from source when the cache has
-      none, instead of failing. Only CI's toolchain job sets it, so a cold cache
-      costs one build rather than one per job, each racing its own timeout.
+      none, instead of failing, and only look a cached one up without installing
+      it. Only CI's toolchain job sets it, so a cold cache costs one build rather
+      than one per job, each racing its own timeout.
     required: false
     default: "false"
 
@@ -158,6 +159,7 @@ runs:
       with:
         path: C:\LLVM
         key: llvm-mlir-23.1.2-x86_64-pc-windows-msvc-static-r1
+        lookup-only: ${{ inputs.build == 'true' }}
 
     - name: Require a cached LLVM + MLIR 23 (Windows)
       if: runner.os == 'Windows' && steps.llvm-cache.outputs.cache-hit != 'true' && inputs.build != 'true'
@@ -273,8 +275,9 @@ runs:
         path: C:\LLVM
         key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
 
+    # A looked-up prefix is not on disk, so there is nothing to configure or verify.
     - name: Configure LLVM env (Windows)
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && !(inputs.build == 'true' && steps.llvm-cache.outputs.cache-hit == 'true')
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
@@ -338,6 +341,7 @@ runs:
         "@ | Out-File (Join-Path $cargoHome 'config.toml') -Append -Encoding utf8
 
     - name: Verify LLVM prefix is set
+      if: ${{ !(inputs.build == 'true' && steps.llvm-cache.outputs.cache-hit == 'true') }}
       shell: bash
       run: |
         : "${LLVM_SYS_231_PREFIX:?LLVM_SYS_231_PREFIX is not set, LLVM install failed}"

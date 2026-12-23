@@ -3,7 +3,9 @@
 //
 // Every program here runs in its own temporary directory, so the files it writes land there.
 
-use crate::compile_harness::{CompileTest, assert_check_error, neuroc_path};
+use crate::compile_harness::{
+    CompileTest, assert_check_error, exit_code, neuroc_path, stdout_text,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -39,8 +41,8 @@ fn run_in_place(exe: &Path, run: &Run) -> (i32, String) {
         stdin.write_all(run.stdin).expect("feed standard input");
     }
     let output = child.wait_with_output().expect("wait for the program");
-    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-    (output.status.code().unwrap_or(-1), stdout)
+    let stdout = stdout_text(&output);
+    (exit_code(output.status).unwrap_or(-1), stdout)
 }
 
 fn stdout_with(source: &str, run: &Run) -> String {
@@ -244,10 +246,7 @@ func main() -> i32 {
         .arg(std::ffi::OsStr::from_bytes(b"a\xffb\xe2\x82"))
         .output()
         .expect("run");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "a\u{FFFD}b\u{FFFD}\u{FFFD}\n"
-    );
+    assert_eq!(stdout_text(&output), "a\u{FFFD}b\u{FFFD}\u{FFFD}\n");
 }
 
 #[test]
@@ -267,11 +266,7 @@ func sees_itself() {
         .arg(&path)
         .output()
         .expect("run neuroc test");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    assert!(output.status.success(), "{}", stdout_text(&output));
 }
 
 #[test]

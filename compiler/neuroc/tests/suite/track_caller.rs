@@ -2,7 +2,7 @@
 // function's own body names the line of the call that reached it, through any chain of marked
 // callers, at every optimization level.
 
-use crate::compile_harness::{compile_tagged, rejected, run_expecting};
+use crate::compile_harness::{compile_tagged, exit_code, rejected, run_expecting};
 use std::process::Command;
 
 const CHAIN: &str = r#"
@@ -43,7 +43,7 @@ fn diagnostic(which: &str, optimization: &str) -> String {
         optimization,
     );
     let output = Command::new(&exe).output().expect("run executable");
-    assert_ne!(output.status.code(), Some(0), "the call should abort");
+    assert_ne!(exit_code(output.status), Some(0), "the call should abort");
     String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
 }
 

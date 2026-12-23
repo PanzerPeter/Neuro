@@ -4,7 +4,7 @@
 //! and a closure that borrows nothing owns its environment, so it may be returned, stored
 //! and copied, its environment released with the last copy.
 
-use crate::compile_harness::{CompileTest, rejected, run};
+use crate::compile_harness::{CompileTest, exit_code, rejected, run, stdout_text};
 
 /// The program's stdout and exit code.
 fn output(filename: &str, source: &str) -> (String, Option<i32>) {
@@ -15,10 +15,7 @@ fn output(filename: &str, source: &str) -> (String, Option<i32>) {
     let run = std::process::Command::new(&exe)
         .output()
         .expect("run executable");
-    (
-        String::from_utf8_lossy(&run.stdout).into_owned(),
-        run.status.code(),
-    )
+    (stdout_text(&run), exit_code(run.status))
 }
 
 #[test]

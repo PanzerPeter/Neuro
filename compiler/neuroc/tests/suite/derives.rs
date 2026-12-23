@@ -4,7 +4,7 @@
 // `@derive(Debug)` gives a struct the `{x:?}` rendering; `@derive(PartialEq)` gives it
 // field-wise `==` / `!=`. Neither routes through a method, so these drive the whole
 // pipeline and assert on the bytes the program wrote and the exit code it returned.
-use crate::compile_harness::{compile_tagged, rejected};
+use crate::compile_harness::{compile_tagged, exit_code, rejected, stdout_text};
 use std::process::{Command, Output};
 
 /// Compile and run `source`, returning the process output.
@@ -21,7 +21,7 @@ fn check_error(source: &str, tag: &str) -> String {
 /// See `print_builtins.rs`: fd 1 is a text-mode descriptor on Windows, and these tests
 /// assert which text was written rather than the platform's line-ending policy.
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(output)
 }
 
 #[test]
@@ -49,7 +49,7 @@ func main() -> i32 {
         stdout(&output),
         "Point { x: -3, y: 2.5, label: \"origin\", ok: true }\n"
     );
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(exit_code(output.status), Some(0));
 }
 
 /// The rendering recurses: a nested struct renders under the same debug kind, which is
@@ -159,7 +159,7 @@ func main() -> i32 {
     );
 
     assert_eq!(stdout(&output), "true false true\n");
-    assert_eq!(output.status.code(), Some(9));
+    assert_eq!(exit_code(output.status), Some(9));
 }
 
 #[test]
@@ -182,7 +182,7 @@ func main() -> i32 {
         "eq_nested",
     );
 
-    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(exit_code(output.status), Some(5));
 }
 
 /// A `&self` receiver compares against a borrowed argument: the operator has no meaning
@@ -208,7 +208,7 @@ func main() -> i32 {
         "eq_borrow",
     );
 
-    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(exit_code(output.status), Some(4));
 }
 
 #[test]
@@ -315,7 +315,7 @@ func main() -> i32 {
         "impl_route",
     );
 
-    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(exit_code(output.status), Some(6));
 }
 
 /// A derived `.clone()` copied the struct's bytes, so a field that owns a buffer came out
@@ -368,7 +368,7 @@ func main() -> i32 {
 "#,
         "clone_copyable_fields",
     );
-    assert_eq!(output.status.code(), Some(22));
+    assert_eq!(exit_code(output.status), Some(22));
 }
 
 /// `string` and tensor fields, a tuple, array or newtype holding them, a nested derive and
@@ -424,5 +424,5 @@ func main() -> i32 {
         "clone_owning_fields",
     );
     // Per pass: 2 + 1 + 2 + 2 + 3 + 4 + 2 + 3.
-    assert_eq!(output.status.code(), Some(57));
+    assert_eq!(exit_code(output.status), Some(57));
 }

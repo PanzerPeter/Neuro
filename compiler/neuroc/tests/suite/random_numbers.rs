@@ -5,7 +5,7 @@
 // Expected values come from an independent Philox 4x32-10 written in Python against the
 // Random123 known-answer vectors. A uniform draw is compared as its 53-bit grid integer,
 // `u * 2^53`, which is exact, so no float formatting stands between the two.
-use crate::compile_harness::{CompileTest, rejected, stdout_of};
+use crate::compile_harness::{CompileTest, exit_code, rejected, stdout_of};
 
 /// `u * 2^53` for a uniform `f64` draw, as the integer it is.
 const GRID: &str = r#"
@@ -205,7 +205,7 @@ func main() -> i32 {
     );
     let binary = test.compile(&path).expect("compiles");
     let output = std::process::Command::new(&binary).output().expect("runs");
-    assert_ne!(output.status.code(), Some(0));
+    assert_ne!(exit_code(output.status), Some(0));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("at most 2^31 - 1"),
         "{output:?}"

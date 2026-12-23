@@ -13,7 +13,7 @@
 
 use std::process::{Command, Output};
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 const NO_GPU: &str = "panic: `Device::GPU` needs an NVIDIA GPU, and none is usable: ";
 
@@ -57,7 +57,7 @@ fn assert_no_gpu_at_the_transfer(output: &Output) {
         Some(6),
         "expected SIGABRT: {stderr}"
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+    assert_eq!(stdout_text(output), "before\n");
 }
 
 fn compile(test: &CompileTest, name: &str, source: &str) -> std::path::PathBuf {
@@ -75,12 +75,12 @@ fn a_tensor_round_trips_through_the_gpu_unchanged() {
         return;
     }
     assert_eq!(
-        output.status.code(),
+        exit_code(output.status),
         Some(21),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n1.0 6.0\n");
+    assert_eq!(stdout_text(&output), "before\n1.0 6.0\n");
 }
 
 #[cfg(unix)]
@@ -150,7 +150,7 @@ fn host_code_refuses_a_device_tensor_at_the_operation() {
             ) && stderr.contains("host_read.nr:4:13"),
             "`{operation}`: {stderr}"
         );
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+        assert_eq!(stdout_text(&output), "before\n");
     }
 }
 
@@ -205,9 +205,6 @@ func main() -> i32 {
         assert!(output.stdout.is_empty(), "{stderr}");
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "6.0 16.0 6.0\n3.0 6.0\n"
-    );
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "6.0 16.0 6.0\n3.0 6.0\n");
 }

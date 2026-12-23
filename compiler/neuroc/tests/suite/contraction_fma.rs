@@ -5,7 +5,7 @@
 // `1 * -1`, the fused step leaves `-2^-26` (`-e * e`, exact) where a separate multiply and
 // add leave `0.0`. The `f64` case is the same with `e = 2^-27`.
 
-use crate::compile_harness::{CompileTest, run};
+use crate::compile_harness::{CompileTest, exit_code, run};
 
 /// The host contraction in several equivalent forms, its derivative, and the operator form,
 /// which rounds the product and the sum separately.
@@ -163,7 +163,7 @@ func main() -> i32 {
     if stderr.contains("none is usable") {
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
 }
 
 /// BUG-188: a `@gpu` product's register block reads the left operand down a column. That

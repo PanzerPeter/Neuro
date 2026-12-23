@@ -1,4 +1,4 @@
-use crate::compile_harness::neuroc_path;
+use crate::compile_harness::{exit_code, neuroc_path, stdout_text};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,7 +27,7 @@ func main() -> i32 {
         .output()
         .expect("Failed to execute neuroc check");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_text(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
@@ -62,7 +62,7 @@ func main() -> i32 {
         .output()
         .expect("Failed to execute neuroc check");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_text(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
@@ -108,7 +108,7 @@ func main() -> i32 {
         .output()
         .expect("Failed to execute neuroc compile");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_text(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
@@ -183,9 +183,9 @@ func main() -> i32 {
         .output()
         .expect("Failed to execute neuroc run");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_text(&output);
     assert_eq!(
-        output.status.code(),
+        exit_code(output.status),
         Some(3),
         "Expected the program's own exit code, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
@@ -222,15 +222,12 @@ func main() -> i32 {
         .expect("Failed to execute neuroc run");
 
     assert_eq!(
-        output.status.code(),
+        exit_code(output.status),
         Some(3),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "-O2\ntwo words\n"
-    );
+    assert_eq!(stdout_text(&output), "-O2\ntwo words\n");
 }
 
 /// The executable goes to a temporary directory, so `run` leaves the source tree clean.
@@ -599,7 +596,7 @@ fn regression_lim_208_byte_order_mark_is_skipped() {
         .status()
         .expect("Failed to execute neuroc");
     assert!(status.success());
-    let code = Command::new(&exe).status().expect("run").code();
+    let code = exit_code(Command::new(&exe).status().expect("run"));
     assert_eq!(code, Some(3));
 
     let bad = write_source(
@@ -657,7 +654,7 @@ fn emit_obj_exports_root_functions_by_bare_name() {
         .expect("cc should start");
     assert!(status.success(), "the driver should link against `twice`");
     let run = Command::new(&exe).status().expect("run driver");
-    assert_eq!(run.code(), Some(42));
+    assert_eq!(exit_code(run), Some(42));
 }
 
 /// A bare-name export that is also a C symbol the program reaches would bind every call

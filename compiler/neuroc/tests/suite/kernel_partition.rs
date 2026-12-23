@@ -5,7 +5,7 @@
 // machine without an NVIDIA GPU aborts it at startup, which each test accepts and asserts
 // in full.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 /// A chunk-1 partition over a grid that overhangs its tensor, a chunk-3 partition of a
 /// second output, and a `return` that leaves only the closure: every element checked
@@ -151,8 +151,12 @@ fn a_partition_writes_each_threads_run_on_the_gpu() {
             assert!(output.stdout.is_empty(), "main must not run: {stderr}");
             return;
         }
-        assert_eq!(output.status.code(), Some(0), "{optimization}: {stderr}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "main ran\n");
+        assert_eq!(
+            exit_code(output.status),
+            Some(0),
+            "{optimization}: {stderr}"
+        );
+        assert_eq!(stdout_text(&output), "main ran\n");
     }
 }
 
@@ -241,5 +245,5 @@ func main() -> i32 {
     if stderr.contains("none is usable") {
         return;
     }
-    assert_eq!(output.status.code(), Some(12), "{stderr}");
+    assert_eq!(exit_code(output.status), Some(12), "{stderr}");
 }

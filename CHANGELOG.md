@@ -11,6 +11,37 @@ means.
 
 ## [Unreleased]
 
+### Changed
+
+- The roadmap in the README runs interop and deployment (Python modules, `extern func`) as Phase 7,
+  before parallelism and multi-GPU training, now Phase 8.
+
+### Fixed
+
+- The README and the CLI guide no longer imply that `@gpu` has run on AMD hardware. AMD kernels
+  compile and link, and no AMD GPU has run one yet.
+- A program that asks for more memory than the system grants crashes instead of panicking. This is
+  now recorded as BUG-190 in `docs/BUGS.md`.
+
+---
+
+## [6.5.3] - 2026-12-23
+
+### Changed
+
+- The test suite on nightly Rust and the CodeQL scan run weekly instead of on every push. A
+  nightly failure now fails its run.
+- CI's Rust cache keeps every dependency again. The pinned cache action predated Cargo's current
+  build directory layout and dropped most crates with a hyphen in their name.
+- The Windows toolchain job looks its cached LLVM up instead of downloading it.
+
+### Fixed
+
+- The benchmark regression check compared against budgets about a hundred times the measured
+  times, so it could not fail. The budgets now sit just above what the runners measure.
+- End-to-end tests read exit codes and standard output the same way on every OS, so a program
+  returning more than 255 or printing a line no longer fails on Windows alone.
+
 ---
 
 ## [6.5.2] - 2026-12-23

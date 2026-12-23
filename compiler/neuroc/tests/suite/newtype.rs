@@ -3,7 +3,7 @@
 // value is read via `.0`, and (unlike a transparent `type` alias) the newtype is
 // not interchangeable with its inner type. These tests exercise the full pipeline:
 // parse → type-check → HIR lowering → LLVM codegen → native run.
-use crate::compile_harness::{CompileTest, assert_check_error};
+use crate::compile_harness::{CompileTest, assert_check_error, exit_code};
 
 #[test]
 fn newtype_construction_and_inner_access_run() {
@@ -406,7 +406,7 @@ func main() -> i32 {
     let expected = 6 * 6 + 3 + 7 + 6;
     let exe = crate::compile_harness::compile_tagged(source, "bug187_self_reference", "2");
     let status = std::process::Command::new(&exe).status().expect("run");
-    assert_eq!(status.code(), Some(expected));
+    assert_eq!(exit_code(status), Some(expected));
     let test = crate::compile_harness::CompileTest::new();
     assert_eq!(test.run_leak_checked("bug187.nr", source), expected);
 }

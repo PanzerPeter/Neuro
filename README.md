@@ -29,7 +29,8 @@ The building blocks of AI code are part of the language, so you don't need add-o
 them. A tensor, the grid of numbers a model does its maths on and stores what it has learned in, is
 a built-in type. Training a model means working out how each of those numbers should change so the
 model makes fewer mistakes. Put `@grad` on a function and the compiler writes that calculation for
-you. Put `@gpu` on a function and, on Linux, it runs on an NVIDIA or AMD graphics card.
+you. Put `@gpu` on a function and, on Linux, it runs on an NVIDIA graphics card. AMD kernels compile too, but
+have not been run on AMD hardware yet.
 
 The recording at the top of this page shows these pieces in
 [one short program](examples/showcase/train_predict.nr). The compiler refuses a multiplication
@@ -208,7 +209,7 @@ Every row is implemented, tested and usable today. Depth lives in the
 | **Pattern matching** | Exhaustive `match` with nested, tuple, struct, string, binding-or, `@`, array, range and guard patterns, `if val` / `while val`, `val-else`, destructuring `val` bindings |
 | **Arrays and collections** | `[T; N]`, tuples, slices `&[T]` / `&mut [T]`, and `Vec<T>` / `HashMap<K, V>` / `BTreeMap<K, V>` owning any sized element |
 | **Tensors** | `Tensor<T, [dims]>` with compile-time shapes, generic over shape and element type: broadcasting, `@`, comparisons and masks, slicing, reductions, sorting, `einsum`, named and dynamic axes, seeded `Rng` fills ([reference](docs/language-reference/tensors.md)) |
-| **GPU** | `@gpu` functions as NVIDIA or AMD kernels on Linux with an opt-in CPU fallback, hand-written `@kernel`s calling device functions, tensors kept on a GPU with `.to(...)`, `@` on tensor cores for `f16`, `bf16` and FP8 |
+| **GPU** | `@gpu` functions as NVIDIA kernels on Linux with an opt-in CPU fallback (AMD kernels compile, untested on hardware), hand-written `@kernel`s calling device functions, tensors kept on a GPU with `.to(...)`, `@` on tensor cores for `f16`, `bf16` and FP8 |
 | **Automatic differentiation** | `@grad` compiles a reverse-mode derivative with no tape: `wrt:`, `.backward()`, `order: 2` Hessians, `.detach()` ([reference](docs/language-reference/autodiff.md)) |
 | **Strings** | Immutable `string` slices, interpolation `"{x:.2}"`, triple-quoted blocks, codepoint iteration, `.lines()` / `.split(sep)`, `.parse::<T>()`, growable `StringBuilder` ([reference](docs/language-reference/strings.md)) |
 | **Errors** | `Option<T>` / `Result<T, E>` in the prelude, `??` fallbacks, `?` propagation, `checked_*` arithmetic, `.to_checked::<T>()` conversions |
@@ -289,8 +290,8 @@ Each numbered phase is a MAJOR-version milestone: completing **Phase N** ships *
 | **4** | **GPU acceleration**: MLIR GPU dialects for NVIDIA and AMD, `@gpu` with an opt-in CPU fallback, `@kernel` and the `KernelOut<T>` aliasing model, device tensors on any GPU | Complete |
 | **5** | **Language and backend completion**: MLIR as the only tensor backend, generic methods, closure capture modes, references in structs, tensors generic over their element type, named dynamic extents, a standard library written in Neuro with file and `.safetensors` I/O, a prebuilt Linux compiler, `@test` | Complete |
 | **6** | **Neural network library**: typed gradients from `grad(...)`, `@model`, optimizers, layers and attention, `.safetensors` weights, a `DataLoader`, training benchmarks against PyTorch | In progress |
-| **7** | **Parallelism and scale**: scoped `parallel { }` tasks, channels, multithreaded host kernels, multi-GPU data parallel | Planned |
-| **8** | **Interop and deployment**: Python extension modules over DLPack, `extern func` foreign functions, `defer` | Planned |
+| **7** | **Interop and deployment**: Python extension modules over DLPack, `extern func` foreign functions, `defer` | Planned |
+| **8** | **Parallelism and scale**: scoped `parallel { }` tasks, channels, multi-GPU data parallel | Planned |
 | **9** | **Developer experience**: debug info, incremental compilation, Language Server Protocol, error recovery, formatter | Planned |
 | **10** | **Distribution and optimization**: the `neurpm` package manager, prebuilt macOS and Windows binaries, installers, a self-updater, optimization passes | Planned |
 

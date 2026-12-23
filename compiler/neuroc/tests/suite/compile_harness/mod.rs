@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Output};
 use tempfile::TempDir;
 
 /// Path to the `neuroc` binary Cargo built for this test run.
@@ -28,6 +28,20 @@ pub fn libasan_path() -> Option<PathBuf> {
         .ok()?;
     let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     path.is_absolute().then_some(path)
+}
+
+/// A program's exit code as Unix reports it: the low 8 bits. Windows keeps all 32, so a
+/// `main` returning 300 would exit 300 there and 44 elsewhere. A negative code is a Windows
+/// crash status and stays as it is; a Unix signal is `None`.
+pub fn exit_code(status: ExitStatus) -> Option<i32> {
+    status
+        .code()
+        .map(|code| if code < 0 { code } else { code & 0xff })
+}
+
+/// What a program printed, with the `\r\n` the Windows CRT writes for `\n` undone.
+pub fn stdout_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
 }
 
 /// Helper struct for running end-to-end compilation tests
@@ -112,7 +126,7 @@ impl CompileTest {
             .output()
             .map_err(|e| format!("Failed to execute {}: {}", exe_path.display(), e))?;
 
-        Ok(output.status.code().unwrap_or(-1))
+        Ok(exit_code(output.status).unwrap_or(-1))
     }
 
     /// Type-check a program without generating code, returning the diagnostics on failure.
@@ -198,7 +212,7 @@ pub fn stdout_of(name: &str, source: &str) -> String {
         .compile(&test.write_source(name, source))
         .unwrap_or_else(|e| panic!("{name} should compile: {e}"));
     let output = Command::new(&exe).output().expect("run executable");
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(&output)
 }
 
 /// Type-check `source`, reporting whether it was accepted and what `neuroc` printed.

@@ -8,7 +8,7 @@
 // machinery was inline. The `-O2` cases matter most: the thunks are `noinline`, so the
 // optimizer must not fold them back in and must not lose the message.
 
-use crate::compile_harness::compile_tagged;
+use crate::compile_harness::{compile_tagged, exit_code};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -24,7 +24,7 @@ fn run(exe: &PathBuf) -> Output {
 /// True when the process was aborted rather than exiting normally. On Unix `abort()` is
 /// delivered as SIGABRT, so there is no exit code; on Windows it surfaces as non-zero.
 fn aborted(output: &Output) -> bool {
-    match output.status.code() {
+    match exit_code(output.status) {
         None => true,
         Some(code) => code != 0,
     }
@@ -125,7 +125,7 @@ fn vec_bounds_guard_aborts_through_the_thunk_at_o2() {
     assert!(
         aborted(&output),
         "expected the bounds guard to abort, exited with {:?}",
-        output.status.code()
+        exit_code(output.status)
     );
     let err = stderr(&output);
     assert!(
@@ -144,7 +144,7 @@ fn the_success_path_is_unchanged_by_outlining() {
         let exe = compile_source(VEC_IN_BOUNDS_PROG, &format!("in_bounds_{level}"), level);
         let output = run(&exe);
         assert_eq!(
-            output.status.code(),
+            exit_code(output.status),
             Some(4),
             "expected samples[2] == 4 at -O{level}, stderr: {}",
             stderr(&output)
@@ -160,7 +160,7 @@ fn a_runtime_message_survives_the_thunk_call() {
         assert!(
             aborted(&output),
             "expected panic to abort at -O{level}, exited with {:?}",
-            output.status.code()
+            exit_code(output.status)
         );
         let err = stderr(&output);
         assert!(
@@ -177,7 +177,7 @@ fn a_shared_thunk_still_reports_its_diagnostic() {
     assert!(
         aborted(&output),
         "expected the assertion to abort, exited with {:?}",
-        output.status.code()
+        exit_code(output.status)
     );
     let err = stderr(&output);
     assert!(err.contains("assertion failed"), "stderr was: {err}");

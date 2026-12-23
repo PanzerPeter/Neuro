@@ -183,9 +183,10 @@ Never write a test count or the version into a document:
 `tools/check_docs_hygiene.py` fails the build on both, and on references to
 local-only paths.
 
-CI additionally runs the suite on Linux/macOS/Windows against stable, plus a
-Linux nightly leg, OSV-Scanner over the dependency graph, benchmark regression budgets,
+CI additionally runs the suite on Linux/macOS/Windows against stable, OSV-Scanner over the
+dependency graph, benchmark regression budgets,
 release smoke tests (compile and run two examples with the release `neuroc`), and coverage.
+The suite on nightly Rust and the CodeQL scan run weekly.
 A separate release workflow builds the prebuilt Linux `neuroc` from the scripts in
 `tools/release/` and attaches it to each GitHub Release once every example passes in a
 container with only `cc`.

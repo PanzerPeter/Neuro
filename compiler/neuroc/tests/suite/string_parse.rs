@@ -1,6 +1,6 @@
 // End-to-end tests for `string.parse::<T>()`: text read as an integer, a float or a `bool`,
 // answered as `Result<T, ParseError>`.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, stdout_text};
 use std::process::Command;
 
 const HELPERS: &str = r#"
@@ -418,10 +418,7 @@ func main() -> i32 {
     );
     let exe = test.compile(&source).expect("the program compiles");
     let output = Command::new(&exe).output().expect("the program runs");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "Empty\nInvalid\nOutOfRange\n"
-    );
+    assert_eq!(stdout_text(&output), "Empty\nInvalid\nOutOfRange\n");
 }
 
 fn refused(source: &str) -> String {

@@ -15,7 +15,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use crate::compile_harness::{libasan_path, neuroc_path};
+use crate::compile_harness::{exit_code, libasan_path, neuroc_path};
 
 const NO_GPU: &str = " needs an NVIDIA GPU, and none is usable: ";
 
@@ -76,10 +76,15 @@ pub(crate) fn check(row: &Row) {
         return;
     }
     let stderr = String::from_utf8_lossy(&o0.stderr);
-    assert_eq!(o0.status.code(), Some(row.exit), "{}: {stderr}", row.name);
     assert_eq!(
-        o2.status.code(),
-        o0.status.code(),
+        exit_code(o0.status),
+        Some(row.exit),
+        "{}: {stderr}",
+        row.name
+    );
+    assert_eq!(
+        exit_code(o2.status),
+        exit_code(o0.status),
         "{}: -O2 disagrees",
         row.name
     );

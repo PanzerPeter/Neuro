@@ -2,7 +2,7 @@
 // positions `.argmax(axis:)` / `.argmin(axis:)`, end to end on the host. The `@gpu` forms are
 // in `gpu_attribute.rs` and the device-tensor forms in `device_operations.rs`.
 
-use crate::compile_harness::{CompileTest, assert_check_error, run, stdout_of};
+use crate::compile_harness::{CompileTest, assert_check_error, exit_code, run, stdout_of};
 
 /// Every element converts as the scalar `as` converts it: saturating at each end, NaN to 0,
 /// signed and unsigned of one width sharing their bits. The program counts disagreements.
@@ -315,7 +315,7 @@ func main() -> i32 {
         .compile(&test.write_source("argmin_empty.nr", source))
         .expect("compiles");
     let output = std::process::Command::new(exe).output().expect("runs");
-    assert_ne!(output.status.code(), Some(0));
+    assert_ne!(exit_code(output.status), Some(0));
     assert!(
         String::from_utf8_lossy(&output.stderr)
             .contains("panic: `.argmin()` reduces over no elements"),

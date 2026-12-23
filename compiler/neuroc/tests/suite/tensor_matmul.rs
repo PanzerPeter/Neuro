@@ -7,7 +7,7 @@
 // `*`'s precedence row (Appendix B row 4), so a mix of the two groups left to right:
 // `a @ b * c` scales the product, `a * b @ c` the operand.
 
-use crate::compile_harness::{CompileTest, assert_check_error, run, stdout_of};
+use crate::compile_harness::{CompileTest, assert_check_error, exit_code, run, stdout_of};
 
 #[test]
 fn a_matrix_product_computes_every_element() {
@@ -310,7 +310,7 @@ func main() -> i32 {
             "-O{level}: {stderr}"
         );
         if !panic {
-            assert_eq!(output.status.code(), Some(0), "-O{level}: {stderr}");
+            assert_eq!(exit_code(output.status), Some(0), "-O{level}: {stderr}");
         }
     }
 }

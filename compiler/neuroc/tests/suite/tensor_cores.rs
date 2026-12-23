@@ -14,7 +14,7 @@ use std::{
     process::{Command, Output},
 };
 
-use crate::compile_harness::{CompileTest, neuroc_path};
+use crate::compile_harness::{CompileTest, exit_code, neuroc_path, stdout_text};
 
 const NO_GPU: &str = " needs an NVIDIA GPU, and none is usable: ";
 
@@ -51,11 +51,8 @@ fn unrunnable(output: &Output) -> bool {
 
 fn assert_ran(output: &Output, stdout: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        stdout
-    );
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(output), stdout);
 }
 
 /// Products of integer-valued operands, whose sums are exact in any order, so the tensor

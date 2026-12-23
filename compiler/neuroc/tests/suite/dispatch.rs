@@ -4,7 +4,7 @@
 // runtime trait object dispatched through a vtable. Each program compiles to a native
 // binary and runs; the exit code encodes the computed result.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 #[test]
 fn impl_trait_argument_dispatches_statically() {
@@ -479,9 +479,6 @@ func main() -> i32 {
     let out = std::process::Command::new(&exe)
         .output()
         .expect("run executable");
-    assert_eq!(out.status.code(), Some(6));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
-        "drop 5\n"
-    );
+    assert_eq!(exit_code(out.status), Some(6));
+    assert_eq!(stdout_text(&out), "drop 5\n");
 }

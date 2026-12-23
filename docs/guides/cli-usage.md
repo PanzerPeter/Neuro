@@ -69,7 +69,7 @@ neuroc compile examples/basics/hello.nr -o bin/hello -O2
 neuroc compile --gpu-arch gfx90a model.nr    # an MI200-series GPU
 ```
 
-Compiling for AMD needs ROCm, because the code object is linked with ROCm's `ld.lld` (see [`ROCM_PATH`](#rocm_path)). Without it the compile fails and says so. Running needs the HIP runtime and a GPU of that architecture. A program that only moves tensors with `.to(Device::GPU(0))` links the same runtime, so the flag matters for it too. A chip name with neither prefix is refused by `neuroc`, and a chip LLVM 23 has no processor for is refused by the MLIR lowering (`unknown GPU chip`).
+AMD kernels have been compiled and linked but not yet run on AMD hardware. Compiling for AMD needs ROCm, because the code object is linked with ROCm's `ld.lld` (see [`ROCM_PATH`](#rocm_path)). Without it the compile fails and says so. Running needs the HIP runtime and a GPU of that architecture. A program that only moves tensors with `.to(Device::GPU(0))` links the same runtime, so the flag matters for it too. A chip name with neither prefix is refused by `neuroc`, and a chip LLVM 23 has no processor for is refused by the MLIR lowering (`unknown GPU chip`).
 
 #### Choosing a CPU
 

@@ -5,7 +5,7 @@
 //! The gradients here are analytic, so each program pins its result in its exit code;
 //! `grad_differential` checks the first-order fences against finite differences of the
 //! function with the fenced values frozen.
-use crate::compile_harness::{CompileTest, stdout_of};
+use crate::compile_harness::{CompileTest, exit_code, stdout_of};
 use std::process::Command;
 
 fn run(test: &CompileTest, name: &str, source: &str) -> i32 {
@@ -139,7 +139,7 @@ func main() -> i32 {
     let exe = test.compile(&path).expect("compile failed");
     let output = Command::new(exe).output().expect("run executable");
     assert_ne!(
-        output.status.code(),
+        exit_code(output.status),
         Some(0),
         "the detached slot was not empty"
     );

@@ -11,7 +11,7 @@
 
 use std::process::{Command, Output};
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 const NO_GPU: &str = " needs an NVIDIA GPU, and none is usable: ";
 
@@ -33,8 +33,8 @@ fn without_gpu(output: &Output) -> bool {
 
 fn assert_ran(output: &Output, code: i32, stdout: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), stdout);
+    assert_eq!(exit_code(output.status), Some(code), "stderr: {stderr}");
+    assert_eq!(stdout_text(output), stdout);
 }
 
 /// An element is copied to or from the GPU on its own, and a clone is a second device
@@ -595,10 +595,7 @@ fn a_failed_integer_check_on_the_device_is_the_hosts_panic() {
                 && stderr.lines().count() == 1,
             "`{operation}`: {stderr}"
         );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-            "before\n"
-        );
+        assert_eq!(stdout_text(&output), "before\n");
         assert!(!output.status.success());
     }
 }
@@ -817,7 +814,7 @@ func main() -> i32 {
         return;
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
 }
 
 /// `sqrt`, `abs` and `clamp` on a device tensor are exact, as on the host: `sqrt` is
@@ -1207,7 +1204,7 @@ func main() -> i32 {
         return;
     }
     assert_eq!(
-        output.status.code(),
+        exit_code(output.status),
         Some(0),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -1253,7 +1250,7 @@ func main() -> i32 {
     if without_gpu(&on_device) {
         return;
     }
-    let expected = String::from_utf8_lossy(&on_host.stdout).into_owned();
+    let expected = stdout_text(&on_host);
     assert!(
         !expected.is_empty(),
         "{}",
@@ -1447,13 +1444,13 @@ func main() -> i32 {
         return;
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_ne!(exit_code(output.status), Some(0), "stderr: {stderr}");
     assert!(
         stderr.contains("panic: tensor index out of bounds at ")
             && stderr.contains("gathers.nr:35:16"),
         "{stderr}"
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "0 11.5 -6.5\n");
+    assert_eq!(stdout_text(&output), "0 11.5 -6.5\n");
 }
 
 /// A run-time extent of zero gives a device operation a grid of no blocks, which the driver

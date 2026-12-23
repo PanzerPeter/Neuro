@@ -2,7 +2,7 @@
 // and any other through rows, by value, through `&` and through `&mut`. A borrowed step
 // lives for one iteration, and a `&mut` step reaches the tensor on every way out of it.
 
-use super::compile_harness::{CompileTest, assert_check_error, stdout_of};
+use super::compile_harness::{CompileTest, assert_check_error, stdout_of, stdout_text};
 
 #[test]
 fn every_receiver_mode_walks_the_leading_axis() {
@@ -609,9 +609,5 @@ func main() -> i32 {
     let exe = test.compile(&path).expect("compiles");
     let output = super::multi_gpu::run_on_fake(&exe, 2);
     let stderr = super::multi_gpu::assert_no_violation(&output);
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "6 40 1 10 9\n",
-        "{stderr}"
-    );
+    assert_eq!(stdout_text(&output), "6 40 1 10 9\n", "{stderr}");
 }

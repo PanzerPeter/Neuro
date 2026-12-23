@@ -4,7 +4,7 @@
 // to stderr and abort the process via `abort()` (SIGABRT): no stack unwinding. These tests
 // compile each program and assert both the runtime termination behavior and the emitted
 // diagnostic text.
-use crate::compile_harness::compile_tagged;
+use crate::compile_harness::{compile_tagged, exit_code};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -21,7 +21,7 @@ fn run(exe: &PathBuf) -> Output {
 /// delivered as SIGABRT, so there is no exit code (`code()` is `None`). On Windows the
 /// abort surfaces as a non-zero/negative exit code.
 fn aborted(output: &Output) -> bool {
-    match output.status.code() {
+    match exit_code(output.status) {
         None => true,
         Some(code) => code != 0,
     }
@@ -79,7 +79,7 @@ fn panic_aborts_and_prints_message() {
     assert!(
         aborted(&output),
         "expected panic to abort, exited with {:?}",
-        output.status.code()
+        exit_code(output.status)
     );
     let err = stderr(&output);
     assert!(err.contains("panic: boom"), "stderr was: {err}");
@@ -112,7 +112,7 @@ fn assert_false_aborts() {
     assert!(
         aborted(&output),
         "expected assert(false) to abort, exited with {:?}",
-        output.status.code()
+        exit_code(output.status)
     );
     assert!(
         stderr(&output).contains("assertion failed"),
@@ -126,7 +126,7 @@ fn assert_true_continues() {
     let exe = compile_source(ASSERT_TRUE_PROG, "true");
     let output = run(&exe);
     assert_eq!(
-        output.status.code(),
+        exit_code(output.status),
         Some(0),
         "expected assert(true) to exit 0, stderr: {}",
         stderr(&output)

@@ -3,7 +3,7 @@
 // A routed body must give the same answers the LLVM backend's own would, which the run
 // tests check; the IR assertions prove which backend computed each body.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 use std::path::Path;
 use std::process::Command;
 
@@ -167,7 +167,7 @@ fn a_linked_body_fails_its_checks_as_the_llvm_backend_does() {
         assert!(built.status.success(), "{built:?}");
         let output = Command::new(&exe).output().expect("the program runs");
         // Windows writes text-mode `\r\n` and names the source with `\` separators.
-        let stdout_text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        let stdout_text = stdout_text(&output);
         assert_eq!(stdout_text, stdout, "-O{level}");
         let stderr = String::from_utf8_lossy(&output.stderr)
             .replace("\r\n", "\n")
@@ -196,7 +196,7 @@ pub(crate) fn run_built(
             .replace('\\', "/")
     };
     (
-        output.status.code(),
+        exit_code(output.status),
         normalize(&output.stdout),
         normalize(&output.stderr),
     )

@@ -6,7 +6,7 @@
 // GPU, or the startup diagnostic without one. The diagnostic itself is pinned by hiding
 // every device with `CUDA_VISIBLE_DEVICES`, which works whether or not a GPU is present.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 /// Two kernels' worth of work, each checked against the same arithmetic done on the host.
 #[cfg(target_os = "linux")]
@@ -174,8 +174,8 @@ fn a_gpu_program_runs_on_the_gpu_or_aborts_at_startup() {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "main ran\n");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "main ran\n");
 }
 
 /// A `@gpu` body reduces along an axis with one thread per result element, folding in the
@@ -223,7 +223,7 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
 }
 
 /// A `@gpu` body builds masks, joins them and selects through them, and may return one; a
@@ -266,9 +266,9 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
+        stdout_text(&output),
         "0.5 1.0 1.0 -0.5 true false false true\n"
     );
 }
@@ -315,11 +315,8 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "1 0 1 0 6 -4 -3.0 -8.0\n"
-    );
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "1 0 1 0 6 -4 -3.0 -8.0\n");
 }
 
 /// A `@gpu` body joins its parameters with `Tensor::concat` and computes on the result.
@@ -352,8 +349,8 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "6.0 4.0 64.0\n");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "6.0 4.0 64.0\n");
 }
 
 /// A `@gpu` body gathers columns of a parameter and computes on them; an index outside the
@@ -389,13 +386,13 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_ne!(exit_code(output.status), Some(0), "stderr: {stderr}");
     assert!(
         stderr.contains("panic: tensor index out of bounds at ")
             && stderr.contains("picked.nr:4:5"),
         "{stderr}"
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "4.0 18.0 39.0\n");
+    assert_eq!(stdout_text(&output), "4.0 18.0 39.0\n");
 }
 
 /// A `@gpu` body can sort, and return `.topk`'s values and indices as a pair. Equal
@@ -434,11 +431,8 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(3), "stderr: {stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "4.0 4.0 1 3 0.5 0 2 1\n"
-    );
+    assert_eq!(exit_code(output.status), Some(3), "stderr: {stderr}");
+    assert_eq!(stdout_text(&output), "4.0 4.0 1 3 0.5 0 2 1\n");
 }
 
 /// A scalar constant in a `@gpu` body broadcasts as a scalar parameter does. The body is
@@ -501,7 +495,7 @@ func main() -> i32 {
         assert_aborted_at_startup(&output);
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
 }
 
 #[cfg(target_os = "linux")]

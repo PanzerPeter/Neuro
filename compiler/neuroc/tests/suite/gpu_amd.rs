@@ -12,7 +12,7 @@
 
 use std::process::{Command, Output};
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code};
 
 const TRANSFER: &str = r#"
 func main() -> i32 {
@@ -179,7 +179,7 @@ mod kernels {
 
         let run = run_without_devices(&exe);
         assert_eq!(
-            run.status.code(),
+            exit_code(run.status),
             Some(expected_code),
             "stderr: {}",
             String::from_utf8_lossy(&run.stderr)

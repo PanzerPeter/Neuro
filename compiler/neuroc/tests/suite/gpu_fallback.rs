@@ -7,7 +7,7 @@
 
 use std::process::{Command, Output};
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 
 /// Two fallback functions, one taking an owned operand, each checked against the same
 /// arithmetic done inline on the host.
@@ -64,11 +64,8 @@ fn run(exe: &std::path::Path, hide_devices: bool) -> Output {
 
 fn assert_ran(output: &Output) {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "6.0 6.0\n"
-    );
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout_text(output), "6.0 6.0\n");
 }
 
 #[test]
@@ -222,11 +219,8 @@ fn a_dynamic_result_is_sized_from_the_parameter_its_final_expression_walks() {
     for hide_devices in [false, true] {
         let output = run(&exe, hide_devices);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-            "2.0 4.0\n"
-        );
+        assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
+        assert_eq!(stdout_text(&output), "2.0 4.0\n");
     }
 }
 

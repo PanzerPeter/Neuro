@@ -12,7 +12,7 @@
 // runtime's diagnostic, which these tests accept and check in full. Device operations outside
 // `@gpu` compile on Linux only, so the two GPU tests run there.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code, stdout_text};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -154,7 +154,7 @@ fn run_beside_batch(source: &str) -> (Output, PathBuf, CompileTest) {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(output)
 }
 
 /// The `f32` values `Writer` stored for `w` then `b`: the last 16 bytes, as it adds them in order.
@@ -202,7 +202,7 @@ fn a_python_batch_trains_saves_reloads_and_continues_on_the_gpu() {
         assert!(text.contains(r#""__metadata__":{"step":"5"}"#), "{text}");
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
     assert_eq!(stdout(&output), lines.concat());
     assert_eq!(saved_weights(&dir), numpy_weights());
     let file = std::fs::read(dir.join("run.safetensors")).expect("the run was saved");
@@ -266,7 +266,7 @@ func main() -> i32 {
         assert_eq!(stdout(&output), "");
         return;
     }
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
     assert_eq!(stdout(&output), "step 29: loss 0.279145\n");
 }
 
@@ -353,7 +353,7 @@ func main() -> i32 {
 "#;
     let (output, _dir, _test) = run_beside_batch(source);
     assert_eq!(
-        output.status.code(),
+        exit_code(output.status),
         Some(0),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)

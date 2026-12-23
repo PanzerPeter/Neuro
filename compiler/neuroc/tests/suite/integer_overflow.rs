@@ -4,7 +4,7 @@
 // (`-O1..-O3`) wrap (two's complement). These tests compile the same overflowing
 // program at both optimization levels and assert the runtime behavior differs
 // accordingly.
-use crate::compile_harness::compile_tagged;
+use crate::compile_harness::{compile_tagged, exit_code};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
@@ -30,7 +30,7 @@ fn stderr_of(exe: &PathBuf) -> String {
 /// exception code in the `0xC000_0000+` range, which `ExitStatus::code` returns as
 /// a negative `i32`. A normal/wrapped exit always yields a small non-negative code.
 fn trapped(status: ExitStatus) -> bool {
-    match status.code() {
+    match exit_code(status) {
         None => true,
         Some(code) => code < 0,
     }
@@ -40,7 +40,7 @@ fn trapped(status: ExitStatus) -> bool {
 /// exit code. Unix truncates exit codes to 8 bits already; Windows preserves the
 /// full 32-bit value, so we mask to the low byte for a platform-independent check.
 fn exit_low_byte(status: ExitStatus) -> Option<u8> {
-    status.code().map(|code| code as u8)
+    exit_code(status).map(|code| code as u8)
 }
 
 /// `200u8 + 100u8` overflows u8. Debug build must abort (terminated by signal),
@@ -71,7 +71,7 @@ fn unsigned_overflow_aborts_in_debug() {
     assert!(
         trapped(status),
         "expected debug build to abort, but it exited with {:?}",
-        status.code()
+        exit_code(status)
     );
 }
 
@@ -90,7 +90,7 @@ fn signed_overflow_aborts_in_debug() {
     assert!(
         trapped(status),
         "expected debug build to abort, but it exited with {:?}",
-        status.code()
+        exit_code(status)
     );
 }
 
@@ -170,7 +170,7 @@ fn unsigned_negation_aborts_in_debug() {
     assert!(
         trapped(status),
         "expected debug build to abort, but it exited with {:?}",
-        status.code()
+        exit_code(status)
     );
 }
 
@@ -189,7 +189,7 @@ fn signed_min_negation_aborts_in_debug() {
     assert!(
         trapped(status),
         "expected debug build to abort, but it exited with {:?}",
-        status.code()
+        exit_code(status)
     );
 }
 
@@ -257,7 +257,7 @@ fn a_negative_shift_amount_panics_in_debug() {
     assert!(
         trapped(status),
         "expected debug build to abort, but it exited with {:?}",
-        status.code()
+        exit_code(status)
     );
 }
 

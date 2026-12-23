@@ -1,7 +1,9 @@
 // `@test` and `neuroc test`: discovery across modules, one process per test, a panic
 // failing only its own test, `std::testing`, and the forms the attribute refuses.
 
-use crate::compile_harness::{CompileTest, assert_check_error, neuroc_path, run};
+use crate::compile_harness::{
+    CompileTest, assert_check_error, exit_code, neuroc_path, run, stdout_text,
+};
 use std::process::{Command, Output};
 
 /// Run `neuroc test` on the program laid out from `files`, rooted at the first.
@@ -20,7 +22,7 @@ fn neuroc_test(files: &[(&str, &str)], args: &[&str]) -> Output {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    stdout_text(output)
 }
 
 #[test]
@@ -58,7 +60,7 @@ func still_runs() {
         &[],
     );
     let text = stdout(&output);
-    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert_eq!(exit_code(output.status), Some(1), "{text}");
     for line in [
         "running 4 test(s)",
         "test adds ... ok",
@@ -340,7 +342,7 @@ fn test_rejects_a_signature_the_harness_cannot_call() {
     );
     // `neuroc test` refuses it the same way, before anything runs.
     let output = neuroc_test(&[("bad.nr", "@test\nfunc t<T>() {\n}\n")], &[]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(exit_code(output.status), Some(1));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("`@test` function may not be generic")
     );

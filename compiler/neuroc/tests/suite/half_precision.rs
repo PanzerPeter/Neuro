@@ -4,7 +4,7 @@
 // comparisons, the math methods and `.to_checked`. Each operation computes in `f32` and
 // rounds once to the operand type, so a chain rounds after every step.
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, stdout_text};
 
 #[test]
 fn f16_cast_round_trip_through_int() {
@@ -316,7 +316,7 @@ func main() -> i32 {
         .expect("compile failed");
     let run = std::process::Command::new(&exe).output().expect("run");
     assert_eq!(
-        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        stdout_text(&run),
         "0.3333 0.33325195 1.5 0.33 1.5e0 -0.3333\nP { a: 0.5, b: 2.0 }\n0.25\n"
     );
 }

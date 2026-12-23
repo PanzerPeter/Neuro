@@ -8,18 +8,13 @@
 //
 // Each program is compiled at both `-O0` and `-O3` and the exit codes must agree: the
 // disagreement is the defect, independently of which answer is the right one.
-use crate::compile_harness::compile_tagged;
+use crate::compile_harness::{compile_tagged, exit_code};
 use std::process::Command;
 
 /// Compile `source` at optimization level `opt` and return its exit code.
 fn compile_and_run(source: &str, tag: &str, opt: &str) -> i32 {
     let exe = compile_tagged(source, &format!("f2i_{tag}_{opt}"), opt);
-    Command::new(&exe)
-        .output()
-        .expect("run executable")
-        .status
-        .code()
-        .unwrap_or(-1)
+    exit_code(Command::new(&exe).output().expect("run executable").status).unwrap_or(-1)
 }
 
 /// Run `source` at `-O0` and `-O3`, assert both give `expected`, and return it.

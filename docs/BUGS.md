@@ -5,6 +5,34 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-190: an allocation the system refuses crashes the program
+
+- **Status**: open, confirmed
+- **Area**: `llvm-backend` (`codegen/dlpack.rs`, `expressions/format_helpers.rs`, `collections/`, `arena.rs`)
+- **Severity**: critical. Safe code writes through a null pointer
+
+**Minimal repro**
+
+```neuro
+func main() -> i32 {
+    val n: u64 = 400000000000000
+    mut t = Tensor::<f32, [?]>::zeros(dims: [n])
+    t[0] = 1.0
+    0
+}
+```
+
+Expected: a panic naming the refused size. Observed: `Segmentation fault`, exit status 139. A
+`Vec::with_capacity` of a size the system refuses, followed by a `push`, does the same. Generated code
+uses the pointer `malloc` or `aligned_alloc` returns without testing it.
+
+**Workaround**: none in the language.
+
+**Fix sketch**: route every host allocation through one helper that tests for null and calls the
+panic runtime with the byte count. Zero-byte requests may return null and must not panic. Check the
+size computations for overflow on the way, and check that the GPU runtime reports a refused device
+allocation the same way.
+
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 
 - **Status**: open, confirmed

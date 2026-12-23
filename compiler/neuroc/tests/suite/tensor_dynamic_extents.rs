@@ -3,7 +3,7 @@
 // `.as_shape`. A dynamic extent is not monomorphized: one compiled body reads it from the
 // tensor's DLPack shape, so these tests drive bodies that run at several extents.
 
-use crate::compile_harness::{CompileTest, compile_tagged, rejected, run};
+use crate::compile_harness::{CompileTest, compile_tagged, exit_code, rejected, run};
 use std::process::Command;
 
 /// The panic text of a program that aborts, after checking it did abort.
@@ -11,7 +11,7 @@ fn panic_text(source: &str, tag: &str) -> String {
     let exe = compile_tagged(source, &format!("dyn_extent_{tag}"), "0");
     let output = Command::new(&exe).output().expect("run executable");
     assert!(
-        output.status.code().is_none_or(|code| code != 0),
+        exit_code(output.status).is_none_or(|code| code != 0),
         "{tag}: expected a panic, got {:?}",
         output.status
     );

@@ -11,7 +11,7 @@
 
 use std::process::{Command, Output};
 
-use crate::compile_harness::{CompileTest, assert_check_error, stdout_of};
+use crate::compile_harness::{CompileTest, assert_check_error, exit_code, stdout_of, stdout_text};
 
 #[test]
 fn scalars_bind_copy_compare_and_convert() {
@@ -189,11 +189,8 @@ func main() -> i32 {
         .compile(&test.write_source("fp8_matmul.nr", source))
         .expect("the program compiles");
     let output = Command::new(exe).output().expect("the program starts");
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "2.5 4.25 -2.5 -7.25 600.0\n"
-    );
+    assert_eq!(exit_code(output.status), Some(0));
+    assert_eq!(stdout_text(&output), "2.5 4.25 -2.5 -7.25 600.0\n");
 }
 
 /// What an FP8 tensor takes besides arithmetic: fill constructors, a literal, a flat
@@ -279,9 +276,9 @@ func main() -> i32 {
         return;
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(exit_code(output.status), Some(0), "stderr: {stderr}");
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        stdout_text(&output),
         "2.5 4.25 -2.5 -7.25 0.25\n0.3125 inf\n"
     );
 }

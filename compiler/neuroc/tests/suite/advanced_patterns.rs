@@ -4,7 +4,7 @@
 
 use std::process::Command;
 
-use crate::compile_harness::{CompileTest, run};
+use crate::compile_harness::{CompileTest, run, stdout_text};
 
 const TOKENS: &str = r#"
 enum Tok { Num(i32), Neg(i32), Word(i32, bool), End }
@@ -408,7 +408,7 @@ fn stdout(name: &str, source: &str) -> String {
         .compile(&test.write_source(name, source))
         .expect("compile failed");
     let run = Command::new(exe).output().expect("run failed");
-    let stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+    let stdout = stdout_text(&run);
     assert!(run.status.success(), "stdout: {stdout}");
     stdout
 }

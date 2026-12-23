@@ -4,7 +4,7 @@
 //! The numbers here are analytic (`d/dw sum(w * w) * s = 2 * w * s`), so each program can
 //! pin its result in its exit code; `grad_differential` checks the general case against
 //! finite differences.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code};
 use std::process::Command;
 
 const LOSS: &str = r#"
@@ -25,7 +25,11 @@ fn panic_message(test: &CompileTest, name: &str, main: &str) -> String {
     let path = test.write_source(name, &format!("{LOSS}\n{main}"));
     let exe = test.compile(&path).expect("compile failed");
     let output = Command::new(exe).output().expect("run executable");
-    assert_ne!(output.status.code(), Some(0), "the program ran to the end");
+    assert_ne!(
+        exit_code(output.status),
+        Some(0),
+        "the program ran to the end"
+    );
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 

@@ -11,7 +11,7 @@
 // The zero divisor panics in every build; `MIN / -1` is an integer overflow and so
 // follows the same rule the arithmetic operators do: a panic in debug builds, the
 // two's-complement wrap in release.
-use crate::compile_harness::compile_tagged;
+use crate::compile_harness::{compile_tagged, stdout_text};
 use std::process::{Command, Output};
 
 /// Compile `source` at optimization level `opt` and run it, returning the process
@@ -103,14 +103,11 @@ fn min_over_minus_one_wraps_in_release_builds() {
     // answers two's complement gives, reached without handing `-1` to the instruction.
     let quotient = compile_and_run(MIN_OVER_MINUS_ONE, "ovf", "3");
     assert!(quotient.status.success(), "release build must not abort");
-    assert_eq!(
-        String::from_utf8_lossy(&quotient.stdout).trim_end(),
-        "-2147483648"
-    );
+    assert_eq!(stdout_text(&quotient).trim_end(), "-2147483648");
 
     let remainder = compile_and_run(MIN_REM_MINUS_ONE, "ovfrem", "3");
     assert!(remainder.status.success(), "release build must not abort");
-    assert_eq!(String::from_utf8_lossy(&remainder.stdout).trim_end(), "0");
+    assert_eq!(stdout_text(&remainder).trim_end(), "0");
 }
 
 #[test]
@@ -129,10 +126,6 @@ func main() -> i32 {
     for opt in ["0", "3"] {
         let output = compile_and_run(source, "plain", opt);
         assert!(output.status.success(), "plain division must not abort");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim_end(),
-            "-2 -1 3 1",
-            "at -O{opt}"
-        );
+        assert_eq!(stdout_text(&output).trim_end(), "-2 -1 3 1", "at -O{opt}");
     }
 }

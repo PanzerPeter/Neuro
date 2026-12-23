@@ -4,7 +4,7 @@
 //! The Hessians here are analytic, so each program pins its result in its exit code;
 //! `grad_differential` checks the general case against finite differences of the compiled
 //! gradient.
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, exit_code};
 use std::process::Command;
 
 const LOSSES: &str = r#"
@@ -39,7 +39,11 @@ fn panic_message(test: &CompileTest, name: &str, main: &str) -> String {
     let path = test.write_source(name, &format!("{LOSSES}\n{main}"));
     let exe = test.compile(&path).expect("compile failed");
     let output = Command::new(exe).output().expect("run executable");
-    assert_ne!(output.status.code(), Some(0), "the program ran to the end");
+    assert_ne!(
+        exit_code(output.status),
+        Some(0),
+        "the program ran to the end"
+    );
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
