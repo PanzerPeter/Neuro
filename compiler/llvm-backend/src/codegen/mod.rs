@@ -1,4 +1,5 @@
 pub(crate) mod alias;
+pub(crate) mod allocation;
 pub(crate) mod arena;
 pub(crate) mod closures;
 pub(crate) mod collections;

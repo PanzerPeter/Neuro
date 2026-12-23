@@ -128,8 +128,8 @@ impl<'ctx> CodegenContext<'ctx> {
             .into_pointer_value();
         let tensor_ty = Type::from_hir(&tensor.ty).referent().clone();
         let size = self.dlpack_copy_length(handle, &tensor_ty)?;
-        // `malloc`, because a `Vec` grows with `realloc` and releases with `free`.
-        let malloc = self.get_or_declare_malloc();
+        // The heap, because a `Vec` grows with `realloc` and releases with `free`.
+        let malloc = self.heap_alloc_fn()?;
         let buffer = self
             .builder
             .build_call(malloc, &[size.into()], "tensor.bytes.buf")?
@@ -189,7 +189,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let i64_type = self.context.i64_type();
         let rank = i64_type.const_int(shape.len() as u64, false);
         let size = i64_type.const_int(shape.len() as u64 * EXTENT_BYTES, false);
-        let malloc = self.get_or_declare_malloc();
+        let malloc = self.heap_alloc_fn()?;
         let buffer = self
             .builder
             .build_call(malloc, &[size.into()], "tensor.extents.buf")?

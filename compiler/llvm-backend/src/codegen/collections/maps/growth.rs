@@ -92,7 +92,7 @@ impl<'ctx> CodegenContext<'ctx> {
         // wrapper, which leaves an arena one alone.
         let alloc = match self.grows_in_arena(header) {
             true => self.alloc_fn()?,
-            false => self.get_or_declare_malloc(),
+            false => self.heap_alloc_fn()?,
         };
         let fresh = self
             .builder

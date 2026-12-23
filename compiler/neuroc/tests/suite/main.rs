@@ -144,6 +144,7 @@ mod range_step;
 mod range_values;
 mod reading_through_borrows;
 mod reference_bounds;
+mod refused_allocations;
 mod return_paths;
 mod returned_reference;
 mod safetensors;

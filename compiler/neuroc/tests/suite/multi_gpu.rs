@@ -195,3 +195,38 @@ func main() -> i32 {{
     );
     assert_eq!(stdout_text(&output), "before\n");
 }
+
+/// A transfer and the staging around a call each ask the device for memory, and either
+/// refusal names the device and the byte count as a host one does.
+#[test]
+fn a_refused_device_allocation_panics_with_its_size() {
+    let transfer = "val d = a.clone().to(Device::GPU(1))";
+    let staged = "val d = blend(&a, &a)";
+    for (statement, device) in [(transfer, 1), (staged, 0)] {
+        let program = format!(
+            r#"{BLEND}
+func main() -> i32 {{
+    val a = Tensor::<f32, [37, 45]>::ones()
+    {statement}
+    return 0
+}}
+"#
+        );
+        let test = CompileTest::new();
+        let exe = compile(&test, &program);
+        let output = Command::new(&exe)
+            .env("LD_LIBRARY_PATH", exe.parent().expect("a directory"))
+            .env("FAKE_CUDA_LARGEST", "4096")
+            .output()
+            .expect("the program should start");
+        let stderr = assert_no_violation(&output);
+        // 37 * 45 `f32`s.
+        assert!(
+            stderr.contains(&format!(
+                "panic: out of memory: GPU {device} refused 6660 bytes"
+            )),
+            "{statement}: {stderr}"
+        );
+        assert!(!output.status.success());
+    }
+}

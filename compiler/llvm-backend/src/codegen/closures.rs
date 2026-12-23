@@ -304,7 +304,7 @@ impl<'ctx> CodegenContext<'ctx> {
         })?;
         // The environment may outlive any `pool` it is built in, so it never comes
         // from the arena.
-        let malloc = self.get_or_declare_malloc();
+        let malloc = self.heap_alloc_fn()?;
         let env_ptr = self
             .builder
             .build_call(malloc, &[size.into()], "closure.env")?

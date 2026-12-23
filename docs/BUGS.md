@@ -5,33 +5,31 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
-## BUG-190: an allocation the system refuses crashes the program
+## BUG-191: an out-of-memory panic names no source location
 
 - **Status**: open, confirmed
-- **Area**: `llvm-backend` (`codegen/dlpack.rs`, `expressions/format_helpers.rs`, `collections/`, `arena.rs`)
-- **Severity**: critical. Safe code writes through a null pointer
+- **Area**: `llvm-backend` (`codegen/allocation.rs`, `codegen/gpu_runtime.c`)
+- **Severity**: minor. The program stops as it should, with a message that does not say where
 
 **Minimal repro**
 
 ```neuro
 func main() -> i32 {
     val n: u64 = 400000000000000
-    mut t = Tensor::<f32, [?]>::zeros(dims: [n])
-    t[0] = 1.0
-    0
+    val t = Tensor::<f32, [?]>::zeros(dims: [n])
+    t[0] as i32
 }
 ```
 
-Expected: a panic naming the refused size. Observed: `Segmentation fault`, exit status 139. A
-`Vec::with_capacity` of a size the system refuses, followed by a `push`, does the same. Generated code
-uses the pointer `malloc` or `aligned_alloc` returns without testing it.
+Expected: `panic: out of memory: the system refused 1600000000000000 bytes at main.nr:3:13`, since a
+panic prints its source location. Observed: the same line without the location. Every panic the GPU
+runtime raises lacks one too.
 
-**Workaround**: none in the language.
+**Workaround**: run the program under a debugger and read the backtrace of the abort.
 
-**Fix sketch**: route every host allocation through one helper that tests for null and calls the
-panic runtime with the byte count. Zero-byte requests may return null and must not panic. Check the
-size computations for overflow on the way, and check that the GPU runtime reports a refused device
-allocation the same way.
+**Fix sketch**: hand the rendered location to the allocators as a pointer and a length, as a
+`@track_caller` function receives its own. The helpers that grow a collection need the same two
+arguments. Check on the benchmarks that the two extra arguments cost nothing once inlined.
 
 ## BUG-181: a bare `self` outside a call argument is typed as the value
 

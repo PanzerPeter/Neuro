@@ -8,7 +8,8 @@
 // device other than the stream's, prints `fake-cuda: violation` and aborts. A launch and
 // a module load print `fake-cuda: launch on device N` / `module on device N` to stderr.
 //
-// FAKE_CUDA_DEVICES sets the device count, 2 when unset. Only the entry points the
+// FAKE_CUDA_DEVICES sets the device count, 2 when unset, and FAKE_CUDA_LARGEST the largest
+// allocation a device grants, any when unset. Only the entry points the
 // runtime resolves are defined.
 
 #include <stdio.h>
@@ -17,6 +18,7 @@
 
 #define MAX_BUFFERS 4096
 #define INVALID_VALUE 1
+#define OUT_OF_MEMORY 2
 #define INVALID_DEVICE 101
 
 typedef unsigned long long CUdeviceptr;
@@ -148,6 +150,10 @@ int cuStreamSynchronize(void *stream) {
 }
 
 int cuMemAlloc_v2(CUdeviceptr *address, size_t size) {
+    const char *largest = getenv("FAKE_CUDA_LARGEST");
+    if (largest != NULL && size > (size_t)atoll(largest)) {
+        return OUT_OF_MEMORY;
+    }
     for (int i = 0; i < MAX_BUFFERS; i++) {
         if (buffers[i].base == NULL) {
             buffers[i].base = malloc(size);

@@ -33,36 +33,36 @@
 @.str.6 = private unnamed_addr constant [20 x i8] c"cuStreamSynchronize\00", align 1
 @.str.7 = private unnamed_addr constant [10 x i8] c"cuMemFree\00", align 1
 @.str.8 = private unnamed_addr constant [14 x i8] c"cuMemcpyAsync\00", align 1
-@ALLOCATION_FAILED = internal constant [77 x i8] c"device memory allocation failed: no GPU is available, or it is out of memory\00", align 16
 @TRANSFER = internal constant [14 x i8] c"`Device::GPU`\00", align 1
 @.str.9 = private unnamed_addr constant [52 x i8] c"`Device::GPU(%d)` names no GPU: this machine has %d\00", align 1
-@.str.10 = private unnamed_addr constant [11 x i8] c"cuMemAlloc\00", align 1
 @probed = internal unnamed_addr global i1 false, align 4
 @NO_LIBRARY = internal constant [51 x i8] c"the CUDA driver (libcuda.so.1) could not be loaded\00", align 16
 @unusable_reason = internal unnamed_addr global ptr null, align 8
-@entry_points = internal unnamed_addr constant [16 x %struct.anon.0] [%struct.anon.0 { ptr @.str.12, ptr @drv }, %struct.anon.0 { ptr @.str.13, ptr getelementptr (i8, ptr @drv, i64 8) }, %struct.anon.0 { ptr @.str.14, ptr getelementptr (i8, ptr @drv, i64 16) }, %struct.anon.0 { ptr @.str.15, ptr getelementptr (i8, ptr @drv, i64 24) }, %struct.anon.0 { ptr @.str.16, ptr getelementptr (i8, ptr @drv, i64 32) }, %struct.anon.0 { ptr @.str, ptr getelementptr (i8, ptr @drv, i64 40) }, %struct.anon.0 { ptr @.str.2, ptr getelementptr (i8, ptr @drv, i64 48) }, %struct.anon.0 { ptr @.str.17, ptr getelementptr (i8, ptr @drv, i64 56) }, %struct.anon.0 { ptr @.str.3, ptr getelementptr (i8, ptr @drv, i64 64) }, %struct.anon.0 { ptr @.str.4, ptr getelementptr (i8, ptr @drv, i64 72) }, %struct.anon.0 { ptr @.str.5, ptr getelementptr (i8, ptr @drv, i64 80) }, %struct.anon.0 { ptr @.str.6, ptr getelementptr (i8, ptr @drv, i64 88) }, %struct.anon.0 { ptr @.str.18, ptr getelementptr (i8, ptr @drv, i64 96) }, %struct.anon.0 { ptr @.str.19, ptr getelementptr (i8, ptr @drv, i64 104) }, %struct.anon.0 { ptr @.str.20, ptr getelementptr (i8, ptr @drv, i64 112) }, %struct.anon.0 { ptr @.str.8, ptr getelementptr (i8, ptr @drv, i64 120) }], align 16
+@entry_points = internal unnamed_addr constant [16 x %struct.anon.0] [%struct.anon.0 { ptr @.str.11, ptr @drv }, %struct.anon.0 { ptr @.str.12, ptr getelementptr (i8, ptr @drv, i64 8) }, %struct.anon.0 { ptr @.str.13, ptr getelementptr (i8, ptr @drv, i64 16) }, %struct.anon.0 { ptr @.str.14, ptr getelementptr (i8, ptr @drv, i64 24) }, %struct.anon.0 { ptr @.str.15, ptr getelementptr (i8, ptr @drv, i64 32) }, %struct.anon.0 { ptr @.str, ptr getelementptr (i8, ptr @drv, i64 40) }, %struct.anon.0 { ptr @.str.2, ptr getelementptr (i8, ptr @drv, i64 48) }, %struct.anon.0 { ptr @.str.16, ptr getelementptr (i8, ptr @drv, i64 56) }, %struct.anon.0 { ptr @.str.3, ptr getelementptr (i8, ptr @drv, i64 64) }, %struct.anon.0 { ptr @.str.4, ptr getelementptr (i8, ptr @drv, i64 72) }, %struct.anon.0 { ptr @.str.5, ptr getelementptr (i8, ptr @drv, i64 80) }, %struct.anon.0 { ptr @.str.6, ptr getelementptr (i8, ptr @drv, i64 88) }, %struct.anon.0 { ptr @.str.17, ptr getelementptr (i8, ptr @drv, i64 96) }, %struct.anon.0 { ptr @.str.18, ptr getelementptr (i8, ptr @drv, i64 104) }, %struct.anon.0 { ptr @.str.19, ptr getelementptr (i8, ptr @drv, i64 112) }, %struct.anon.0 { ptr @.str.8, ptr getelementptr (i8, ptr @drv, i64 120) }], align 16
 @TOO_OLD = internal constant [27 x i8] c"the CUDA driver is too old\00", align 16
 @NO_DEVICE = internal constant [34 x i8] c"the CUDA driver reports no device\00", align 16
-@.str.11 = private unnamed_addr constant [13 x i8] c"libcuda.so.1\00", align 1
-@.str.12 = private unnamed_addr constant [7 x i8] c"cuInit\00", align 1
-@.str.13 = private unnamed_addr constant [15 x i8] c"cuGetErrorName\00", align 1
-@.str.14 = private unnamed_addr constant [17 x i8] c"cuDeviceGetCount\00", align 1
-@.str.15 = private unnamed_addr constant [12 x i8] c"cuDeviceGet\00", align 1
-@.str.16 = private unnamed_addr constant [25 x i8] c"cuDevicePrimaryCtxRetain\00", align 1
-@.str.17 = private unnamed_addr constant [15 x i8] c"cuModuleUnload\00", align 1
-@.str.18 = private unnamed_addr constant [14 x i8] c"cuMemAlloc_v2\00", align 1
-@.str.19 = private unnamed_addr constant [18 x i8] c"cuMemAllocManaged\00", align 1
-@.str.20 = private unnamed_addr constant [13 x i8] c"cuMemFree_v2\00", align 1
-@.str.21 = private unnamed_addr constant [22 x i8] c"an unknown CUDA error\00", align 1
+@.str.10 = private unnamed_addr constant [13 x i8] c"libcuda.so.1\00", align 1
+@.str.11 = private unnamed_addr constant [7 x i8] c"cuInit\00", align 1
+@.str.12 = private unnamed_addr constant [15 x i8] c"cuGetErrorName\00", align 1
+@.str.13 = private unnamed_addr constant [17 x i8] c"cuDeviceGetCount\00", align 1
+@.str.14 = private unnamed_addr constant [12 x i8] c"cuDeviceGet\00", align 1
+@.str.15 = private unnamed_addr constant [25 x i8] c"cuDevicePrimaryCtxRetain\00", align 1
+@.str.16 = private unnamed_addr constant [15 x i8] c"cuModuleUnload\00", align 1
+@.str.17 = private unnamed_addr constant [14 x i8] c"cuMemAlloc_v2\00", align 1
+@.str.18 = private unnamed_addr constant [18 x i8] c"cuMemAllocManaged\00", align 1
+@.str.19 = private unnamed_addr constant [13 x i8] c"cuMemFree_v2\00", align 1
+@.str.20 = private unnamed_addr constant [22 x i8] c"an unknown CUDA error\00", align 1
 @__neuro_gpu_launcher = external constant [0 x i8], align 1
-@.str.22 = private unnamed_addr constant [18 x i8] c"%s failed with %s\00", align 1
-@.str.23 = private unnamed_addr constant [14 x i8] c"GPU error: %s\00", align 1
+@.str.21 = private unnamed_addr constant [18 x i8] c"%s failed with %s\00", align 1
+@.str.22 = private unnamed_addr constant [14 x i8] c"GPU error: %s\00", align 1
 @contexts = internal global [64 x ptr] zeroinitializer, align 16
 @__neuro_gpu_fallback = external local_unnamed_addr constant i8, align 1
 @load_failure = internal global [128 x i8] zeroinitializer, align 16
-@.str.24 = private unnamed_addr constant [51 x i8] c"its driver cannot load this program's kernels (%s)\00", align 1
-@.str.25 = private unnamed_addr constant [46 x i8] c"no host memory left to record a kernel module\00", align 1
-@.str.26 = private unnamed_addr constant [47 x i8] c"%s needs an NVIDIA GPU, and none is usable: %s\00", align 1
+@.str.23 = private unnamed_addr constant [51 x i8] c"its driver cannot load this program's kernels (%s)\00", align 1
+@.str.24 = private unnamed_addr constant [46 x i8] c"no host memory left to record a kernel module\00", align 1
+@.str.25 = private unnamed_addr constant [47 x i8] c"%s needs an NVIDIA GPU, and none is usable: %s\00", align 1
+@.str.26 = private unnamed_addr constant [41 x i8] c"out of memory: GPU %d refused %llu bytes\00", align 1
+@.str.27 = private unnamed_addr constant [11 x i8] c"cuMemAlloc\00", align 1
 
 define dso_local range(i32 0, 2) i32 @__neuro_gpu_usable() local_unnamed_addr {
   tail call fastcc void @probe()
@@ -80,7 +80,7 @@ define internal fastcc void @probe() unnamed_addr {
 
 5:                                                ; preds = %0
   store i1 true, ptr @probed, align 4
-  %6 = tail call ptr @dlopen(ptr noundef nonnull @.str.11, i32 noundef 2)
+  %6 = tail call ptr @dlopen(ptr noundef nonnull @.str.10, i32 noundef 2)
   %7 = icmp eq ptr %6, null
   br i1 %7, label %8, label %12
 
@@ -123,7 +123,7 @@ define internal fastcc void @probe() unnamed_addr {
   %29 = load ptr, ptr %3, align 8
   %30 = icmp eq ptr %29, null
   %31 = select i1 %28, i1 true, i1 %30
-  %32 = select i1 %31, ptr @.str.21, ptr %29
+  %32 = select i1 %31, ptr @.str.20, ptr %29
   call void @llvm.lifetime.end.p0(ptr nonnull %3)
   store ptr %32, ptr @unusable_reason, align 8
   br label %75
@@ -195,7 +195,7 @@ define internal fastcc void @probe() unnamed_addr {
   %70 = load ptr, ptr %1, align 8
   %71 = icmp eq ptr %70, null
   %72 = select i1 %69, i1 true, i1 %71
-  %73 = select i1 %72, ptr @.str.21, ptr %70
+  %73 = select i1 %72, ptr @.str.20, ptr %70
   call void @llvm.lifetime.end.p0(ptr nonnull %1)
   store ptr %73, ptr @unusable_reason, align 8
   br label %75
@@ -268,7 +268,7 @@ define dso_local i32 @__neuro_device_switch(i32 noundef %0) local_unnamed_addr {
   %35 = phi i32 [ %28, %27 ], [ %32, %29 ]
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
   %36 = call fastcc ptr @error_name(i32 noundef %35)
-  %37 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str, ptr noundef %36)
+  %37 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str, ptr noundef %36)
   call fastcc void @fail(ptr noundef nonnull %2)
   unreachable
 
@@ -300,15 +300,15 @@ define dso_local noundef i32 @__neuro_device_join(i32 noundef %0, i32 noundef %1
 11:                                               ; preds = %2
   call void @llvm.lifetime.start.p0(ptr nonnull %3)
   %12 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 256, ptr noundef nonnull @.str.1, i32 noundef %0, i32 noundef %1)
-  call fastcc void @report(ptr noundef nonnull %3, i32 noundef %12)
+  call fastcc void @report(ptr noundef %3, i32 noundef %12)
   unreachable
 }
 
-define internal fastcc void @report(ptr noundef %0, i32 noundef %1) unnamed_addr {
+define internal fastcc void @report(ptr noundef nonnull %0, i32 noundef %1) unnamed_addr {
   %3 = tail call i32 @llvm.smax.i32(i32 %1, i32 0)
   %4 = tail call i32 @llvm.umin.i32(i32 %3, i32 255)
   %5 = zext nneg i32 %4 to i64
-  tail call void @__neuro_gpu_panic(ptr noundef %0, i64 noundef %5)
+  tail call void @__neuro_gpu_panic(ptr noundef nonnull %0, i64 noundef %5)
   unreachable
 }
 
@@ -357,9 +357,9 @@ define internal fastcc noundef ptr @load(ptr noundef %0) unnamed_addr {
   %22 = load ptr, ptr %3, align 8
   %23 = icmp eq ptr %22, null
   %24 = select i1 %21, i1 true, i1 %23
-  %25 = select i1 %24, ptr @.str.21, ptr %22
+  %25 = select i1 %24, ptr @.str.20, ptr %22
   call void @llvm.lifetime.end.p0(ptr nonnull %3)
-  %26 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) @load_failure, i64 noundef 128, ptr noundef nonnull @.str.24, ptr noundef %25)
+  %26 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) @load_failure, i64 noundef 128, ptr noundef nonnull @.str.23, ptr noundef %25)
   store ptr @load_failure, ptr @unusable_reason, align 8
   store i1 false, ptr @ready, align 4
   br label %42
@@ -371,7 +371,7 @@ define internal fastcc noundef ptr @load(ptr noundef %0) unnamed_addr {
 29:                                               ; preds = %27
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
   %30 = call fastcc ptr @error_name(i32 noundef %14)
-  %31 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.2, ptr noundef %30)
+  %31 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.2, ptr noundef %30)
   call fastcc void @fail(ptr noundef nonnull %2)
   unreachable
 
@@ -381,7 +381,7 @@ define internal fastcc noundef ptr @load(ptr noundef %0) unnamed_addr {
   br i1 %34, label %35, label %36
 
 35:                                               ; preds = %32
-  call fastcc void @fail(ptr noundef nonnull @.str.25)
+  call fastcc void @fail(ptr noundef nonnull @.str.24)
   unreachable
 
 36:                                               ; preds = %32
@@ -555,7 +555,7 @@ define dso_local ptr @mgpuModuleGetFunction(ptr noundef %0, ptr noundef %1) loca
 22:                                               ; preds = %12
   call void @llvm.lifetime.start.p0(ptr nonnull %4)
   %23 = tail call fastcc ptr @error_name(i32 noundef %15)
-  %24 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %4, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.2, ptr noundef %23)
+  %24 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %4, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.2, ptr noundef %23)
   call fastcc void @fail(ptr noundef nonnull %4)
   unreachable
 
@@ -570,7 +570,7 @@ define dso_local ptr @mgpuModuleGetFunction(ptr noundef %0, ptr noundef %1) loca
 30:                                               ; preds = %25
   call void @llvm.lifetime.start.p0(ptr nonnull %3)
   %31 = call fastcc ptr @error_name(i32 noundef %28)
-  %32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.3, ptr noundef %31)
+  %32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.3, ptr noundef %31)
   call fastcc void @fail(ptr noundef nonnull %3)
   unreachable
 
@@ -604,7 +604,7 @@ define dso_local void @mgpuLaunchKernel(ptr noundef %0, i64 noundef %1, i64 noun
 29:                                               ; preds = %19
   call void @llvm.lifetime.start.p0(ptr nonnull %13)
   %30 = tail call fastcc ptr @error_name(i32 noundef %27)
-  %31 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %13, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.4, ptr noundef %30)
+  %31 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %13, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.4, ptr noundef %30)
   call fastcc void @fail(ptr noundef nonnull %13)
   unreachable
 
@@ -644,7 +644,7 @@ define dso_local ptr @mgpuStreamCreate() local_unnamed_addr {
 17:                                               ; preds = %11
   call void @llvm.lifetime.start.p0(ptr nonnull %1)
   %18 = tail call fastcc ptr @error_name(i32 noundef %13)
-  %19 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %1, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.5, ptr noundef %18)
+  %19 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %1, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.5, ptr noundef %18)
   call fastcc void @fail(ptr noundef nonnull %1)
   unreachable
 
@@ -663,7 +663,7 @@ define dso_local void @mgpuStreamSynchronize(ptr noundef %0) local_unnamed_addr 
 6:                                                ; preds = %1
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
   %7 = tail call fastcc ptr @error_name(i32 noundef %4)
-  %8 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.6, ptr noundef %7)
+  %8 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.6, ptr noundef %7)
   call fastcc void @fail(ptr noundef nonnull %2)
   unreachable
 
@@ -731,7 +731,7 @@ define dso_local void @mgpuMemFree(ptr noundef %0, ptr nofree noundef readnone c
 8:                                                ; preds = %2
   call void @llvm.lifetime.start.p0(ptr nonnull %3)
   %9 = tail call fastcc ptr @error_name(i32 noundef %6)
-  %10 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.7, ptr noundef %9)
+  %10 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.7, ptr noundef %9)
   call fastcc void @fail(ptr noundef nonnull %3)
   unreachable
 
@@ -751,7 +751,7 @@ define dso_local void @mgpuMemcpy(ptr noundef %0, ptr noundef %1, i64 noundef %2
 11:                                               ; preds = %4
   call void @llvm.lifetime.start.p0(ptr nonnull %5)
   %12 = tail call fastcc ptr @error_name(i32 noundef %9)
-  %13 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.8, ptr noundef %12)
+  %13 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.8, ptr noundef %12)
   call fastcc void @fail(ptr noundef nonnull %5)
   unreachable
 
@@ -759,97 +759,104 @@ define dso_local void @mgpuMemcpy(ptr noundef %0, ptr noundef %1, i64 noundef %2
   ret void
 }
 
-define dso_local nonnull ptr @_mlir_memref_to_llvm_alloc(i64 noundef %0) local_unnamed_addr {
+define dso_local ptr @_mlir_memref_to_llvm_alloc(i64 noundef %0) local_unnamed_addr {
   %2 = alloca i64, align 8
-  %3 = alloca i64, align 8
-  %4 = load i32, ptr @current, align 4
-  %5 = sext i32 %4 to i64
-  %6 = getelementptr inbounds [24 x i8], ptr @devices, i64 %5
-  %7 = getelementptr inbounds nuw i8, ptr %6, i64 8
-  %8 = load ptr, ptr %7, align 8
-  %9 = icmp eq ptr %8, null
-  br i1 %9, label %10, label %21
+  %3 = load i32, ptr @current, align 4
+  %4 = sext i32 %3 to i64
+  %5 = getelementptr inbounds [24 x i8], ptr @devices, i64 %4
+  %6 = getelementptr inbounds nuw i8, ptr %5, i64 8
+  %7 = load ptr, ptr %6, align 8
+  %8 = icmp eq ptr %7, null
+  br i1 %8, label %9, label %20
 
-10:                                               ; preds = %1
+9:                                                ; preds = %1
   tail call fastcc void @probe()
-  %11 = load i1, ptr @ready, align 4
-  br i1 %11, label %14, label %12
+  %10 = load i1, ptr @ready, align 4
+  br i1 %10, label %13, label %11
 
-12:                                               ; preds = %10
-  %13 = load ptr, ptr @unusable_reason, align 8
-  tail call fastcc void @unusable(ptr noundef nonnull @__neuro_gpu_launcher, ptr noundef %13)
+11:                                               ; preds = %9
+  %12 = load ptr, ptr @unusable_reason, align 8
+  tail call fastcc void @unusable(ptr noundef nonnull @__neuro_gpu_launcher, ptr noundef %12)
   unreachable
 
-14:                                               ; preds = %10
-  call void @llvm.lifetime.start.p0(ptr nonnull %3)
-  store i64 0, ptr %3, align 8
-  %15 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
-  %16 = call i32 %15(ptr noundef nonnull %3, i64 noundef 67108864)
-  %17 = load i64, ptr %3, align 8
-  %18 = inttoptr i64 %17 to ptr
-  call void @llvm.lifetime.end.p0(ptr nonnull %3)
-  %19 = icmp eq i32 %16, 0
-  %20 = select i1 %19, ptr %18, ptr null
-  store ptr %20, ptr %7, align 8
-  br label %21
-
-21:                                               ; preds = %14, %1
-  %22 = phi ptr [ %20, %14 ], [ %8, %1 ]
-  %23 = ptrtoint ptr %22 to i64
-  %24 = getelementptr inbounds nuw i8, ptr %6, i64 16
-  %25 = load i64, ptr %24, align 8
-  %26 = add i64 %23, 255
-  %27 = add i64 %26, %25
-  %28 = and i64 %27, -256
-  %29 = sub i64 %28, %23
-  %30 = icmp eq ptr %22, null
-  %31 = icmp ugt i64 %29, 67108864
-  %32 = select i1 %30, i1 true, i1 %31
-  %33 = sub nuw nsw i64 67108864, %29
-  %34 = icmp ugt i64 %0, %33
-  %35 = select i1 %32, i1 true, i1 %34
-  br i1 %35, label %39, label %36
-
-36:                                               ; preds = %21
-  %37 = add nuw nsw i64 %29, %0
-  store i64 %37, ptr %24, align 8
-  %38 = icmp eq i64 %28, 0
-  br i1 %38, label %39, label %53
-
-39:                                               ; preds = %21, %36
-  call fastcc void @probe()
-  %40 = load i1, ptr @ready, align 4
-  br i1 %40, label %43, label %41
-
-41:                                               ; preds = %39
-  %42 = load ptr, ptr @unusable_reason, align 8
-  call fastcc void @unusable(ptr noundef nonnull @__neuro_gpu_launcher, ptr noundef %42)
-  unreachable
-
-43:                                               ; preds = %39
-  %44 = icmp eq i64 %0, 0
-  br i1 %44, label %52, label %45
-
-45:                                               ; preds = %43
+13:                                               ; preds = %9
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
   store i64 0, ptr %2, align 8
-  %46 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
-  %47 = call i32 %46(ptr noundef nonnull %2, i64 noundef %0)
-  %48 = load i64, ptr %2, align 8
+  %14 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
+  %15 = call i32 %14(ptr noundef nonnull %2, i64 noundef 67108864)
+  %16 = load i64, ptr %2, align 8
+  %17 = inttoptr i64 %16 to ptr
   call void @llvm.lifetime.end.p0(ptr nonnull %2)
-  %49 = icmp ne i32 %47, 0
-  %50 = icmp eq i64 %48, 0
-  %51 = select i1 %49, i1 true, i1 %50
-  br i1 %51, label %52, label %53
+  %18 = icmp eq i32 %15, 0
+  %19 = select i1 %18, ptr %17, ptr null
+  store ptr %19, ptr %6, align 8
+  br label %20
 
-52:                                               ; preds = %43, %45
-  call fastcc void @report(ptr noundef nonnull @ALLOCATION_FAILED, i32 noundef 76)
+20:                                               ; preds = %13, %1
+  %21 = phi ptr [ %19, %13 ], [ %7, %1 ]
+  %22 = ptrtoint ptr %21 to i64
+  %23 = getelementptr inbounds nuw i8, ptr %5, i64 16
+  %24 = load i64, ptr %23, align 8
+  %25 = add i64 %22, 255
+  %26 = add i64 %25, %24
+  %27 = and i64 %26, -256
+  %28 = sub i64 %27, %22
+  %29 = icmp eq ptr %21, null
+  %30 = icmp ugt i64 %28, 67108864
+  %31 = select i1 %29, i1 true, i1 %30
+  %32 = sub nuw nsw i64 67108864, %28
+  %33 = icmp ugt i64 %0, %32
+  %34 = select i1 %31, i1 true, i1 %33
+  br i1 %34, label %39, label %35
+
+35:                                               ; preds = %20
+  %36 = add nuw nsw i64 %28, %0
+  store i64 %36, ptr %23, align 8
+  %37 = inttoptr i64 %27 to ptr
+  %38 = icmp eq i64 %27, 0
+  br i1 %38, label %39, label %41
+
+39:                                               ; preds = %20, %35
+  %40 = call fastcc ptr @allocate_or_panic(i64 noundef %0)
+  br label %41
+
+41:                                               ; preds = %35, %39
+  %42 = phi ptr [ %40, %39 ], [ %37, %35 ]
+  ret ptr %42
+}
+
+define internal fastcc ptr @allocate_or_panic(i64 noundef %0) unnamed_addr {
+  %2 = alloca [128 x i8], align 16
+  %3 = alloca i64, align 8
+  %4 = alloca [256 x i8], align 16
+  call void @llvm.lifetime.start.p0(ptr nonnull %3)
+  store i64 0, ptr %3, align 8
+  %5 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
+  %6 = call i32 %5(ptr noundef nonnull %3, i64 noundef %0)
+  %7 = load i64, ptr %3, align 8
+  call void @llvm.lifetime.end.p0(ptr nonnull %3)
+  switch i32 %6, label %11 [
+    i32 2, label %8
+    i32 0, label %14
+  ]
+
+8:                                                ; preds = %1
+  call void @llvm.lifetime.start.p0(ptr nonnull %4)
+  %9 = load i32, ptr @current, align 4
+  %10 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %4, i64 noundef 256, ptr noundef nonnull @.str.26, i32 noundef %9, i64 noundef %0)
+  call fastcc void @report(ptr noundef %4, i32 noundef %10)
   unreachable
 
-53:                                               ; preds = %45, %36
-  %54 = phi i64 [ %48, %45 ], [ %28, %36 ]
-  %55 = inttoptr i64 %54 to ptr
-  ret ptr %55
+11:                                               ; preds = %1
+  call void @llvm.lifetime.start.p0(ptr nonnull %2)
+  %12 = call fastcc ptr @error_name(i32 noundef %6)
+  %13 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.27, ptr noundef %12)
+  call fastcc void @fail(ptr noundef nonnull %2)
+  unreachable
+
+14:                                               ; preds = %1
+  %15 = inttoptr i64 %7 to ptr
+  ret ptr %15
 }
 
 define dso_local void @_mlir_memref_to_llvm_free(ptr noundef %0) local_unnamed_addr {
@@ -880,7 +887,7 @@ define dso_local void @_mlir_memref_to_llvm_free(ptr noundef %0) local_unnamed_a
 20:                                               ; preds = %16
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
   %21 = tail call fastcc ptr @error_name(i32 noundef %18)
-  %22 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.7, ptr noundef %21)
+  %22 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.7, ptr noundef %21)
   call fastcc void @fail(ptr noundef nonnull %2)
   unreachable
 
@@ -930,107 +937,92 @@ define dso_local void @__neuro_device_check(i32 noundef %0) local_unnamed_addr {
 12:                                               ; preds = %6
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
   %13 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 256, ptr noundef nonnull @.str.9, i32 noundef %0, i32 noundef %8)
-  call fastcc void @report(ptr noundef nonnull %2, i32 noundef %13)
+  call fastcc void @report(ptr noundef %2, i32 noundef %13)
   unreachable
 }
 
 define dso_local ptr @__neuro_device_alloc(i64 noundef %0, i32 noundef %1) local_unnamed_addr {
-  %3 = alloca [128 x i8], align 16
-  %4 = alloca i64, align 8
-  %5 = alloca i64, align 8
+  %3 = alloca i64, align 8
   tail call fastcc void @probe()
-  %6 = load i1, ptr @ready, align 4
-  br i1 %6, label %9, label %7
+  %4 = load i1, ptr @ready, align 4
+  br i1 %4, label %7, label %5
+
+5:                                                ; preds = %2
+  %6 = load ptr, ptr @unusable_reason, align 8
+  tail call fastcc void @unusable(ptr noundef nonnull @TRANSFER, ptr noundef %6)
+  unreachable
 
 7:                                                ; preds = %2
-  %8 = load ptr, ptr @unusable_reason, align 8
-  tail call fastcc void @unusable(ptr noundef nonnull @TRANSFER, ptr noundef %8)
-  unreachable
+  %8 = icmp ne i32 %1, 0
+  %9 = load i32, ptr @current, align 4
+  %10 = icmp eq i32 %9, 0
+  %11 = select i1 %8, i1 %10, i1 false
+  br i1 %11, label %14, label %12
 
-9:                                                ; preds = %2
-  %10 = icmp ne i32 %1, 0
-  %11 = load i32, ptr @current, align 4
-  %12 = icmp eq i32 %11, 0
-  %13 = select i1 %10, i1 %12, i1 false
-  br i1 %13, label %16, label %14
+12:                                               ; preds = %7
+  %13 = tail call i64 @llvm.umax.i64(i64 %0, i64 1)
+  br label %47
 
-14:                                               ; preds = %9
+14:                                               ; preds = %7
   %15 = tail call i64 @llvm.umax.i64(i64 %0, i64 1)
-  br label %48
+  %16 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 8), align 8
+  %17 = icmp eq ptr %16, null
+  br i1 %17, label %18, label %29
 
-16:                                               ; preds = %9
-  %17 = tail call i64 @llvm.umax.i64(i64 %0, i64 1)
-  %18 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 8), align 8
-  %19 = icmp eq ptr %18, null
-  br i1 %19, label %20, label %31
-
-20:                                               ; preds = %16
+18:                                               ; preds = %14
   tail call fastcc void @probe()
-  %21 = load i1, ptr @ready, align 4
-  br i1 %21, label %24, label %22
+  %19 = load i1, ptr @ready, align 4
+  br i1 %19, label %22, label %20
 
-22:                                               ; preds = %20
-  %23 = load ptr, ptr @unusable_reason, align 8
-  tail call fastcc void @unusable(ptr noundef nonnull @__neuro_gpu_launcher, ptr noundef %23)
+20:                                               ; preds = %18
+  %21 = load ptr, ptr @unusable_reason, align 8
+  tail call fastcc void @unusable(ptr noundef nonnull @__neuro_gpu_launcher, ptr noundef %21)
   unreachable
 
-24:                                               ; preds = %20
-  call void @llvm.lifetime.start.p0(ptr nonnull %5)
-  store i64 0, ptr %5, align 8
-  %25 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
-  %26 = call i32 %25(ptr noundef nonnull %5, i64 noundef 67108864)
-  %27 = load i64, ptr %5, align 8
-  %28 = inttoptr i64 %27 to ptr
-  call void @llvm.lifetime.end.p0(ptr nonnull %5)
-  %29 = icmp eq i32 %26, 0
-  %30 = select i1 %29, ptr %28, ptr null
-  store ptr %30, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 8), align 8
-  br label %31
-
-31:                                               ; preds = %24, %16
-  %32 = phi ptr [ %30, %24 ], [ %18, %16 ]
-  %33 = ptrtoint ptr %32 to i64
-  %34 = load i64, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 16), align 16
-  %35 = add i64 %33, 255
-  %36 = add i64 %35, %34
-  %37 = and i64 %36, -256
-  %38 = sub i64 %37, %33
-  %39 = icmp eq ptr %32, null
-  %40 = icmp ugt i64 %38, 67108864
-  %41 = select i1 %39, i1 true, i1 %40
-  %42 = sub nuw nsw i64 67108864, %38
-  %43 = icmp ugt i64 %17, %42
-  %44 = select i1 %41, i1 true, i1 %43
-  br i1 %44, label %48, label %45
-
-45:                                               ; preds = %31
-  %46 = add nuw nsw i64 %38, %17
-  store i64 %46, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 16), align 16
-  %47 = icmp eq i64 %37, 0
-  br i1 %47, label %48, label %57
-
-48:                                               ; preds = %14, %31, %45
-  %49 = phi i64 [ %15, %14 ], [ %17, %31 ], [ %17, %45 ]
-  call void @llvm.lifetime.start.p0(ptr nonnull %4)
-  store i64 0, ptr %4, align 8
-  %50 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
-  %51 = call i32 %50(ptr noundef nonnull %4, i64 noundef %49)
-  %52 = load i64, ptr %4, align 8
-  call void @llvm.lifetime.end.p0(ptr nonnull %4)
-  %53 = icmp eq i32 %51, 0
-  br i1 %53, label %57, label %54
-
-54:                                               ; preds = %48
+22:                                               ; preds = %18
   call void @llvm.lifetime.start.p0(ptr nonnull %3)
-  %55 = call fastcc ptr @error_name(i32 noundef %51)
-  %56 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.10, ptr noundef %55)
-  call fastcc void @fail(ptr noundef nonnull %3)
-  unreachable
+  store i64 0, ptr %3, align 8
+  %23 = load ptr, ptr getelementptr inbounds nuw (i8, ptr @drv, i64 96), align 8
+  %24 = call i32 %23(ptr noundef nonnull %3, i64 noundef 67108864)
+  %25 = load i64, ptr %3, align 8
+  %26 = inttoptr i64 %25 to ptr
+  call void @llvm.lifetime.end.p0(ptr nonnull %3)
+  %27 = icmp eq i32 %24, 0
+  %28 = select i1 %27, ptr %26, ptr null
+  store ptr %28, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 8), align 8
+  br label %29
 
-57:                                               ; preds = %48, %45
-  %58 = phi i64 [ %37, %45 ], [ %52, %48 ]
-  %59 = inttoptr i64 %58 to ptr
-  ret ptr %59
+29:                                               ; preds = %22, %14
+  %30 = phi ptr [ %28, %22 ], [ %16, %14 ]
+  %31 = ptrtoint ptr %30 to i64
+  %32 = load i64, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 16), align 16
+  %33 = add i64 %31, 255
+  %34 = add i64 %33, %32
+  %35 = and i64 %34, -256
+  %36 = sub i64 %35, %31
+  %37 = icmp eq ptr %30, null
+  %38 = icmp ugt i64 %36, 67108864
+  %39 = select i1 %37, i1 true, i1 %38
+  %40 = sub nuw nsw i64 67108864, %36
+  %41 = icmp ugt i64 %15, %40
+  %42 = select i1 %39, i1 true, i1 %41
+  br i1 %42, label %47, label %43
+
+43:                                               ; preds = %29
+  %44 = add nuw nsw i64 %36, %15
+  store i64 %44, ptr getelementptr inbounds nuw (i8, ptr @devices, i64 16), align 16
+  %45 = inttoptr i64 %35 to ptr
+  %46 = icmp eq i64 %35, 0
+  br i1 %46, label %47, label %50
+
+47:                                               ; preds = %12, %29, %43
+  %48 = phi i64 [ %13, %12 ], [ %15, %29 ], [ %15, %43 ]
+  %49 = call fastcc ptr @allocate_or_panic(i64 noundef %48)
+  br label %50
+
+50:                                               ; preds = %43, %47
+  %51 = phi ptr [ %49, %47 ], [ %45, %43 ]
+  ret ptr %51
 }
 
 define dso_local ptr @__neuro_device_upload(ptr noundef %0, i64 noundef %1, i32 noundef %2, i32 noundef %3) local_unnamed_addr {
@@ -1056,7 +1048,7 @@ define dso_local ptr @__neuro_device_upload(ptr noundef %0, i64 noundef %1, i32 
 16:                                               ; preds = %11
   call void @llvm.lifetime.start.p0(ptr nonnull %7)
   %17 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %7, i64 noundef 256, ptr noundef nonnull @.str.9, i32 noundef %2, i32 noundef %13)
-  call fastcc void @report(ptr noundef nonnull %7, i32 noundef %17)
+  call fastcc void @report(ptr noundef %7, i32 noundef %17)
   unreachable
 
 18:                                               ; preds = %11
@@ -1073,7 +1065,7 @@ define dso_local ptr @__neuro_device_upload(ptr noundef %0, i64 noundef %1, i32 
 27:                                               ; preds = %18
   call void @llvm.lifetime.start.p0(ptr nonnull %6)
   %28 = tail call fastcc ptr @error_name(i32 noundef %25)
-  %29 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %6, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.8, ptr noundef %28)
+  %29 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %6, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.8, ptr noundef %28)
   call fastcc void @fail(ptr noundef nonnull %6)
   unreachable
 
@@ -1086,7 +1078,7 @@ define dso_local ptr @__neuro_device_upload(ptr noundef %0, i64 noundef %1, i32 
 34:                                               ; preds = %30
   call void @llvm.lifetime.start.p0(ptr nonnull %5)
   %35 = tail call fastcc ptr @error_name(i32 noundef %32)
-  %36 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.6, ptr noundef %35)
+  %36 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.6, ptr noundef %35)
   call fastcc void @fail(ptr noundef nonnull %5)
   unreachable
 
@@ -1110,7 +1102,7 @@ define dso_local void @__neuro_device_copy(ptr noundef %0, ptr noundef %1, i64 n
 14:                                               ; preds = %4
   call void @llvm.lifetime.start.p0(ptr nonnull %6)
   %15 = tail call fastcc ptr @error_name(i32 noundef %12)
-  %16 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %6, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.8, ptr noundef %15)
+  %16 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %6, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.8, ptr noundef %15)
   call fastcc void @fail(ptr noundef nonnull %6)
   unreachable
 
@@ -1123,7 +1115,7 @@ define dso_local void @__neuro_device_copy(ptr noundef %0, ptr noundef %1, i64 n
 21:                                               ; preds = %17
   call void @llvm.lifetime.start.p0(ptr nonnull %5)
   %22 = tail call fastcc ptr @error_name(i32 noundef %19)
-  %23 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.6, ptr noundef %22)
+  %23 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.6, ptr noundef %22)
   call fastcc void @fail(ptr noundef nonnull %5)
   unreachable
 
@@ -1147,7 +1139,7 @@ define dso_local ptr @__neuro_device_clone(ptr noundef %0, i64 noundef %1, i32 n
 14:                                               ; preds = %4
   call void @llvm.lifetime.start.p0(ptr nonnull %5)
   %15 = tail call fastcc ptr @error_name(i32 noundef %12)
-  %16 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.8, ptr noundef %15)
+  %16 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %5, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.8, ptr noundef %15)
   call fastcc void @fail(ptr noundef nonnull %5)
   unreachable
 
@@ -1182,7 +1174,7 @@ define dso_local void @__neuro_device_free(ptr noundef %0, i32 noundef %1) local
 21:                                               ; preds = %15
   call void @llvm.lifetime.start.p0(ptr nonnull %4)
   %22 = tail call fastcc ptr @error_name(i32 noundef %19)
-  %23 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %4, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.6, ptr noundef %22)
+  %23 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %4, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.6, ptr noundef %22)
   call fastcc void @fail(ptr noundef nonnull %4)
   unreachable
 
@@ -1195,7 +1187,7 @@ define dso_local void @__neuro_device_free(ptr noundef %0, i32 noundef %1) local
 28:                                               ; preds = %24
   call void @llvm.lifetime.start.p0(ptr nonnull %3)
   %29 = tail call fastcc ptr @error_name(i32 noundef %26)
-  %30 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.7, ptr noundef %29)
+  %30 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.7, ptr noundef %29)
   call fastcc void @fail(ptr noundef nonnull %3)
   unreachable
 
@@ -1231,7 +1223,7 @@ define dso_local ptr @__neuro_device_move(ptr noundef %0, i64 noundef %1, i32 no
 18:                                               ; preds = %13
   call void @llvm.lifetime.start.p0(ptr nonnull %9)
   %19 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %9, i64 noundef 256, ptr noundef nonnull @.str.9, i32 noundef %3, i32 noundef %15)
-  call fastcc void @report(ptr noundef nonnull %9, i32 noundef %19)
+  call fastcc void @report(ptr noundef %9, i32 noundef %19)
   unreachable
 
 20:                                               ; preds = %13
@@ -1249,7 +1241,7 @@ define dso_local ptr @__neuro_device_move(ptr noundef %0, i64 noundef %1, i32 no
 28:                                               ; preds = %22
   call void @llvm.lifetime.start.p0(ptr nonnull %8)
   %29 = tail call fastcc ptr @error_name(i32 noundef %26)
-  %30 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %8, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.6, ptr noundef %29)
+  %30 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %8, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.6, ptr noundef %29)
   call fastcc void @fail(ptr noundef nonnull %8)
   unreachable
 
@@ -1267,7 +1259,7 @@ define dso_local ptr @__neuro_device_move(ptr noundef %0, i64 noundef %1, i32 no
 40:                                               ; preds = %31
   call void @llvm.lifetime.start.p0(ptr nonnull %7)
   %41 = tail call fastcc ptr @error_name(i32 noundef %38)
-  %42 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %7, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.8, ptr noundef %41)
+  %42 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %7, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.8, ptr noundef %41)
   call fastcc void @fail(ptr noundef nonnull %7)
   unreachable
 
@@ -1280,7 +1272,7 @@ define dso_local ptr @__neuro_device_move(ptr noundef %0, i64 noundef %1, i32 no
 47:                                               ; preds = %43
   call void @llvm.lifetime.start.p0(ptr nonnull %6)
   %48 = tail call fastcc ptr @error_name(i32 noundef %45)
-  %49 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %6, i64 noundef 128, ptr noundef nonnull @.str.22, ptr noundef nonnull @.str.6, ptr noundef %48)
+  %49 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %6, i64 noundef 128, ptr noundef nonnull @.str.21, ptr noundef nonnull @.str.6, ptr noundef %48)
   call fastcc void @fail(ptr noundef nonnull %6)
   unreachable
 
@@ -1308,7 +1300,7 @@ define internal fastcc ptr @error_name(i32 noundef range(i32 1, 0) %0) unnamed_a
   %6 = load ptr, ptr %2, align 8
   %7 = icmp eq ptr %6, null
   %8 = select i1 %5, i1 true, i1 %7
-  %9 = select i1 %8, ptr @.str.21, ptr %6
+  %9 = select i1 %8, ptr @.str.20, ptr %6
   call void @llvm.lifetime.end.p0(ptr nonnull %2)
   ret ptr %9
 }
@@ -1316,8 +1308,8 @@ define internal fastcc ptr @error_name(i32 noundef range(i32 1, 0) %0) unnamed_a
 define internal fastcc void @fail(ptr noundef %0) unnamed_addr {
   %2 = alloca [256 x i8], align 16
   call void @llvm.lifetime.start.p0(ptr nonnull %2)
-  %3 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 256, ptr noundef nonnull @.str.23, ptr noundef %0)
-  call fastcc void @report(ptr noundef nonnull %2, i32 noundef %3)
+  %3 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %2, i64 noundef 256, ptr noundef nonnull @.str.22, ptr noundef %0)
+  call fastcc void @report(ptr noundef %2, i32 noundef %3)
   unreachable
 }
 
@@ -1326,8 +1318,8 @@ declare void @__neuro_gpu_panic(ptr noundef, i64 noundef) local_unnamed_addr
 define internal fastcc void @unusable(ptr noundef %0, ptr noundef %1) unnamed_addr {
   %3 = alloca [256 x i8], align 16
   call void @llvm.lifetime.start.p0(ptr nonnull %3)
-  %4 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 256, ptr noundef nonnull @.str.26, ptr noundef %0, ptr noundef %1)
-  call fastcc void @report(ptr noundef nonnull %3, i32 noundef %4)
+  %4 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef nonnull dereferenceable(1) %3, i64 noundef 256, ptr noundef nonnull @.str.25, ptr noundef %0, ptr noundef %1)
+  call fastcc void @report(ptr noundef %3, i32 noundef %4)
   unreachable
 }
 

@@ -632,6 +632,8 @@ fn build_module<'ctx>(
     codegen_ctx.store_program_arguments()?;
     codegen_ctx.finish_stdin_sync()?;
 
+    codegen_ctx.define_out_of_memory(external)?;
+
     // Drain buffered standard output on every path out of the process. Runs here because
     // only a finished module knows whether it prints at all, and because the exit paths
     // it edits (`main`'s returns, `abort`, `llvm.trap`) are all emitted by now.
@@ -650,6 +652,7 @@ fn build_module<'ctx>(
             cpu,
         )?;
     }
+    codegen_ctx.check_body_allocations()?;
     target_cpu::link_cpu_check(codegen_ctx.context, &codegen_ctx.module, cpu)?;
     // A device body brings the runtime, and so does a tensor transfer in a program with none.
     if codegen_ctx.requires_gpu_runtime() {

@@ -66,7 +66,7 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// `snprintf(buf, size, fmt, ...) -> i32`. The `(NULL, 0)` probe form gives the
     /// exact rendered length, so every helper allocates precisely once.
-    fn get_or_declare_snprintf(&self) -> FunctionValue<'ctx> {
+    pub(crate) fn get_or_declare_snprintf(&self) -> FunctionValue<'ctx> {
         let ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self.context.i32_type().fn_type(
             &[

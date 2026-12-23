@@ -17,8 +17,8 @@
 //
 // Failures end in `__neuro_gpu_panic`, which the LLVM backend defines: it prints
 // `panic: <message>` and aborts like every other runtime panic, flushing buffered
-// standard output first. Only `mgpuMemAlloc` reports failure by returning null, which
-// the device allocator turns into its own diagnostic.
+// standard output first. Only `mgpuMemAlloc` reports failure by returning null, on which
+// the device arena spills to the driver's allocator.
 //
 // The `__neuro_device_*` functions are the other client: `.to(Device::GPU(n))` and a
 // `@gpu` result left on the device. A program that transfers a tensor links this file
@@ -551,8 +551,22 @@ void mgpuMemcpy(void *dst, void *src, size_t size, gpu_stream stream) {
 // What `cuMemAlloc` and `hipMalloc` guarantee, and what a coalesced load wants.
 #define ARENA_ALIGN ((uintptr_t)256)
 
-static const char ALLOCATION_FAILED[] =
-    "device memory allocation failed: no GPU is available, or it is out of memory";
+// `CUDA_ERROR_OUT_OF_MEMORY` and `hipErrorOutOfMemory`.
+#define ERROR_OUT_OF_MEMORY 2
+
+// `size` bytes from the current device's driver, or a panic.
+static void *allocate_or_panic(uint64_t size) {
+    void *pointer = NULL;
+    gpu_result result = allocate(&pointer, size, 0);
+    if (result == ERROR_OUT_OF_MEMORY) {
+        char message[MESSAGE_CAPACITY];
+        report(message, snprintf(message, sizeof message,
+                                 "out of memory: GPU %d refused %llu bytes", current,
+                                 (unsigned long long)size));
+    }
+    check(result, NAME("cuMemAlloc", "hipMalloc"));
+    return pointer;
+}
 
 // `size` bytes from the current device's chunk, or null when they do not fit there.
 static void *arena_take(uint64_t size) {
@@ -581,13 +595,7 @@ static int in_arena(int device, void *pointer) {
 
 void *_mlir_memref_to_llvm_alloc(uint64_t size) {
     void *buffer = arena_take(size);
-    if (buffer == NULL) {
-        buffer = mgpuMemAlloc(size, NULL, 0);
-    }
-    if (buffer == NULL) {
-        report(ALLOCATION_FAILED, sizeof ALLOCATION_FAILED - 1);
-    }
-    return buffer;
+    return buffer != NULL ? buffer : allocate_or_panic(size);
 }
 
 // Nothing for a buffer in the chunk, which a mark restore reclaims, nor for null, the
@@ -635,8 +643,7 @@ void *__neuro_device_alloc(uint64_t size, int32_t pooled) {
         return pointer;
     }
     // A tensor with a zero extent still gets an address of its own.
-    check(allocate(&pointer, size == 0 ? 1 : size, 0), NAME("cuMemAlloc", "hipMalloc"));
-    return pointer;
+    return allocate_or_panic(size == 0 ? 1 : size);
 }
 
 // Waits for the copy: the caller releases the host buffer next.

@@ -3,7 +3,6 @@
 // internals. Integration-level behaviour lives in the neuroc suite.
 
 use super::*;
-use crate::codegen::context::ALIGNED_ALLOC_FN;
 use crate::type_mapping::TypeMapper;
 
 /// Parse and lower `source` to typed HIR for the backend smoke tests. Mirrors the
@@ -279,12 +278,8 @@ fn a_handle_carries_a_control_block_inside_its_own_allocation() {
     );
     // One `malloc` for handle plus control block, one over-aligned allocation for the
     // elements. The reservation added neither.
-    assert_eq!(body.matches("call ptr @malloc(").count(), 1);
-    assert_eq!(
-        body.matches(&format!("call ptr @{ALIGNED_ALLOC_FN}("))
-            .count(),
-        1
-    );
+    assert_eq!(body.matches("call ptr @__neuro_alloc(").count(), 1);
+    assert_eq!(body.matches("call ptr @__neuro_aligned_alloc(").count(), 1);
 }
 
 /// The element buffer comes from the over-aligned allocator at DLPack's 64-byte
@@ -302,7 +297,7 @@ fn a_tensor_buffer_meets_the_dlpack_alignment() {
     let body = function_body(&ir, "main");
     // 24 bytes of elements round up to one whole alignment unit, so both arguments
     // are 64 here whichever way round the platform takes them.
-    assert!(body.contains(&format!("call ptr @{ALIGNED_ALLOC_FN}(i64 64, i64 64)")));
+    assert!(body.contains("call ptr @__neuro_aligned_alloc(i64 64, i64 64)"));
     assert!(
         body.contains("i64 24)"),
         "six f32 elements are 24 bytes to copy"
@@ -324,10 +319,10 @@ fn the_over_aligned_allocator_is_called_in_its_platforms_argument_order() {
     let body = function_body(&ir, "main");
     let expected = if cfg!(target_os = "windows") {
         // `_aligned_malloc(size, alignment)`
-        "call ptr @_aligned_malloc(i64 256, i64 64)"
+        "call ptr @__neuro_aligned_alloc(i64 256, i64 64)"
     } else {
         // `aligned_alloc(alignment, size)`
-        "call ptr @aligned_alloc(i64 64, i64 256)"
+        "call ptr @__neuro_aligned_alloc(i64 64, i64 256)"
     };
     assert!(body.contains(expected), "expected {expected} in:\n{body}");
 }
@@ -595,7 +590,7 @@ fn a_helper_first_reached_inside_a_pool_stays_on_the_heap() {
     let ir = module_ir(source, OptimizationLevelSetting::O0);
     let helper = function_body(&ir, "__neuro_fmt_flt");
     assert!(!helper.contains("@__neuro_arena_alloc("), "{helper}");
-    assert!(helper.contains("@malloc("), "{helper}");
+    assert!(helper.contains("@__neuro_alloc("), "{helper}");
     let body = function_body(&ir, "main");
     assert!(body.contains("@__neuro_arena_alloc("), "{body}");
 }
@@ -672,7 +667,7 @@ fn an_allocation_outside_a_pool_stays_on_the_heap() {
     "#;
     let ir = module_ir(source, OptimizationLevelSetting::O0);
     let body = function_body(&ir, "main");
-    assert!(body.contains("call ptr @malloc("));
+    assert!(body.contains("call ptr @__neuro_alloc("));
     assert!(!body.contains("__neuro_arena"));
 }
 
@@ -702,7 +697,7 @@ fn a_store_that_outlives_the_pool_bypasses_the_arena() {
         .find("call ptr @__neuro_arena_alloc(")
         .expect("the block's own binding keeps the bump path");
     let heap = body[arena..]
-        .find("call ptr @malloc(")
+        .find("call ptr @__neuro_alloc(")
         .expect("the binding that outlives the block is routed to libc");
     assert!(
         heap > 0,
@@ -732,7 +727,7 @@ fn a_store_into_a_field_of_an_outliving_binding_is_routed_too() {
     let ir = module_ir(source, OptimizationLevelSetting::O0);
     let body = function_body(&ir, "main");
     assert!(
-        body.contains("call ptr @malloc("),
+        body.contains("call ptr @__neuro_alloc("),
         "a field of an outliving binding is not the arena's, in:\n{body}"
     );
 }
@@ -828,8 +823,7 @@ fn a_tensor_compound_assignment_allocates_nothing() {
     let body = function_body(&ir, "neuro.fn.step");
     // One allocation for `zeros()`, and none for either update.
     assert_eq!(
-        body.matches(&format!("call ptr @{ALIGNED_ALLOC_FN}"))
-            .count(),
+        body.matches("call ptr @__neuro_aligned_alloc").count(),
         1,
         "only the construction allocates:\n{body}"
     );
@@ -1702,7 +1696,7 @@ fn a_tensor_literal_lowers_to_a_flat_row_major_buffer() {
     );
     let body = function_body(&ir, "main");
     assert!(
-        body.contains("call ptr @malloc(") && body.contains("@memcpy"),
+        body.contains("call ptr @__neuro_alloc(") && body.contains("@memcpy"),
         "the buffer is allocated and copied into, not held as a value:\n{body}"
     );
 }
@@ -1787,7 +1781,7 @@ fn a_tensor_clone_duplicates_the_allocation() {
     // and whose elements the runtime copies on the GPU.
     let device_form = usize::from(!cfg!(target_os = "windows"));
     assert_eq!(
-        body.matches("call ptr @malloc(").count(),
+        body.matches("call ptr @__neuro_alloc(").count(),
         2 + device_form,
         "the clone allocates a buffer of its own:\n{body}"
     );
@@ -2512,7 +2506,8 @@ fn a_closure_environment_is_counted_on_the_heap() {
     let ir = module_ir(source, OptimizationLevelSetting::O0);
     let maker = function_body(&ir, "neuro.fn.make_adder");
     assert!(
-        maker.contains("call ptr @malloc") && maker.contains("store i64 1, ptr %closure.count"),
+        maker.contains("call ptr @__neuro_alloc")
+            && maker.contains("store i64 1, ptr %closure.count"),
         "the environment is allocated with a count of one:\n{maker}"
     );
     let main = function_body(&ir, "main");

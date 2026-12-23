@@ -137,11 +137,11 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// The allocator the code being emitted right now must call for a plain buffer:
-    /// the arena inside a `pool` body, libc `malloc` outside one. Same signature
+    /// the arena inside a `pool` body, the heap outside one. Same signature
     /// either way, so a call site needs no branch of its own.
     pub(crate) fn alloc_fn(&self) -> CodegenResult<FunctionValue<'ctx>> {
         if !self.allocating_in_pool_body() {
-            return Ok(self.get_or_declare_malloc());
+            return self.heap_alloc_fn();
         }
         self.get_or_build_arena_alloc()
     }
@@ -150,7 +150,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// take the host libc's argument order, which `codegen/dlpack.rs` builds.
     pub(crate) fn aligned_alloc_fn(&self) -> CodegenResult<FunctionValue<'ctx>> {
         if !self.allocating_in_pool_body() {
-            return Ok(self.get_or_declare_aligned_alloc());
+            return self.heap_aligned_alloc_fn();
         }
         self.get_or_build_arena_aligned_alloc()
     }
@@ -214,7 +214,7 @@ impl<'ctx> CodegenContext<'ctx> {
         );
         let alloc = match in_arena {
             true => self.get_or_build_arena_alloc()?,
-            false => self.get_or_declare_malloc(),
+            false => self.heap_alloc_fn()?,
         };
         let owns = self.get_or_build_arena_owns()?;
         self.detached(|| {
@@ -261,7 +261,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 .build_call(realloc, &[ptr.into(), new.into()], "grow.libc")?
                 .try_as_basic_value()
                 .basic()
-                .ok_or_else(|| CodegenError::InternalError("realloc returned void".into()))?;
+                .ok_or_else(|| CodegenError::InternalError("realloc returned void".into()))?
+                .into_pointer_value();
+            self.check_allocated(function, moved, new)?;
             self.builder.build_return(Some(&moved))?;
 
             // In place: `ptr` ends at the bump pointer of the current chunk, so nothing was
@@ -340,7 +342,8 @@ impl<'ctx> CodegenContext<'ctx> {
                 .build_call(memcpy, &[block.into(), ptr.into(), bytes.into()], "")?;
             self.builder.build_return(Some(&block))?;
 
-            // A fresh buffer has nothing to copy, and a failed one nothing to copy into.
+            // A fresh buffer has nothing to copy, and a zero-byte one, which may be null, nothing
+            // to copy into.
             self.builder.position_at_end(bare);
             self.builder.build_return(Some(&block))?;
             Ok(())
@@ -598,7 +601,7 @@ impl<'ctx> CodegenContext<'ctx> {
         self.detached(|| {
             let size = self.param(function, 0)?.into_int_value();
             let align = i64_type.const_int(ARENA_MIN_ALIGN, false);
-            let fallback = self.get_or_declare_malloc();
+            let fallback = self.heap_alloc_fn()?;
             self.build_bump_body(function, size, align, fallback, &[size.into()])
         })?;
         Ok(function)
@@ -625,7 +628,7 @@ impl<'ctx> CodegenContext<'ctx> {
             } else {
                 (first, second)
             };
-            let fallback = self.get_or_declare_aligned_alloc();
+            let fallback = self.heap_aligned_alloc_fn()?;
             self.build_bump_body(
                 function,
                 size,

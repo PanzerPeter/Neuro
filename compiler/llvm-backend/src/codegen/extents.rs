@@ -103,9 +103,9 @@ impl<'ctx> CodegenContext<'ctx> {
         let elem_bytes = i64_type.const_int(self.type_mapper.tensor_element_bytes(element)?, false);
         let mut count = i64_type.const_int(1, false);
         for extent in &extents {
-            count = self.checked_mul(count, *extent, offset)?;
+            count = self.checked_size_mul(count, *extent, SIZE_OVERFLOW, offset)?;
         }
-        let bytes = self.checked_mul(count, elem_bytes, offset)?;
+        let bytes = self.checked_size_mul(count, elem_bytes, SIZE_OVERFLOW, offset)?;
         let limit = i64_type.const_int(u64::MAX - (DLPACK_DATA_ALIGN - 1), false);
         let fits =
             self.builder
@@ -114,18 +114,20 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(ElementRun { count, bytes })
     }
 
-    /// `lhs * rhs` as an unsigned `i64`, trapping at `offset` when the product does not fit.
-    fn checked_mul(
+    /// `lhs * rhs` as an unsigned `i64`, panicking with `message` at `offset` when the product
+    /// does not fit.
+    pub(crate) fn checked_size_mul(
         &mut self,
         lhs: IntValue<'ctx>,
         rhs: IntValue<'ctx>,
+        message: &str,
         offset: usize,
     ) -> CodegenResult<IntValue<'ctx>> {
         let (product, overflowed) = self.emit_with_overflow("llvm.umul.with.overflow", lhs, rhs)?;
         let fits = self
             .builder
             .build_not(overflowed, "tensor.size.no_overflow")?;
-        self.codegen_guard_or_panic(fits, SIZE_OVERFLOW, offset)?;
+        self.codegen_guard_or_panic(fits, message, offset)?;
         Ok(product)
     }
 
@@ -300,7 +302,6 @@ mod tests {
     };
     use shared_types::{Literal, Span};
 
-    use crate::codegen::context::ALIGNED_ALLOC_FN;
     use crate::tests::source_map;
     use crate::{BodyMemory, ExternalBodies, GpuVendor, OptimizationLevelSetting, build_module};
 
@@ -444,16 +445,16 @@ mod tests {
         assert!(ir.contains("tensor size overflows"), "{ir}");
 
         // Two `i64`s per axis, extents then strides, in one block of its own.
-        position(body, "call ptr @malloc(i64 32)");
+        position(body, "call ptr @__neuro_alloc(i64 32)");
         // The static stride of axis 0 is the fixed extent of axis 1, and axis 1's is 1.
         position(body, "store i64 4, ptr %dlpack.shape.slot");
         position(body, "store i64 1, ptr %dlpack.shape.slot");
         // The element run is multiplied out at run time, and the padded length is what the
         // over-aligned allocator is given, in its platform's argument order.
         let allocation = if cfg!(target_os = "windows") {
-            "call ptr @_aligned_malloc(i64 %tensor.padded, i64 64)"
+            "call ptr @__neuro_aligned_alloc(i64 %tensor.padded, i64 64)"
         } else {
-            "call ptr @aligned_alloc(i64 64, i64 %tensor.padded"
+            "call ptr @__neuro_aligned_alloc(i64 64, i64 %tensor.padded"
         };
         position(body, allocation);
 
@@ -545,7 +546,7 @@ mod tests {
         );
         let body = definition(&ir, "neuro.fn.zeros");
         assert!(
-            body.contains(&format!("call ptr @{ALIGNED_ALLOC_FN}(i64 64, i64 64)")),
+            body.contains("call ptr @__neuro_aligned_alloc(i64 64, i64 64)"),
             "{body}"
         );
         assert!(body.contains("store i64 24, ptr %dlpack.field"), "{body}");
@@ -554,7 +555,7 @@ mod tests {
             "a static size has no trap:\n{body}"
         );
         assert!(
-            !body.contains("call ptr @malloc(i64 16)") && !body.contains("dlpack.shape"),
+            !body.contains("call ptr @__neuro_alloc(i64 16)") && !body.contains("dlpack.shape"),
             "{body}"
         );
     }
@@ -613,7 +614,7 @@ mod tests {
         );
         let body = definition(&ir, "neuro.fn.widen");
         // One axis, so two `i64`s.
-        position(body, "call ptr @malloc(i64 16)");
+        position(body, "call ptr @__neuro_alloc(i64 16)");
         position(body, "store i64 6, ptr %dlpack.shape.slot");
         // The receiver was static, so it owned no block to free.
         assert!(
@@ -839,7 +840,7 @@ mod tests {
         let call = position(body, "call void @ext_dyn(");
         assert!(body[..call].contains("dlpack.axis"), "{body}");
         // The result is allocated from the operand's own axis-0 extent.
-        position(body, &format!("@{ALIGNED_ALLOC_FN}("));
+        position(body, "@__neuro_aligned_alloc(");
         assert!(body[..call].contains("tensor.padded"), "{body}");
     }
 

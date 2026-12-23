@@ -291,17 +291,16 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// Build a `Vec` header over a buffer allocated for `capacity` elements of
-    /// `element_ty`, for `Vec::with_capacity(n)`.
+    /// `element_ty`, for `Vec::with_capacity(n)` written at `offset`.
     pub(super) fn vec_header_with_capacity(
         &mut self,
         element_ty: &Type,
         capacity: IntValue<'ctx>,
+        offset: usize,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let elem_llvm = self.collection_value_type(element_ty)?;
         let stride = self.size_of_type(elem_llvm)?;
-        let bytes = self
-            .builder
-            .build_int_mul(capacity, stride, "vec.cap.bytes")?;
+        let bytes = self.checked_size_mul(capacity, stride, "capacity overflows", offset)?;
         // In a `pool` body the arena's, like any allocation written there: a value that
         // outlives the block is built with the arena switched off. Growth takes a buffer
         // of either kind, and whatever a zero-byte request returns, the release accepts.

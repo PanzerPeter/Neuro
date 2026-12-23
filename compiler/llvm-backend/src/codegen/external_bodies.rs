@@ -620,6 +620,7 @@ pub(crate) fn link_external_bodies<'ctx>(
             .map_err(|e| {
                 CodegenError::LlvmError(format!("failed to optimize external bodies: {e}"))
             })?;
+        super::allocation::set_body_allocations_apart(&parsed);
     }
     module
         .link_in_module(parsed)
@@ -1044,7 +1045,7 @@ mod tests {
             );
         }
         assert!(
-            ir.contains("device memory allocation failed"),
+            ir.contains("out of memory: GPU %d refused %llu bytes"),
             "an allocation that fails must abort rather than hand a kernel null:\n{ir}"
         );
     }

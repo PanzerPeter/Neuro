@@ -11,6 +11,10 @@ means.
 
 ## [Unreleased]
 
+---
+
+## [6.5.4] - 2026-12-23
+
 ### Changed
 
 - The roadmap in the README runs interop and deployment (Python modules, `extern func`) as Phase 7,
@@ -20,8 +24,13 @@ means.
 
 - The README and the CLI guide no longer imply that `@gpu` has run on AMD hardware. AMD kernels
   compile and link, and no AMD GPU has run one yet.
-- A program that asks for more memory than the system grants crashes instead of panicking. This is
-  now recorded as BUG-190 in `docs/BUGS.md`.
+- A program that asks for more memory than the system grants panics with the byte count
+  (`panic: out of memory: the system refused 1600000000000000 bytes`) instead of writing through a
+  null pointer. This covers tensors, collections, strings, closures, `pool` blocks and the scratch
+  memory of a sort. A GPU that refuses a request is reported the same way, by number (BUG-190).
+- `Vec::with_capacity(n)` panics with `capacity overflows` when the byte count of `n` elements does
+  not fit in 64 bits. The count used to wrap, and the program then wrote past a small buffer
+  (BUG-190).
 
 ---
 

@@ -39,6 +39,9 @@ and `is_io_builtin` duplicate names `semantic-analysis` knows, to keep the slice
   `bind_name` / `restore_bindings` impose scope on them. `codegen_var_decl` binds the name only after
   the initializer is read and disowned, or `val x = x` would disown nothing. The LLVM verifier cannot
   see a mistake here.
+- **Heap memory comes from `heap_alloc_fn` / `heap_aligned_alloc_fn`** (`allocation.rs`), which panic on a
+  refused request. libc's own declarations are for the arena's chunks, which can fall back. Multiply a byte
+  count out with `checked_size_mul` when the program chose a factor: a wrapped count is granted.
 - A `BuilderError` is always an internal error (`CodegenError::LlvmError`), never the program's fault.
 - `-O` picks both the `TargetMachine` level and the IR pass pipeline. The first runs no IR passes, so
   both are needed.
@@ -52,10 +55,12 @@ The order in `build_module` is load-bearing:
 2. **Vtables**, then **bodies**, then derivative homes and the test entry.
 3. **Pruning** of unused library functions, then `store_program_arguments` and `finish_stdin_sync`,
    which ask what the pruned module still uses.
-4. **The stdout drain** (`finalize_stdout_buffer`): only a finished module knows whether it prints and
+4. **The out-of-memory panic** (`define_out_of_memory`), first because the drain is placed inside it.
+5. **The stdout drain** (`finalize_stdout_buffer`): only a finished module knows whether it prints and
    where it exits.
-5. **External bodies**, linked against the declarations their wrappers made.
-6. **Runtimes**, each only when used, then the soft-float builtins, before `verify`.
+6. **External bodies**, linked against the declarations their wrappers made. Each host body's `malloc` is
+   then pointed at the checked allocator, after its own optimization, which has to see `malloc`.
+7. **Runtimes**, each only when used, then the soft-float builtins, before `verify`.
 
 `__neuro_derivative_home_N` is filled late for the same reason: only a finished module knows whether
 it can reach a GPU.
@@ -187,7 +192,7 @@ A tensor value is a pointer to a `DLManagedTensorVersioned`, so an FFI boundary 
 `&Tensor` is the address of a cell holding the handle.
 
 - The structure and Neuro's control block (byte length, `grad`, `hessian`, shape block) share one
-  `malloc`; the elements are a second, 64-byte-aligned one. The aligned allocator differs per platform
+  allocation; the elements are a second, 64-byte-aligned one. The aligned allocator differs per platform
   (`ALIGNED_ALLOC_FN` / `ALIGNED_FREE_FN`), and on Windows crossing the two corrupts the heap.
 - The control block is reached at its fixed offset, **never through `manager_ctx`**: a foreign handle
   carries its producer's context there.
@@ -258,7 +263,7 @@ never go through `snprintf`; floats try the renderer first.
 
 ## Closures and dynamic dispatch
 - A closure is `{ fn_ptr, env_ptr }`, and a null environment has no captures. The environment is always
-  `malloc`ed, never in the arena, since it may outlive a `pool`. It holds a reference count, its release
+  on the heap, never in the arena, since it may outlive a `pool`. It holds a reference count, its release
   function and an ownership flag per owning position, so a body that moves a capture out leaves the
   release the rest.
 - **Function values are copied, not moved.** `mark_moved_for_drop` takes a count for a type that

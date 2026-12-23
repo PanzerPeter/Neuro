@@ -64,7 +64,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let element_ty = collection_arg(vectors::collection_args(ty)?, 0)?;
         let raw = self.codegen_expr(capacity)?.into_int_value();
         let count = self.widen_collection_index(raw, &Type::from_hir(&capacity.ty))?;
-        self.vec_header_with_capacity(&element_ty, count)
+        self.vec_header_with_capacity(&element_ty, count, capacity.span.start)
     }
 
     /// Dispatch a method call on a collection receiver.
