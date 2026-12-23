@@ -109,6 +109,7 @@ tensors/gradient_function_value.nr    74
 tensors/gradient_traversal.nr         6
 tensors/hessian_recursion.nr          113
 tensors/gradient_methods.nr           18
+tensors/gradient_control_flow.nr      25
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
 tensors/tensor_join.nr                55
@@ -221,6 +222,7 @@ integration/training/frozen_features.nr             23
 integration/training/gradient_loss.nr               45
 integration/training/logistic_fit.nr                6
 integration/training/growth_newton.nr               10
+integration/training/guarded_descent.nr             58
 integration/training/ridge_objective.nr             23
 integration/training/robust_fit.nr                  23
 integration/training/run_journal.nr                 5

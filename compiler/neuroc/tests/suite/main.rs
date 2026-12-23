@@ -81,6 +81,7 @@ mod gpu_amd;
 mod gpu_attribute;
 mod gpu_fallback;
 mod gradient_control;
+mod gradient_control_flow;
 mod gradient_slot;
 mod half_precision;
 mod held_borrows;

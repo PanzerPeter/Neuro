@@ -370,21 +370,38 @@ func loss(w: &mut Tensor<f32, [2]>, flag: bool) -> Tensor<f32, []> {
     );
 }
 
+/// Every exit is a flag the generated loops and branches carry, so the derivative of a body
+/// that leaves early leaves only where it returns its bundle.
 #[test]
-fn a_break_is_refused_at_the_statement() {
-    refusal_at(
+fn an_exit_of_a_loop_or_the_body_is_a_flag() {
+    let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {
     mut acc = w * 1.0
-    while true {
+    mut i = 0
+    loop {
+        i += 1
+        if i == n { continue }
         acc = &acc * w
-        break
+        if acc.sum() > 100.0 { return Tensor::scalar(acc.sum()) }
+        if i > 9 { break }
     }
-    return Tensor::scalar(acc.sum())
+    return Tensor::scalar(acc.sum() * 2.0)
 }
 "#,
-        "break",
+    );
+    let reverse = item_function(&program, "__loss__rev");
+    let stmts = all_stmts(&reverse.body);
+    let returns = stmts
+        .iter()
+        .filter(|stmt| matches!(stmt, HirStmt::Return { .. }))
+        .count();
+    assert!(returns <= 1, "{returns} returns");
+    assert!(
+        !stmts
+            .iter()
+            .any(|stmt| matches!(stmt, HirStmt::Continue { .. }))
     );
 }
 
@@ -420,8 +437,8 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 #[test]
-fn a_for_over_a_collection_is_refused_at_the_statement() {
-    refusal_at(
+fn a_for_over_a_collection_is_a_counted_loop_over_its_positions() {
+    let program = lower(
         r#"
 @grad
 func loss(w: &mut Tensor<f32, [2]>, scales: [f32; 2]) -> Tensor<f32, []> {
@@ -432,25 +449,12 @@ func loss(w: &mut Tensor<f32, [2]>, scales: [f32; 2]) -> Tensor<f32, []> {
     return Tensor::scalar(acc.sum())
 }
 "#,
-        "for scale",
     );
-}
-
-#[test]
-fn a_return_inside_a_loop_is_refused_at_the_return() {
-    refusal_at(
-        r#"
-@grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    mut acc = w * 1.0
-    while acc.sum() < 10.0 {
-        return Tensor::scalar(acc.sum())
-    }
-    return Tensor::scalar(acc.sum())
-}
-"#,
-        "return Tensor::scalar(acc.sum())
-    }",
+    let reverse = item_function(&program, "__loss__rev");
+    assert!(
+        !all_stmts(&reverse.body)
+            .iter()
+            .any(|stmt| matches!(stmt, HirStmt::ForEach { .. }))
     );
 }
 
@@ -485,17 +489,20 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 #[test]
-fn a_slice_at_a_computed_position_is_refused_at_the_slice() {
-    refusal_at(
-        r#"
-@grad
-func loss(w: &mut Tensor<f32, [2, 2]>, row: i64) -> Tensor<f32, []> {
+fn a_slice_at_a_computed_position_is_refused_only_under_order_two() {
+    let source = |order: &str| {
+        format!(
+            r#"
+@grad{order}
+func loss(w: &mut Tensor<f32, [2, 2]>, row: i64) -> Tensor<f32, []> {{
     val picked = w[row, ..]
     return Tensor::scalar(picked.sum())
-}
-"#,
-        "w[row, ..]",
-    );
+}}
+"#
+        )
+    };
+    let _ = lower(&source(""));
+    refusal_at(&source("(order: 2)"), "w[row, ..]");
 }
 
 #[test]
@@ -730,24 +737,25 @@ fn a_backward_on_a_method_call_runs_the_derivative_method() {
     );
 }
 
-/// A field whose value is neither a number nor a tensor has no copy the replay can take.
+/// A slot holds a value it owns, and a collection has none the derivative could start from.
 #[test]
-fn a_field_holding_a_string_is_refused() {
+fn a_collection_carried_out_of_a_branch_is_refused() {
     let error = lowering_error(
         r#"
-struct Named { label: string }
+struct Named { a: Vec<f32>, b: Vec<f32>, label: string }
 
 impl Named {
     @grad
     func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-        val label = self.label
-        return Tensor::scalar(w.sum())
+        val label = &self.label
+        val held = if label.len() > 2 { &self.a } else { &self.b }
+        return Tensor::scalar(w.sum() * held[0])
     }
 }
 "#,
     );
     assert!(
-        matches!(error, LoweringError::NotDifferentiable { ref construct, .. } if construct.contains("field")),
+        matches!(error, LoweringError::NotDifferentiable { ref construct, .. } if construct.contains("carried out")),
         "got {error:?}"
     );
 }
@@ -1009,9 +1017,11 @@ fn a_backward_writes_a_field_paths_gradient_into_the_receivers_field() {
     );
 }
 
+/// A listed element read at a run-time position is found by comparing the position, so its
+/// gradient is not lost to a plain read of the array.
 #[test]
-fn an_array_element_at_a_computed_position_is_refused_at_the_position() {
-    refusal_at(
+fn a_listed_array_element_at_a_computed_position_is_a_branch() {
+    let program = lower(
         r#"
 struct Net { export heads: [Tensor<f32, [2]>; 2] }
 
@@ -1022,7 +1032,60 @@ impl Net {
     }
 }
 "#,
-        "at]",
+    );
+    let bodies = program.items.iter().filter_map(|item| match item {
+        HirItem::Impl(block) => block.methods.iter().find(|m| m.name.ends_with("rev")),
+        _ => None,
+    });
+    assert!(
+        bodies
+            .flat_map(|method| all_stmts(&method.body))
+            .any(|stmt| matches!(stmt, HirStmt::If { .. }))
+    );
+}
+
+#[test]
+fn a_write_to_an_array_element_at_a_computed_position_is_refused() {
+    refusal_at(
+        r#"
+@grad
+func loss(w: &mut Tensor<f32, [2]>, at: i32) -> Tensor<f32, []> {
+    mut xs = [w[0], w[1]]
+    xs[at] = 1.0
+    return Tensor::scalar(xs[0])
+}
+"#,
+        "xs[at] = 1.0",
+    );
+}
+
+#[test]
+fn the_rest_of_a_slice_pattern_is_refused() {
+    refusal_at(
+        r#"
+@grad
+func loss(w: &mut Tensor<f32, [2]>, xs: &[f32]) -> Tensor<f32, []> {
+    return Tensor::scalar(match xs { [first, ..rest] => w[0] * first * rest[0], _ => w[1] })
+}
+"#,
+        "match xs",
+    );
+}
+
+#[test]
+fn an_outside_enum_with_a_payload_is_refused_when_a_branch_carries_it() {
+    refusal_at(
+        r#"
+enum Step { Scale(f32), Stop }
+
+@grad
+func loss(w: &mut Tensor<f32, [2]>, first: Step) -> Tensor<f32, []> {
+    mut step = first
+    if w[0] > 0.0 { step = Step::Stop }
+    return Tensor::scalar(match step { Step::Scale(k) => w[0] * k, Step::Stop => w[1] })
+}
+"#,
+        "if w[0]",
     );
 }
 

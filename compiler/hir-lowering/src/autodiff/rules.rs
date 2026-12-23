@@ -207,7 +207,18 @@ pub(super) fn propagate(
             Ok(())
         }
         Op::Slice {
-            object, sources, ..
+            object,
+            axes,
+            sources: None,
+        } if is_active(object) => {
+            let contribution = em.scatter_slice(adjoint, axes, object.value_ty())?;
+            adjoints.add(object, contribution);
+            Ok(())
+        }
+        Op::Slice {
+            object,
+            sources: Some(sources),
+            ..
         } if is_active(object) => {
             for (offset, source) in sources.iter().enumerate() {
                 let element = em.element(adjoint, offset)?;

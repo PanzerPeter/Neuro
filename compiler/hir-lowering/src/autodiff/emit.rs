@@ -15,7 +15,7 @@ use shared_types::{Literal, Span};
 
 use super::callee;
 use super::tape::{CLONE_METHOD, Lambda, Leaf};
-use crate::LoweringError;
+use crate::{LoweringError, is_full_float, is_integer};
 
 /// The prefix of a reverse-pass temporary, distinct from the tape's own entries.
 const TEMP_PREFIX: &str = "__ad_t";
@@ -25,12 +25,13 @@ const TEMP_PREFIX: &str = "__ad_t";
 pub(super) fn operand(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf {
         Leaf::Const(expr) => expr.clone(),
-        Leaf::Struct { .. } => built_struct(leaf, span),
+        Leaf::Built { .. } => built(leaf, span),
         // No rule reads a function value (a call through one names its target, and a slot
         // refuses one), so this only keeps the match total. It names the target.
         Leaf::Function { target, ty, .. } => {
             HirExpr::new(HirExprKind::Variable(target.clone()), ty.clone(), span)
         }
+        Leaf::Unset => never(span),
         Leaf::Var { name, ty } => {
             let read = HirExpr::new(HirExprKind::Variable(name.clone()), ty.clone(), span);
             if !matches!(ty, HirType::Tensor { .. }) {
@@ -56,57 +57,99 @@ pub(super) fn operand(leaf: &Leaf, span: Span) -> HirExpr {
 pub(super) fn operand_owned(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf {
         Leaf::Const(expr) => expr.clone(),
-        Leaf::Struct { .. } => built_struct(leaf, span),
+        Leaf::Built { .. } => built(leaf, span),
         Leaf::Function { target, ty, .. } => {
             HirExpr::new(HirExprKind::Variable(target.clone()), ty.clone(), span)
         }
+        Leaf::Unset => never(span),
         Leaf::Var { name, ty } => {
             HirExpr::new(HirExprKind::Variable(name.clone()), ty.clone(), span)
         }
     }
 }
 
-/// A struct value the body built, as a fresh literal: each tensor field a copy of its tape
-/// value, which the derivative reads again after the struct is gone, and each other field
-/// read as it is.
-fn built_struct(leaf: &Leaf, span: Span) -> HirExpr {
-    let field = |leaf: &Leaf| match leaf {
-        Leaf::Struct { .. } => built_struct(leaf, span),
-        _ if matches!(leaf.value_ty(), HirType::Tensor { .. }) => {
-            let ty = leaf.value_ty().clone();
-            let method = HirExpr::new(
-                HirExprKind::FieldAccess {
-                    object: Box::new(operand_owned(leaf, span)),
-                    field: CLONE_METHOD.to_string(),
-                },
-                ty.clone(),
-                span,
-            );
-            let call = HirExprKind::Call {
-                callee: Box::new(method),
-                args: Vec::new(),
-            };
-            HirExpr::new(call, ty, span)
+/// An expression no path evaluates, standing for a value no path set.
+fn never(span: Span) -> HirExpr {
+    let kind = HirExprKind::Block { stmts: Vec::new() };
+    HirExpr::new(kind, HirType::Void, span)
+}
+
+/// An aggregate the body built, as a fresh literal: each tensor or string in it a copy of
+/// its tape value, which the derivative reads again after the aggregate is gone, and each
+/// other part read as it is.
+fn built(leaf: &Leaf, span: Span) -> HirExpr {
+    let Leaf::Built { parts, ty } = leaf else {
+        return operand_owned(leaf, span);
+    };
+    let part = |leaf: &Leaf| match leaf {
+        Leaf::Built { .. } => built(leaf, span),
+        _ if matches!(leaf.ty(), HirType::Tensor { .. } | HirType::String)
+            || matches!(leaf.value_ty(), HirType::Tensor { .. }) =>
+        {
+            cloned(leaf, span)
         }
         _ => operand_owned(leaf, span),
     };
-    let (Leaf::Struct { fields, ty }, HirType::Struct(name)) = (leaf, leaf.ty()) else {
-        return operand_owned(leaf, span);
-    };
-    let fields = fields
-        .iter()
-        .map(|(name, value)| HirFieldInit {
+    let values = || parts.iter().map(|(_, value)| part(value)).collect();
+    let kind = match ty {
+        HirType::Struct(name) => HirExprKind::StructLiteral {
             name: name.clone(),
-            value: Box::new(field(value)),
-            span,
-        })
-        .collect();
-    let kind = HirExprKind::StructLiteral {
-        name: name.clone(),
-        fields,
-        base: None,
+            fields: parts
+                .iter()
+                .map(|(name, value)| HirFieldInit {
+                    name: name.clone(),
+                    value: Box::new(part(value)),
+                    span,
+                })
+                .collect(),
+            base: None,
+        },
+        HirType::Tuple(_) => HirExprKind::TupleLiteral { elements: values() },
+        _ => HirExprKind::ArrayLiteral { elements: values() },
     };
     HirExpr::new(kind, ty.clone(), span)
+}
+
+/// `leaf.clone()`, a fresh owned copy of a tensor or a string.
+fn cloned(leaf: &Leaf, span: Span) -> HirExpr {
+    let read = operand_owned(leaf, span);
+    let ty = leaf.value_ty().clone();
+    // A string literal may be typed as a borrow, and what holds this copy owns it.
+    if let HirExprKind::Literal(_) = read.kind {
+        return HirExpr::new(read.kind, ty, span);
+    }
+    let method = HirExprKind::FieldAccess {
+        object: Box::new(read),
+        field: CLONE_METHOD.to_string(),
+    };
+    let call = HirExprKind::Call {
+        callee: Box::new(HirExpr::new(method, ty.clone(), span)),
+        args: Vec::new(),
+    };
+    HirExpr::new(call, ty, span)
+}
+
+/// The zero of `ty`: the placeholder a slot starts from and the adjoint of a value
+/// nothing reached.
+pub(super) fn zero(ty: &HirType, span: Span) -> Result<HirExpr, LoweringError> {
+    let literal =
+        |value: Literal, ty: &HirType| HirExpr::new(HirExprKind::Literal(value), ty.clone(), span);
+    let value = match ty {
+        HirType::Tensor { element, .. } => {
+            let kind = HirExprKind::TensorFill {
+                value: Box::new(zero(element, span)?),
+                dims: Vec::new(),
+            };
+            return Ok(HirExpr::new(kind, ty.clone(), span));
+        }
+        HirType::F16 | HirType::BF16 | HirType::F32 | HirType::F64 => Literal::Float(0.0, None),
+        HirType::Bool => Literal::Boolean(false),
+        HirType::Char => Literal::Char('\0'),
+        HirType::String => Literal::String(String::new()),
+        ty if is_integer(ty) => Literal::Integer(0, None),
+        _ => return Err(malformed("a zero of a type no slot holds")),
+    };
+    Ok(literal(value, ty))
 }
 
 /// A call of the generated function `function` on `inputs`, each passed as
@@ -319,39 +362,43 @@ impl Emitter {
     /// about to change: a tensor is copied, a scalar read, a constant kept as written.
     pub(super) fn snapshot(&mut self, leaf: &Leaf) -> Result<Leaf, LoweringError> {
         match leaf {
-            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Struct { .. } => Ok(leaf.clone()),
-            Leaf::Var { .. } if tensor_parts(leaf.ty()).is_some() => self.copy(leaf),
+            Leaf::Var { .. }
+                if tensor_parts(leaf.ty()).is_some() && is_full_float(element_type(leaf.ty())) =>
+            {
+                self.copy(leaf)
+            }
+            Leaf::Var { .. } | Leaf::Const(_)
+                if matches!(leaf.value_ty(), HirType::Tensor { .. } | HirType::String)
+                    && !matches!(
+                        leaf,
+                        Leaf::Const(HirExpr {
+                            kind: HirExprKind::TensorFill { .. },
+                            ..
+                        })
+                    ) =>
+            {
+                let copy = cloned(leaf, self.span);
+                Ok(self.bind(copy.kind, copy.ty))
+            }
+            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Built { .. } | Leaf::Unset => {
+                Ok(leaf.clone())
+            }
             Leaf::Var { name, ty } => {
                 let read = HirExprKind::Variable(name.clone());
-                Ok(self.bind(read, ty.clone()))
+                let HirType::Reference { inner, .. } = ty else {
+                    return Ok(self.bind(read, ty.clone()));
+                };
+                // A slot owns the number a borrow lends, as it owns a tensor.
+                let kind = HirExprKind::Deref {
+                    operand: Box::new(HirExpr::new(read, ty.clone(), self.span)),
+                };
+                Ok(self.bind(kind, (**inner).clone()))
             }
         }
     }
 
-    /// The zero of `ty`: the placeholder a slot starts from and the adjoint of a value
-    /// nothing reached.
     pub(super) fn zero(&self, ty: &HirType) -> Result<HirExpr, LoweringError> {
-        let literal = |value: Literal, ty: &HirType| {
-            HirExpr::new(HirExprKind::Literal(value), ty.clone(), self.span)
-        };
-        let kind = match ty {
-            HirType::Tensor { element, .. } => HirExprKind::TensorFill {
-                value: Box::new(literal(Literal::Float(0.0, None), element)),
-                dims: Vec::new(),
-            },
-            HirType::F32 | HirType::F64 => return Ok(literal(Literal::Float(0.0, None), ty)),
-            HirType::Bool => return Ok(literal(Literal::Boolean(false), ty)),
-            HirType::I8
-            | HirType::I16
-            | HirType::I32
-            | HirType::I64
-            | HirType::U8
-            | HirType::U16
-            | HirType::U32
-            | HirType::U64 => return Ok(literal(Literal::Integer(0, None), ty)),
-            _ => return Err(malformed("a zero of a type no slot holds")),
-        };
-        Ok(HirExpr::new(kind, ty.clone(), self.span))
+        zero(ty, self.span)
     }
 
     /// An iteration counter's value `value`.
@@ -636,6 +683,98 @@ impl Emitter {
             value: operand(value, self.span),
             span: self.span,
         });
+        Ok(Leaf::Var {
+            name,
+            ty: ty.clone(),
+        })
+    }
+
+    /// A zero tensor of type `ty` holding `value` where a read along `axes` took it from:
+    /// the adjoint of a slice at a position known only at run time.
+    // ponytail: a whole zero tensor per slice, as PyTorch's `select` backward builds, so a
+    // loop over a tensor's rows costs O(rows) full tensors; adding into the running adjoint in
+    // place is the upgrade.
+    pub(super) fn scatter_slice(
+        &mut self,
+        value: &Leaf,
+        axes: &[HirTensorAxis],
+        ty: &HirType,
+    ) -> Result<Leaf, LoweringError> {
+        let (element, _) =
+            tensor_parts(ty).ok_or_else(|| malformed("a slice write into a non-tensor"))?;
+        let span = self.span;
+        let name = self.fresh();
+        let zero = self.zero(ty)?;
+        self.declare_mut(name.clone(), zero);
+        let whole = |value: usize| {
+            let literal = Literal::Integer(value as i128, None);
+            HirExpr::new(HirExprKind::Literal(literal), HirType::U64, span)
+        };
+        let combine = |op: BinaryOp, left: HirExpr, right: HirExpr| {
+            let kind = HirExprKind::Binary {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            };
+            HirExpr::new(kind, HirType::U64, span)
+        };
+        let mut loops = Vec::new();
+        let mut target = Vec::with_capacity(axes.len());
+        let mut source = Vec::new();
+        for axis in axes {
+            let HirTensorAxis::Range {
+                start,
+                end,
+                reversed,
+                step,
+            } = axis
+            else {
+                target.push(axis.clone());
+                continue;
+            };
+            let counter = self.fresh();
+            let at = HirExpr::new(HirExprKind::Variable(counter.clone()), HirType::U64, span);
+            loops.push((counter, (end - start).div_ceil(*step)));
+            source.push(HirTensorAxis::Position(at.clone()));
+            let walked = combine(BinaryOp::Multiply, at, whole(*step));
+            target.push(HirTensorAxis::Position(if *reversed {
+                combine(BinaryOp::Subtract, whole(end.saturating_sub(1)), walked)
+            } else {
+                combine(BinaryOp::Add, whole(*start), walked)
+            }));
+        }
+        let read = HirExprKind::TensorIndex {
+            object: self.read(value),
+            axes: source,
+        };
+        let mut body = vec![HirStmt::Assign {
+            place: HirPlace::TensorIndex {
+                object: Box::new(HirExpr::new(
+                    HirExprKind::Variable(name.clone()),
+                    ty.clone(),
+                    span,
+                )),
+                axes: target,
+                ty: element.clone(),
+            },
+            value: HirExpr::new(read, element.clone(), span),
+            span,
+        }];
+        for (iterator, count) in loops.into_iter().rev() {
+            body = vec![HirStmt::ForRange {
+                label: None,
+                index: None,
+                iterator,
+                start: whole(0),
+                end: whole(count),
+                inclusive: false,
+                reversed: false,
+                step: None,
+                body,
+                span,
+            }];
+        }
+        self.stmts.extend(body);
         Ok(Leaf::Var {
             name,
             ty: ty.clone(),

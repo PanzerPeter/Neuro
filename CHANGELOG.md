@@ -13,6 +13,29 @@ means.
 
 ---
 
+## [6.6.0] - 2026-12-23
+
+### Added
+
+- Every control-flow form works in a `@grad` body and in the functions it calls: `match`, `val ... else`,
+  `if val`, `while val`, `??`, `?`, `loop` with or without a `break` value, `break` and `continue` with
+  labels, and `return` anywhere. `panic`, `unreachable` and `assert` work there too.
+- `for` in a `@grad` body walks arrays, slices, `Vec`s, maps, tensors and iterators, adapters included.
+  A gradient goes back to the element, the row or the listed layer it came from, so
+  `for layer in &self.layers` trains every layer that `wrt:` names.
+- A `@grad` body may build tuples, arrays, enums, strings and integer tensors, use `..base` in a struct
+  literal, assign to a field, call `&mut self` methods on a local struct, and change any of these in a
+  branch or a loop.
+- A slice of a tensor, or an element of an array, at a position computed at run time is differentiated.
+  Under `order: 2` such a read of a differentiated tensor is still refused.
+
+### Fixed
+
+- Two bindings that held the same value before a loop in a `@grad` body and parted inside it
+  (`x = y`, then `y = y * 2.0`) shared one value, so both the loss and the gradient were wrong.
+
+---
+
 ## [6.5.4] - 2026-12-23
 
 ### Changed

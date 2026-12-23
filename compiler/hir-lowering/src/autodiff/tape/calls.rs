@@ -15,11 +15,13 @@ use crate::autodiff::RECEIVER;
 use crate::autodiff::callee::{self, passed_type};
 use crate::autodiff::emit::{self, tensor_parts};
 
-use super::leaf::{clone_call, is_copied_field, receiver_path};
-use super::positions::{coordinates, is_float_valued};
+use super::leaf::{
+    clone_call, is_aggregate, is_copied_field, is_place_type, local_root, place_of, receiver_path,
+};
+use super::positions::{coordinates, integer_leaf, is_float_valued, is_scalar};
 use super::{
-    ArmBody, CLONE_METHOD, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS,
-    METHOD_SEPARATOR, Op, RUN_TIME_TARGET, Traversal,
+    CLONE_METHOD, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, METHOD_SEPARATOR, Op,
+    RUN_TIME_TARGET, Traversal,
 };
 
 /// What a recursive call passing a struct that holds a `wrt:` field is refused as. Such a
@@ -27,6 +29,20 @@ use super::{
 /// inlining cannot unfold recursion.
 const RECURSION_THROUGH_WRT: &str =
     "a recursive call passing a struct that holds a `wrt:` field; pass the field's tensor instead";
+
+/// The builtins that stop the program, `assert` only when its condition is false.
+const FAILURES: [&str; 3] = ["panic", "unreachable", ASSERT];
+const ASSERT: &str = "assert";
+
+/// The method borrowing part of a sequence or a string, whose argument is a range.
+const SLICE_METHOD: &str = "slice";
+
+/// The prelude-private steps of a walk over a map: how many slots there are, whether a
+/// hashed one holds an entry, and a borrow of its key or value.
+pub(super) const SLOT_COUNT: &str = "__slot_count";
+pub(super) const SLOT_LIVE: &str = "__slot_live";
+pub(super) const KEY_AT: &str = "__key_at";
+pub(super) const VALUE_AT: &str = "__value_at";
 
 /// A generated closure's element parameters, `__ad_element0` and `__ad_element1`.
 const ELEMENT_PREFIX: &str = "__ad_element";
@@ -41,12 +57,21 @@ impl<'f> Linearizer<'f> {
         &mut self,
         callee: &HirExpr,
         args: &[HirExpr],
-        span: Span,
+        expr: &HirExpr,
     ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
         let target = match &callee.kind {
+            HirExprKind::Variable(name)
+                if FAILURES.contains(&name.as_str())
+                    && self.functions.callee(name).is_none()
+                    && !self.aliases.contains_key(name)
+                    && !self.params.contains_key(name) =>
+            {
+                return self.failure(name, args, expr);
+            }
             HirExprKind::Variable(_) | HirExprKind::Closure { .. } => self.leaf(callee)?,
             HirExprKind::FieldAccess { object, field } => {
-                return self.method_call(object, field, args, span);
+                return self.method_call(object, field, args, expr);
             }
             HirExprKind::Path { type_name, member } => {
                 let key = format!("{type_name}{METHOD_SEPARATOR}{member}");
@@ -93,8 +118,9 @@ impl<'f> Linearizer<'f> {
         object: &HirExpr,
         method: &str,
         args: &[HirExpr],
-        span: Span,
+        expr: &HirExpr,
     ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
         let owner = match object.ty.referent() {
             HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. } => {
                 Some(name)
@@ -109,14 +135,176 @@ impl<'f> Linearizer<'f> {
             {
                 return self.leaf(object);
             }
-            return Err(self.refuse("a call to a builtin method", span));
+            return self.builtin_method(object, method, args, expr);
         };
+        let receiver = self.leaf(object)?;
         let mut leaves = Vec::with_capacity(args.len() + 1);
-        leaves.push(self.leaf(object)?);
+        leaves.push(receiver);
         for arg in args {
             leaves.push(self.leaf(arg)?);
         }
+        if self.writes_receiver(&key, object) {
+            let (value, receiver) = self.inline_body(&key, Vec::new(), leaves, true, span)?;
+            if let Some(receiver) = receiver {
+                self.write(object, receiver, span)?;
+            }
+            return Ok(value);
+        }
         self.chain(&key, Vec::new(), leaves, span)
+    }
+
+    /// Whether the method `key` takes `&mut self` and `object` is a local aggregate of the
+    /// body. Its body then runs on the binding's value, and what it leaves there is written
+    /// back, since the borrow is exclusive for the call. Any other receiver belongs to the
+    /// caller, and a write to it is refused where it is made.
+    fn writes_receiver(&self, key: &str, object: &HirExpr) -> bool {
+        let mutable = self
+            .functions
+            .callee(key)
+            .and_then(|callee| callee.params.first())
+            .is_some_and(|param| {
+                param.name == RECEIVER
+                    && matches!(param.ty, HirType::Reference { mutable: true, .. })
+            });
+        mutable
+            && is_aggregate(object.ty.referent())
+            && local_root(object).is_some_and(|name| self.aliases.contains_key(name))
+    }
+
+    /// A call that stops the program: `panic`, `unreachable`, or an `assert` that fails. It
+    /// runs where the primal runs it, and what follows a panic belongs to no path.
+    fn failure(
+        &mut self,
+        name: &str,
+        args: &[HirExpr],
+        expr: &HirExpr,
+    ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
+        let mut operands = Vec::with_capacity(args.len());
+        for arg in args {
+            let leaf = self.leaf(arg)?;
+            operands.push(emit::operand(&leaf, arg.span));
+        }
+        let HirExprKind::Call { callee, .. } = &expr.kind else {
+            return Err(self.malformed("a panic that is not a call"));
+        };
+        let kind = HirExprKind::Call {
+            callee: callee.clone(),
+            args: operands,
+        };
+        let call = HirExpr::new(kind, HirType::Void, span);
+        let _ = self.push(&HirType::Void, span, Op::Constant(call));
+        if name != ASSERT {
+            self.leave(0, false, span);
+        }
+        Ok(Leaf::Unset)
+    }
+
+    /// The number of elements of the sequence, or bytes of the string, `value` stands for.
+    pub(super) fn length(&mut self, value: &Leaf, span: Span) -> Result<Leaf, LoweringError> {
+        if let HirType::Array { size, .. } = value.value_ty() {
+            return Ok(integer_leaf(*size as i128, &HirType::U64, span));
+        }
+        let Some(place) = place_of(value, span) else {
+            return Err(self.malformed("the length of a value with no place"));
+        };
+        let call = builtin_call(place, "len", Vec::new(), &HirType::U64, span);
+        Ok(self.push(&HirType::U64, span, Op::Constant(call)))
+    }
+
+    /// `object.method(args)` for a method the compiler provides, or a call of the function
+    /// the field `method` holds. A builtin is run as written, and only one that changes
+    /// nothing and gives a value with no derivative: on a number, `bool` or `char` receiver
+    /// any that gives such a value, on a sequence or a string those that only read it.
+    fn builtin_method(
+        &mut self,
+        object: &HirExpr,
+        method: &str,
+        args: &[HirExpr],
+        expr: &HirExpr,
+    ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
+        let mut receiver = self.leaf(object)?;
+        if let Leaf::Built { parts, .. } = &receiver
+            && let Some((
+                _,
+                Leaf::Function {
+                    target, captures, ..
+                },
+            )) = parts.iter().find(|(name, _)| name == method)
+        {
+            let (target, captures) = (target.clone(), captures.clone());
+            let mut leaves = Vec::with_capacity(args.len());
+            for arg in args {
+                leaves.push(self.leaf(arg)?);
+            }
+            return self.chain(&target, captures, leaves, span);
+        }
+        // Part of a sequence, string or map of the caller's, borrowed where it lives.
+        let view = [SLICE_METHOD, KEY_AT, VALUE_AT].contains(&method)
+            && matches!(expr.ty, HirType::Reference { .. });
+        let constant = view || (is_scalar(&expr.ty) && !is_float_valued(&expr.ty));
+        let reads = match receiver.value_ty() {
+            HirType::Array { .. } | HirType::Slice(_) | HirType::Collection { .. } => {
+                view || ["len", "is_empty", SLOT_COUNT, SLOT_LIVE].contains(&method)
+            }
+            HirType::String => true,
+            ty => is_copied_field(ty),
+        };
+        if !(constant && reads) {
+            return Err(self.refuse("a call to a builtin method", span));
+        }
+        if let (HirType::Array { .. }, "len") = (receiver.value_ty(), method) {
+            return self.length(&receiver, span);
+        }
+        // A sequence the body built lives nowhere until something borrows it.
+        if let Leaf::Built { ty, .. } = &receiver
+            && is_rebuilt(&receiver)
+            && !self.holds_active(&receiver)
+        {
+            let whole = Op::Constant(emit::operand(&receiver, span));
+            receiver = self.push(&ty.clone(), span, whole);
+        }
+        let mut operands = Vec::with_capacity(args.len());
+        for arg in args {
+            operands.push(match &arg.kind {
+                HirExprKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } => {
+                    let kind = HirExprKind::Range {
+                        start: Box::new(self.copied_operand(start)?),
+                        end: Box::new(self.copied_operand(end)?),
+                        inclusive: *inclusive,
+                    };
+                    HirExpr::new(kind, arg.ty.clone(), arg.span)
+                }
+                _ => self.copied_operand(arg)?,
+            });
+        }
+        let Some(place) = place_of(&receiver, span) else {
+            return Err(self.refuse("a call to a builtin method", span));
+        };
+        let call = builtin_call(place, method, operands, &expr.ty, span);
+        Ok(self.push(&expr.ty, span, Op::Constant(call)))
+    }
+
+    /// Whether a derivative reaches any part of `leaf`.
+    fn holds_active(&self, leaf: &Leaf) -> bool {
+        match leaf {
+            Leaf::Built { parts, .. } => parts.iter().any(|(_, part)| self.holds_active(part)),
+            _ => self.is_active(leaf),
+        }
+    }
+
+    /// `arg` as an operand of a builtin run as written: a number, `bool` or `char`.
+    fn copied_operand(&mut self, arg: &HirExpr) -> Result<HirExpr, LoweringError> {
+        let leaf = self.leaf(arg)?;
+        if !is_copied_field(leaf.ty()) {
+            return Err(self.refuse("a call to a builtin method", arg.span));
+        }
+        Ok(emit::operand(&leaf, arg.span))
     }
 
     /// A call of `target` on `args` chained to the callee's own derivative: the forward
@@ -218,7 +406,7 @@ impl<'f> Linearizer<'f> {
     /// Whether `input` is a struct or array holding a `wrt:` field: the receiver, or a place
     /// under it on a listed path. A generated function would take it as a constant, so a
     /// call passing it is inlined, where every read of the field is the field's own borrow.
-    fn reaches_wrt(&self, input: &Leaf) -> bool {
+    pub(super) fn reaches_wrt(&self, input: &Leaf) -> bool {
         if self.wrt.is_empty() {
             return false;
         }
@@ -226,7 +414,7 @@ impl<'f> Linearizer<'f> {
             Leaf::Var { name, .. } => name == RECEIVER,
             Leaf::Const(place) => receiver_path(place)
                 .is_some_and(|path| self.wrt.iter().any(|(listed, _)| listed.starts_with(&path))),
-            Leaf::Struct { .. } | Leaf::Function { .. } => false,
+            Leaf::Built { .. } | Leaf::Function { .. } | Leaf::Unset => false,
         }
     }
 
@@ -251,8 +439,20 @@ impl<'f> Linearizer<'f> {
         let mut operands = Vec::with_capacity(args.len());
         for (param, arg) in function.params.iter().zip(args) {
             let leaf = self.leaf(arg)?;
+            if !is_rebuilt(&leaf) {
+                return Err(self.refuse(
+                    "an argument a `@no_grad` call takes that holds an enum or a function the body built",
+                    arg.span,
+                ));
+            }
             let read = emit::operand_owned(&leaf, arg.span);
             let operand = match &param.ty {
+                HirType::Reference { inner, .. }
+                    if matches!(**inner, HirType::Slice(_))
+                        && !matches!(leaf.value_ty(), HirType::Slice(_)) =>
+                {
+                    slice_view(read, &param.ty)
+                }
                 HirType::Tensor { .. } => clone_call(read, &param.ty),
                 HirType::Reference { mutable: false, .. }
                     if !matches!(leaf.ty(), HirType::Reference { .. }) =>
@@ -273,7 +473,7 @@ impl<'f> Linearizer<'f> {
                     );
                 }
                 // A struct the body built is a fresh literal already.
-                _ if matches!(leaf, Leaf::Struct { .. }) => read,
+                _ if matches!(leaf, Leaf::Built { .. }) => read,
                 other => match self.copied(read, other) {
                     Some(copy) => copy,
                     None => {
@@ -355,6 +555,20 @@ impl<'f> Linearizer<'f> {
         args: Vec<Leaf>,
         span: Span,
     ) -> Result<Leaf, LoweringError> {
+        self.inline_body(target, captures, args, false, span)
+            .map(|(value, _)| value)
+    }
+
+    /// [`Self::inline`]. With `writes`, the body may write its first parameter, and what it
+    /// leaves there is given back beside the result.
+    fn inline_body(
+        &mut self,
+        target: &str,
+        captures: Vec<(String, Leaf)>,
+        args: Vec<Leaf>,
+        writes: bool,
+        span: Span,
+    ) -> Result<(Leaf, Option<Leaf>), LoweringError> {
         let Some(callee) = self.functions.callee(target) else {
             return Err(self.malformed("a function value names no function"));
         };
@@ -368,7 +582,8 @@ impl<'f> Linearizer<'f> {
         if self.inlining.contains(&callee.name) {
             return Err(self.refuse("a recursive call", span));
         }
-        if *callee.return_type == HirType::Void {
+        let valued = *callee.return_type != HirType::Void;
+        if !valued && !writes {
             return Err(self.refuse("a call to a function that returns nothing", span));
         }
         if callee.params.len() != args.len() || callee.captures.len() != captures.len() {
@@ -378,31 +593,46 @@ impl<'f> Linearizer<'f> {
         for (param, arg) in callee.params.iter().zip(args) {
             let _ = params.insert(param.name.clone(), arg);
         }
-        let aliases = std::mem::take(&mut self.aliases);
+        let mut written = HashMap::new();
+        let receiver = callee.params.first().filter(|_| writes);
+        if let Some(receiver) = receiver
+            && let Some(value) = params.remove(&receiver.name)
+        {
+            let _ = written.insert(receiver.name.clone(), value);
+        }
+        let aliases = std::mem::replace(&mut self.aliases, written);
         let params = std::mem::replace(&mut self.params, params);
         let scopes = std::mem::take(&mut self.scopes);
         self.inlining.push(callee.name);
-        let value = self.body_value(callee.body, callee.return_type);
+        let value = self.body_value(callee.body, valued);
         let _ = self.inlining.pop();
-        self.aliases = aliases;
+        let mut left = std::mem::replace(&mut self.aliases, aliases);
         self.params = params;
         self.scopes = scopes;
-        value
+        let value = value?;
+        if valued && value.is_none() {
+            return Err(self.malformed("a call whose callee returns no value"));
+        }
+        let receiver = receiver.and_then(|receiver| left.remove(&receiver.name));
+        Ok((value.unwrap_or(Leaf::Unset), receiver))
     }
 
-    /// A block's value: its statements in a scope of their own, then its tail.
+    /// A block: its statements in a scope of their own, then its tail when it is `valued`.
     pub(super) fn block_value(
         &mut self,
         stmts: &[HirStmt],
-        ty: &HirType,
-    ) -> Result<Leaf, LoweringError> {
+        valued: bool,
+    ) -> Result<Option<Leaf>, LoweringError> {
         let before = self.aliases.clone();
-        let inner = self.scoped(&before, &mut |this: &mut Self| this.arm(stmts, Some(ty)))?;
+        let inner = self.scoped(&before, &mut |this: &mut Self| this.arm(stmts, valued))?;
         self.nodes.extend(inner.nodes);
         self.aliases = inner.exit;
-        inner
-            .value
-            .ok_or_else(|| self.malformed("a block value has no tail"))
+        if let Some(HirStmt::Expr(HirExpr { span, .. })) = stmts.last() {
+            self.guard(*span);
+        } else if let Some(stmt) = stmts.last() {
+            self.guard(super::positions::stmt_span(stmt));
+        }
+        Ok(inner.value)
     }
 
     /// `.map(f)`, `.zip(other, f)` or `.reduce(init, f)`. A `.map` or `.zip` is one
@@ -554,9 +784,7 @@ impl<'f> Linearizer<'f> {
             // A place is rooted at a binding the closure does not capture, so the closure
             // captures a borrow of it.
             let borrowed_place = match leaf {
-                Leaf::Const(place)
-                    if matches!(place.ty, HirType::Struct(_) | HirType::Array { .. }) =>
-                {
+                Leaf::Const(place) if is_place_type(&place.ty) => {
                     Some(self.borrow_of(place.clone()))
                 }
                 _ => None,
@@ -568,7 +796,7 @@ impl<'f> Linearizer<'f> {
             };
             // An owned aggregate is borrowed, as a closure written in the body would.
             let (ty, borrowed) = match ty {
-                HirType::Tensor { .. } | HirType::Struct(_) | HirType::Array { .. } => {
+                ty if is_place_type(ty) || matches!(ty, HirType::Tensor { .. }) => {
                     let reference = HirType::Reference {
                         inner: Box::new(ty.clone()),
                         mutable: true,
@@ -749,20 +977,65 @@ impl<'f> Linearizer<'f> {
         right: &HirExpr,
         expr: &HirExpr,
     ) -> Result<Leaf, LoweringError> {
-        let condition = self.leaf(left)?;
-        let decided = Leaf::Const(HirExpr::new(
-            HirExprKind::Literal(Literal::Boolean(op == BinaryOp::Or)),
-            HirType::Bool,
-            expr.span,
-        ));
-        let mut evaluate = |this: &mut Self| this.leaf(right).map(Some);
-        let mut known = |_: &mut Self| Ok(Some(decided.clone()));
-        let arms: [ArmBody<'_, 'f>; 2] = if op == BinaryOp::And {
-            [&mut evaluate, &mut known]
-        } else {
-            [&mut known, &mut evaluate]
-        };
-        let value = self.fork(condition, Some(&expr.ty), arms, expr.span)?;
-        value.ok_or_else(|| self.malformed("a short-circuit operator has no value"))
+        let first = self.leaf(left)?;
+        let mut second = |this: &mut Self| this.leaf(right);
+        match op {
+            BinaryOp::And => self.both(first, &mut second, expr.span),
+            _ => self.either(first, &mut second, expr.span),
+        }
+    }
+}
+
+/// `object.method(args)` as every backend spells a builtin method call.
+pub(super) fn builtin_call(
+    object: HirExpr,
+    method: &str,
+    args: Vec<HirExpr>,
+    ty: &HirType,
+    span: Span,
+) -> HirExpr {
+    let callee = HirExprKind::FieldAccess {
+        object: Box::new(object),
+        field: method.to_string(),
+    };
+    let kind = HirExprKind::Call {
+        callee: Box::new(HirExpr::new(callee, ty.clone(), span)),
+        args,
+    };
+    HirExpr::new(kind, ty.clone(), span)
+}
+
+/// The array or `Vec` at `read` as the slice borrow `ty`.
+fn slice_view(read: HirExpr, ty: &HirType) -> HirExpr {
+    let span = read.span;
+    let borrow = match read.ty {
+        HirType::Reference { .. } => read,
+        _ => {
+            let reference = HirType::Reference {
+                inner: Box::new(read.ty.clone()),
+                mutable: false,
+            };
+            let kind = HirExprKind::Reference {
+                operand: Box::new(read),
+                mutable: false,
+            };
+            HirExpr::new(kind, reference, span)
+        }
+    };
+    let kind = HirExprKind::SliceCoerce {
+        value: Box::new(borrow),
+    };
+    HirExpr::new(kind, ty.clone(), span)
+}
+
+/// Whether the derivative can write `leaf` as an expression again. A built enum's variant
+/// may be known only at run time, and a function value has no storage to read.
+fn is_rebuilt(leaf: &Leaf) -> bool {
+    match leaf {
+        Leaf::Built { parts, ty } => {
+            !matches!(ty, HirType::Enum(_)) && parts.iter().all(|(_, part)| is_rebuilt(part))
+        }
+        Leaf::Function { .. } | Leaf::Unset => false,
+        Leaf::Var { .. } | Leaf::Const(_) => true,
     }
 }

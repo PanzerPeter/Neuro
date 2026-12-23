@@ -1628,6 +1628,110 @@ func item_read(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         (0.75, -1.25),
         lambda a, b: (3.0 * a * a + b * b, 2.0 * a * b),
     ),
+    TensorCase(
+        # Every exit: `continue`, a labeled `break` out of two loops and a `return` from the
+        # middle of a third. The product is w0 * w1^2 before the last loop squares it.
+        "loop_exits",
+        """
+func squared_past(x: f32, limit: f32) -> f32 {
+    mut y = x
+    loop {
+        if y * y > limit { return y * x }
+        y = y * 1.5
+    }
+}
+
+@grad
+func loop_exits(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut t = w[0]
+    'outer: for i in 0..4 {
+        if i == 1 { continue }
+        for j in 0..4 {
+            if j == 1 { continue 'outer }
+            if i == 3 { break 'outer }
+            t = t * w[1]
+        }
+    }
+    return Tensor::scalar(squared_past(t, 0.5))
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: (2.0 * a * b**4, 4.0 * a * a * b**3),
+    ),
+    TensorCase(
+        # A `match` over an enum the loop walks, and one whose payload carries the tensor
+        # from an iteration to the next: ((2 w)^2 + 1) * w.
+        "matched_layers",
+        """
+enum MatchedLayer { Scale(f32), Square, Shift { by: f32 } }
+enum MatchedState { Ready(Tensor<f32, [2]>), Done(Tensor<f32, [2]>) }
+
+@grad
+func matched_layers(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val layers = [MatchedLayer::Scale(2.0), MatchedLayer::Square, MatchedLayer::Shift { by: 1.0 }]
+    mut state = MatchedState::Ready(w * 1.0)
+    for i in 0..4 {
+        val MatchedState::Ready(x) = state else { break }
+        if i == 3 {
+            state = MatchedState::Done(&x * w)
+            continue
+        }
+        state = MatchedState::Ready(match &layers[i] {
+            MatchedLayer::Scale(k) => &x * k,
+            MatchedLayer::Square => &x * &x,
+            MatchedLayer::Shift { by } => &x + by
+        })
+    }
+    return Tensor::scalar(match state {
+        MatchedState::Done(x) => x.sum(),
+        MatchedState::Ready(_) => 0.0
+    })
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: (12.0 * a * a + 1.0, 12.0 * b * b + 1.0),
+    ),
+    TensorCase(
+        # `for` over a tensor's rows, and over the elements of each: the adjoint of a row is
+        # a scatter back into the matrix. The loss is the sum of squares weighted by row.
+        "row_loop",
+        """
+@grad
+func row_loop(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    mut t = 0.0f32
+    for (i, row) in w.enumerate() {
+        for x in row { t += x * x * (i as f32 + 1.0) }
+        t += row.sum()
+    }
+    return Tensor::scalar(t)
+}
+""",
+        (2, 2),
+        (0.75, -1.25, 0.5, 2.0),
+        lambda a, b, c, d: (2 * a + 1, 2 * b + 1, 4 * c + 1, 4 * d + 1),
+    ),
+    TensorCase(
+        # Two names for one value before the loop part inside it: x ends one step behind y.
+        "parting_names",
+        """
+@grad
+func parting_names(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val s = w[0] * w[1]
+    mut x = s
+    mut y = s
+    for i in 0..3 {
+        x = y
+        y = y * w[0]
+    }
+    return Tensor::scalar(x)
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: (3.0 * a * a * b, a**3),
+    ),
 ]
 
 

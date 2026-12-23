@@ -248,8 +248,8 @@ Derivation runs after every function, instance and closure is lowered, since a b
 them. A generic template is derived per instance. A method's reverse joins the same `impl` as
 `__method__rev`. User names cannot contain `__`, so generated ones never clash.
 
-**Pipeline.** `tape/` flattens a body into one-operation entries and marks activity, keeping `if` as
-a `Branch` and `while` as a `Loop`. `sweep.rs` replays it forward and sweeps it in reverse. `rules.rs`
+**Pipeline.** `tape/` flattens a body into one-operation entries and marks activity. Every branch is a
+`Branch`, every loop a `Loop`, and nothing on the tape jumps. `sweep.rs` replays it forward and sweeps it in reverse. `rules.rs`
 holds each adjoint. `emit.rs` binds every expression to a fresh `val`, so no nested owned temporary
 exists. `callee.rs` handles calls.
 
@@ -258,8 +258,23 @@ exists. `callee.rs` handles calls.
   borrowed value is copied wherever an owner is needed (`store`, `owned`).
 - The only consuming nodes emitted are shape casts, on an adjoint nothing else reads or on a copy. An
   adjoint handed to two owners is copied first (`Adjoints::owners`).
-- A reassigned binding is versioned. One that leaves an arm or a loop goes through a `Slot`. A slot
-  refuses a function value (`RUN_TIME_TARGET`) and a built struct.
+- A reassigned binding is versioned. One that leaves an arm or a loop goes through a `Slot`, which owns
+  its value: a borrow of a number or a tensor is copied in. A slot refuses a function value
+  (`RUN_TIME_TARGET`) and a borrow of anything else.
+- An exit is a flag (`tape/exits.rs`), carried by slots like a user binding, never a jump: the reverse
+  sweep would need a rule for one. When one arm of a branch always leaves, the rest of the statement
+  list goes in the other arm, which keeps an early `return` free of slots.
+- A loop is linearized until a pass finds nothing new to carry. One pass is not enough: two bindings
+  that hold one value before the loop look unchanged until the first is seen to move.
+- An aggregate the body builds or changes is `Leaf::Built`, part by part, and an enum there holds the
+  payloads of every variant the body built it as. A test for any other variant with a payload is false,
+  and its arm must not be emitted, since nothing stands for its bindings.
+- Bindings only the tape reads have `hidden` names (`#N`). Under `order: 2` the body being read already
+  declares `fresh` names (`__ad_vN`), and one of those would capture a flag.
+- A payload that owns its value is never bound out of an enum behind a borrow: the backend registers the
+  binding for drop, so the payload would be freed twice.
+- An array element at a run-time position is a branch per halving when the array is `Built` or reaches
+  `wrt:`. A plain place read would lose the gradient without an error.
 - A loop's reverse pass rebuilds each iteration by replaying the earlier ones: O(n²) body evaluations
   and no stored values.
 - Where control flow makes a kink, the derivative is the executed path's. That is the language's
@@ -268,8 +283,10 @@ exists. `callee.rs` handles calls.
 **Calls**
 - **Chained** by default: a generated pair `__ad_fwd<N>` / `__ad_rev<N>` per callee, function targets,
   input types and active inputs, shared by every matching call site. Recursion calls its own pair.
-- **Inlined** when a pair cannot take an input (a function-valued capture, a struct the body built, one
-  holding a `wrt:` field) or return the result. Recursion through an inlined call is refused.
+- **Inlined** when a pair cannot take an input (a function-valued capture, an aggregate the body built,
+  one holding a `wrt:` field) or return the result. Recursion through an inlined call is refused.
+- A `&mut self` method on a local aggregate is inlined and the receiver it leaves is written back. That
+  is how a prelude iterator's `next` runs, so an iterator needs no rule of its own.
 - A function value is a compile-time target (`Leaf::Function`), so pairs are specialized on it. A
   `@grad` function with a function-typed parameter is derived only per call site
   (`grad_specializations`); a `@grad` method's such parameter is never bound.
@@ -287,7 +304,7 @@ staying inactive, so the sweep leaves its adjoint for the bundle.
 and `assemble_hessian` calls it once per element. The first derivative's calls are in **split** mode,
 one reverse function per active input, so no call returns a tuple. The tape must be able to read its
 own output back, which is why it accepts `loop { C; if !t { break }; B }`. It cannot read an element
-store, so a run-time element read is refused under `order: 2`.
+store, so a run-time element or slice read is refused under `order: 2`.
 
 **`.backward()`** never reaches a backend. `lower_stmt_into` pairs it with the `val loss = f(...)` in the
 same block, which becomes the `__rev` call, and writes the gradients where `.backward()` stood. A
@@ -295,9 +312,10 @@ gradient write empties the Hessian slot, so the Hessian is written after it.
 
 **The rule set is closed.** Anything outside it is `NotDifferentiable` with a span, inactive code
 included; the signature rules are the checker's. Points that are easy to get wrong:
-- `for` over a range becomes a counted `while`. An inclusive range stops on a flag rather than
-  stepping past its end, and a `.step(n)` test is formed so it cannot overflow. The stride must be a
-  literal, since nothing would stop a zero one.
+- `for` over a range becomes a counted `while`, and one over a collection the same loop over its
+  positions. The counter advances after the body, not in it, so a `continue` cannot skip it. An
+  inclusive range stops on a flag rather than stepping past its end, and a `.step(n)` test is formed so
+  it cannot overflow. The stride must be a literal, since nothing would stop a zero one.
 - `clamp`'s bounds and `pow`'s exponent are not differentiated. `clamp` passes the adjoint where the
   result equals the input.
 

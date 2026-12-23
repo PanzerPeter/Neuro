@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "6.5.4"
+version = "6.6.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Neuro Contributors"]

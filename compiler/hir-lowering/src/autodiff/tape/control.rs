@@ -1,19 +1,26 @@
 //! Statements and control flow on the tape: a statement list, an `if` chain forked into
-//! one tape per arm, and `while` / `for` loops with the slots their bodies reassign.
+//! one tape per arm, and every loop as one [`Loop`] with the slots its body reassigns.
 
 use std::collections::HashMap;
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirExpr, HirExprKind, HirPlace, HirStmt, HirTarget, HirType};
+use neuro_hir::{
+    AxisNames, HirCollectionKind, HirExpr, HirExprKind, HirPlace, HirStmt, HirTarget,
+    HirTensorAxis, HirType, MapView,
+};
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
 
-use super::leaf::is_arithmetic;
-use super::positions::{constant_stride, describe_stmt, integer_min, is_float_valued, stmt_span};
+use super::calls::{KEY_AT, SLOT_COUNT, SLOT_LIVE, VALUE_AT, builtin_call};
+use super::exits::{Frame, FrameKind};
+use super::leaf::{is_arithmetic, local_root};
+use super::positions::{
+    bool_leaf, constant_stride, describe_stmt, integer_leaf, integer_min, is_float_valued,
+    known_bool, stmt_span,
+};
 use super::{
-    Arm, ArmBody, Branch, Carried, ENTRY_PREFIX, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop,
-    Node, Op, RUN_TIME_STRIDE, Slot,
+    ArmBody, ENTRY_PREFIX, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop, Node, Op, RUN_TIME_STRIDE,
 };
 
 /// `loop { C; if !t { break }; B }` split into `C`, `t` and `B`. Any other `loop` is `None`.
@@ -57,23 +64,14 @@ pub(super) fn is_loop_exit(stmt: &HirStmt) -> bool {
         )
 }
 
-/// The bindings of `before`, in name order, that some exit rebinds, with the leaf each
-/// held before.
-pub(super) fn changed<const N: usize>(
-    before: &HashMap<String, Leaf>,
-    exits: [&HashMap<String, Leaf>; N],
-) -> Vec<(String, Leaf)> {
-    let mut names: Vec<(String, Leaf)> = before
-        .iter()
-        .filter(|(name, leaf)| exits.iter().any(|exit| exit.get(*name) != Some(*leaf)))
-        .map(|(name, leaf)| (name.clone(), leaf.clone()))
-        .collect();
-    names.sort_by(|a, b| a.0.cmp(&b.0));
-    names
-}
-
-pub(super) fn returns(block: &[HirStmt]) -> bool {
-    matches!(block.last(), Some(HirStmt::Return { value: Some(_), .. }))
+/// A loop, whatever it was written as. `advance` runs after the body on every iteration, a
+/// `continue` included, and `condition` is `None` for a `loop`.
+struct Looped<'a> {
+    label: Option<&'a str>,
+    condition: Option<&'a HirExpr>,
+    body: &'a [HirStmt],
+    advance: &'a [HirStmt],
+    span: Span,
 }
 
 impl<'f> Linearizer<'f> {
@@ -83,39 +81,41 @@ impl<'f> Linearizer<'f> {
                 name,
                 init: Some(init),
                 ..
+            }
+            | HirStmt::Const {
+                name, value: init, ..
             } => {
                 let leaf = self.leaf(init)?;
                 self.declare(name, leaf);
                 Ok(())
             }
-            HirStmt::Assign {
-                place: HirPlace::Var { name, .. },
-                value,
-                ..
-            } if self.aliases.contains_key(name) => {
-                let leaf = self.leaf(value)?;
-                let _ = self.aliases.insert(name.clone(), leaf);
+            HirStmt::VarDecl {
+                name, init: None, ..
+            } => {
+                self.declare(name, Leaf::Unset);
                 Ok(())
             }
+            HirStmt::Assign { place, value, span } if self.is_local(place, *span) => {
+                let leaf = self.leaf(value)?;
+                self.write(&place.to_expr(*span), leaf, *span)
+            }
             HirStmt::TensorCompoundAssign {
-                place: HirPlace::Var { name, .. },
+                place,
                 op,
                 value,
                 ty,
                 span,
-            } if is_arithmetic(*op) && is_float_valued(ty) => {
-                let Some(target) = self.aliases.get(name).cloned() else {
-                    return Err(self.refuse(describe_stmt(stmt), *span));
-                };
+            } if is_arithmetic(*op) && is_float_valued(ty) && self.is_local(place, *span) => {
+                let target = place.to_expr(*span);
+                let left = self.leaf(&target)?;
                 let right = self.leaf(value)?;
                 let op = Op::Binary {
                     op: *op,
-                    left: target,
+                    left,
                     right,
                 };
                 let leaf = self.push(ty, *span, op);
-                let _ = self.aliases.insert(name.clone(), leaf);
-                Ok(())
+                self.write(&target, leaf, *span)
             }
             HirStmt::If {
                 condition,
@@ -129,37 +129,26 @@ impl<'f> Linearizer<'f> {
                     then_block,
                     else_if_blocks,
                     else_block.as_deref(),
-                    None,
-                    *span,
-                )
-                .map(drop),
-            HirStmt::Expr(HirExpr {
-                kind:
-                    HirExprKind::If {
-                        condition,
-                        then_block,
-                        else_if_blocks,
-                        else_block,
-                    },
-                ty: HirType::Void,
-                span,
-            }) => self
-                .if_chain(
-                    condition,
-                    then_block,
-                    else_if_blocks,
-                    else_block.as_deref(),
-                    None,
+                    false,
                     *span,
                 )
                 .map(drop),
             HirStmt::While {
+                label,
                 condition,
                 body,
                 span,
-                ..
-            } => self.while_loop(condition, body, *span),
+            } => self
+                .looped(&Looped {
+                    label: label.as_deref(),
+                    condition: Some(condition),
+                    body,
+                    advance: &[],
+                    span: *span,
+                })
+                .map(drop),
             HirStmt::ForRange {
+                label,
                 index,
                 iterator,
                 start,
@@ -169,9 +158,9 @@ impl<'f> Linearizer<'f> {
                 step,
                 body,
                 span,
-                ..
             } => self.for_range(
                 ForRange {
+                    label: label.as_deref(),
                     index: index.as_deref(),
                     iterator,
                     start,
@@ -183,30 +172,93 @@ impl<'f> Linearizer<'f> {
                 body,
                 *span,
             ),
-            HirStmt::Expr(HirExpr {
-                kind: HirExprKind::Loop { label: None, body },
-                ty: HirType::Void,
+            HirStmt::ForEach { .. } => self.for_each(stmt),
+            HirStmt::Return { value, span } => {
+                let value = value.as_ref().map(|value| self.leaf(value)).transpose()?;
+                self.return_from(value, *span);
+                Ok(())
+            }
+            HirStmt::Break { label, value, span } => {
+                let value = value.as_ref().map(|value| self.leaf(value)).transpose()?;
+                self.leave_loop(label.as_deref(), false, value, *span)
+            }
+            HirStmt::Continue { label, span } => {
+                self.leave_loop(label.as_deref(), true, None, *span)
+            }
+            HirStmt::ValElse {
+                scrutinee,
+                test,
+                bindings,
+                else_binding,
+                else_block,
                 span,
-            }) => {
-                let Some((prelude, test, body)) = guarded_loop(body) else {
-                    return Err(self.refuse("a `loop`", *span));
-                };
-                self.exit_tested_loop(prelude, test, body, *span)
-            }
-            HirStmt::Expr(call) if self.calls_a_kernel(call) => {
-                Err(self.refuse(KERNEL_CALL, call.span))
-            }
-            // A call made for its effect: only a `@no_grad` one gets past `call`, which
-            // refuses any other callee returning nothing.
-            HirStmt::Expr(
-                call @ HirExpr {
-                    kind: HirExprKind::Call { .. },
-                    ty: HirType::Void,
-                    ..
-                },
-            ) => self.leaf(call).map(drop),
+            } => self.val_else(
+                scrutinee,
+                (test, bindings),
+                else_binding.as_ref(),
+                else_block,
+                *span,
+            ),
+            HirStmt::Expr(expr) => self.effect(expr),
             other => Err(self.refuse(describe_stmt(other), stmt_span(other))),
         }
+    }
+
+    /// Whether `place` is a local binding of the body or a part of one, which is what an
+    /// assignment may write: a parameter's value belongs to the caller.
+    fn is_local(&self, place: &HirPlace, span: Span) -> bool {
+        !matches!(place, HirPlace::TensorIndex { .. })
+            && local_root(&place.to_expr(span)).is_some_and(|name| self.aliases.contains_key(name))
+    }
+
+    /// An expression in statement position, its value dropped.
+    pub(super) fn effect(&mut self, expr: &HirExpr) -> Result<(), LoweringError> {
+        match &expr.kind {
+            HirExprKind::If {
+                condition,
+                then_block,
+                else_if_blocks,
+                else_block,
+            } => self
+                .if_chain(
+                    condition,
+                    then_block,
+                    else_if_blocks,
+                    else_block.as_deref(),
+                    false,
+                    expr.span,
+                )
+                .map(drop),
+            HirExprKind::Block { stmts } => self.block_value(stmts, false).map(drop),
+            HirExprKind::Match { scrutinee, arms } => self
+                .match_value(scrutinee, arms, false, expr.span)
+                .map(drop),
+            HirExprKind::Loop { label, body } => {
+                self.loop_value(label.as_deref(), body, expr.span).map(drop)
+            }
+            _ if self.calls_a_kernel(expr) => Err(self.refuse(KERNEL_CALL, expr.span)),
+            HirExprKind::Call { .. } => self.leaf(expr).map(drop),
+            _ => Err(self.refuse(describe_stmt(&HirStmt::Expr(expr.clone())), expr.span)),
+        }
+    }
+
+    /// `loop { body }` and the value its `break`s carry.
+    pub(super) fn loop_value(
+        &mut self,
+        label: Option<&str>,
+        body: &[HirStmt],
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        if let Some((prelude, test, body)) = guarded_loop(body) {
+            return self.exit_tested_loop(label, prelude, test, body, span);
+        }
+        self.looped(&Looped {
+            label,
+            condition: None,
+            body,
+            advance: &[],
+            span,
+        })
     }
 
     /// Whether `expr` calls a `@kernel` function by name.
@@ -222,28 +274,27 @@ impl<'f> Linearizer<'f> {
             .is_some_and(|function| matches!(function.target, HirTarget::Kernel { .. }))
     }
 
-    /// `if condition { then } else if ... else { otherwise }`, of type `value_ty` when it
-    /// is an expression.
+    /// `if condition { then } else if ... else { otherwise }`, whose arms end in its value
+    /// when `valued`.
     pub(super) fn if_chain(
         &mut self,
         condition: &HirExpr,
         then_block: &[HirStmt],
         else_ifs: &[(HirExpr, Vec<HirStmt>)],
         otherwise: Option<&[HirStmt]>,
-        value_ty: Option<&HirType>,
+        valued: bool,
         span: Span,
     ) -> Result<Option<Leaf>, LoweringError> {
         let condition = self.leaf(condition)?;
         self.fork(
             condition,
-            value_ty,
             [
-                &mut |this: &mut Self| this.arm(then_block, value_ty),
+                &mut |this: &mut Self| this.arm(then_block, valued),
                 &mut |this: &mut Self| match (else_ifs.split_first(), otherwise) {
                     (Some(((next, block), rest)), _) => {
-                        this.if_chain(next, block, rest, otherwise, value_ty, span)
+                        this.if_chain(next, block, rest, otherwise, valued, span)
                     }
-                    (None, Some(block)) => this.arm(block, value_ty),
+                    (None, Some(block)) => this.arm(block, valued),
                     (None, None) => Ok(None),
                 },
             ],
@@ -251,58 +302,52 @@ impl<'f> Linearizer<'f> {
         )
     }
 
-    /// A branch on `condition` between two arms. Every binding either arm reassigns, and
-    /// the value when the branch has one, leaves through a slot.
+    /// A branch on `condition` between two arms. Every binding the arms leave different, and
+    /// the value when the branch has one, leaves through a slot. When one arm always leaves
+    /// the body or the iteration, the branch stays open over the other, so what follows is
+    /// part of that arm and its values need no slot.
     pub(super) fn fork(
         &mut self,
         condition: Leaf,
-        value_ty: Option<&HirType>,
         [then, otherwise]: [ArmBody<'_, 'f>; 2],
         span: Span,
     ) -> Result<Option<Leaf>, LoweringError> {
         let before = self.aliases.clone();
+        if let Some(known) = known_bool(&condition) {
+            let taken = self.scoped(&before, if known { then } else { otherwise })?;
+            self.nodes.extend(taken.nodes);
+            self.aliases = taken.exit;
+            self.guard(span);
+            return Ok(taken.value);
+        }
         let then = self.scoped(&before, then)?;
+        let then_exits = self.leaves(&then);
         let otherwise = self.scoped(&before, otherwise)?;
+        let otherwise_exits = self.leaves(&otherwise);
         self.aliases = before;
-
-        let mut merges = Vec::new();
-        let mut outs = [Vec::new(), Vec::new()];
-        if let Some(ty) = value_ty {
-            let (Some(a), Some(b)) = (then.value, otherwise.value) else {
-                return Err(self.malformed("an `if` expression arm has no value"));
+        let value = if then_exits == otherwise_exits {
+            self.join(condition, [then, otherwise], span)?
+        } else {
+            let (exited, mut live) = if then_exits {
+                (then, otherwise)
+            } else {
+                (otherwise, then)
             };
-            merges.push(self.slot(ty, &[&a, &b], span)?);
-            outs[0].push(a);
-            outs[1].push(b);
-        }
-        let value = merges.first().map(Slot::leaf);
-        for (name, before) in changed(&self.aliases, [&then.exit, &otherwise.exit]) {
-            let (Some(a), Some(b)) = (then.exit.get(&name), otherwise.exit.get(&name)) else {
-                return Err(self.malformed("an arm lost a binding it did not declare"));
-            };
-            let slot = self.slot(before.ty(), &[a, b], span)?;
-            outs[0].push(a.clone());
-            outs[1].push(b.clone());
-            let _ = self.aliases.insert(name, slot.leaf());
-            merges.push(slot);
-        }
-        let [then_outs, otherwise_outs] = outs;
-        self.nodes.push(Node::Branch(Branch {
-            condition,
-            merges,
-            arms: [
-                Arm {
-                    nodes: then.nodes,
-                    outs: then_outs,
-                },
-                Arm {
-                    nodes: otherwise.nodes,
-                    outs: otherwise_outs,
-                },
-            ],
-            span,
-        }));
+            let value = live.value.take();
+            self.open(condition, exited, live, then_exits, span);
+            value
+        };
+        self.guard(span);
         Ok(value)
+    }
+
+    /// Whether every path through `arm` leaves the current body or iteration.
+    fn leaves(&self, arm: &super::Scoped) -> bool {
+        self.frames
+            .last()
+            .and_then(|frame| arm.exit.get(&frame.skip))
+            .and_then(known_bool)
+            == Some(true)
     }
 
     /// `loop { prelude; if !test { break }; body }`, as `while { prelude; test } { body }`
@@ -310,135 +355,159 @@ impl<'f> Linearizer<'f> {
     /// own forward replay gives a `while`, so a second derivative reads one back through it.
     fn exit_tested_loop(
         &mut self,
+        label: Option<&str>,
         prelude: &[HirStmt],
         test: &HirExpr,
         body: &[HirStmt],
         span: Span,
-    ) -> Result<(), LoweringError> {
-        if prelude.is_empty() {
-            return self.while_loop(test, body, span);
-        }
+    ) -> Result<Leaf, LoweringError> {
         let declares = prelude.iter().any(
             |stmt| matches!(stmt, HirStmt::VarDecl { name, .. } if !name.starts_with(ENTRY_PREFIX)),
         );
+        let mut looped = Looped {
+            label,
+            condition: Some(test),
+            body,
+            advance: &[],
+            span,
+        };
+        if prelude.is_empty() {
+            return self.looped(&looped);
+        }
         if declares {
-            return self.flagged_loop(prelude, test, body, span);
+            return self.flagged_loop(prelude, test, &looped);
         }
         let mut stmts = prelude.to_vec();
         stmts.push(HirStmt::Expr(test.clone()));
         let condition = HirExpr::new(HirExprKind::Block { stmts }, HirType::Bool, span);
-        self.while_loop(&condition, body, span)
+        looped.condition = Some(&condition);
+        self.looped(&looped)
     }
 
     /// The same loop as `more = true; while more { prelude; if test { body } else { more =
     /// false } }`. A [`Loop`]'s condition is not replayed by its reverse pass and its writes
-    /// do not outlive the last test, so one the body or the code after the loop depends on
-    /// runs in the body instead.
+    /// do not outlive the last test, so one that writes a binding or leaves the loop runs in
+    /// the body instead.
     fn flagged_loop(
         &mut self,
         prelude: &[HirStmt],
         test: &HirExpr,
-        body: &[HirStmt],
-        span: Span,
-    ) -> Result<(), LoweringError> {
-        let more = self.fresh();
-        let flag = |value| {
-            HirExpr::new(
-                HirExprKind::Literal(Literal::Boolean(value)),
-                HirType::Bool,
-                span,
-            )
-        };
-        self.stmt(&HirStmt::VarDecl {
-            name: more.clone(),
-            ty: HirType::Bool,
-            init: Some(flag(true)),
-            mutable: true,
-            span,
-        })?;
-        let mut looped = prelude.to_vec();
-        looped.push(HirStmt::If {
+        original: &Looped<'_>,
+    ) -> Result<Leaf, LoweringError> {
+        let span = original.span;
+        let more = self.hidden();
+        self.declare(&more, bool_leaf(true, span));
+        let mut body = prelude.to_vec();
+        body.push(HirStmt::If {
             condition: test.clone(),
-            then_block: body.to_vec(),
+            then_block: original.body.to_vec(),
             else_if_blocks: Vec::new(),
             else_block: Some(vec![HirStmt::Assign {
                 place: HirPlace::Var {
                     name: more.clone(),
                     ty: HirType::Bool,
                 },
-                value: flag(false),
+                value: HirExpr::new(
+                    HirExprKind::Literal(Literal::Boolean(false)),
+                    HirType::Bool,
+                    span,
+                ),
                 span,
             }]),
             span,
         });
         let condition = HirExpr::new(HirExprKind::Variable(more), HirType::Bool, span);
-        self.while_loop(&condition, &looped, span)
+        self.looped(&Looped {
+            condition: Some(&condition),
+            body: &body,
+            ..*original
+        })
     }
 
-    /// `while condition { body }`. A first pass finds the bindings the body reassigns;
-    /// the body is then linearized reading each through its slot, again whenever a slot
-    /// turns out to be active only because the body makes it so.
-    pub(super) fn while_loop(
-        &mut self,
-        condition: &HirExpr,
-        body: &[HirStmt],
-        span: Span,
-    ) -> Result<(), LoweringError> {
-        let before = self.aliases.clone();
-        let mut condition_writes = false;
-        let discovery = self.scoped(&before, &mut |this: &mut Self| {
-            let _ = this.leaf(condition)?;
-            condition_writes = !changed(&before, [&this.aliases]).is_empty();
-            this.block(body).map(|()| None)
-        })?;
-        if condition_writes {
-            self.aliases = before;
-            return self.flagged_loop(&[], condition, body, span);
+    /// Linearize a loop and give the value its `break`s carry. Each pass reads what the body
+    /// reassigns through slots, and a part a pass leaves changed without a slot gets one for
+    /// the next, until a pass changes nothing new: two bindings that hold one value before
+    /// the loop can part only once the first of them is seen to move.
+    fn looped(&mut self, looped: &Looped<'_>) -> Result<Leaf, LoweringError> {
+        let span = looped.span;
+        let (stop, skip, result) = (self.hidden(), self.hidden(), self.hidden());
+        for flag in [&stop, &skip] {
+            let _ = self.aliases.insert(flag.clone(), bool_leaf(false, span));
         }
-        let mut carried = Vec::new();
-        for (name, entry) in changed(&before, [&discovery.exit]) {
-            let slot = self.slot(entry.ty(), &[&entry], span)?;
-            carried.push((name, Carried { slot, entry }));
-        }
+        let _ = self.aliases.insert(result.clone(), Leaf::Unset);
+        self.frames.push(Frame {
+            kind: FrameKind::Loop {
+                label: looped.label.map(str::to_string),
+                stop: stop.clone(),
+                broken: false,
+            },
+            skip: skip.clone(),
+            value: result.clone(),
+        });
 
+        let before = self.aliases.clone();
+        let mut state = before.clone();
+        let mut names: Vec<String> = state.keys().cloned().collect();
+        names.sort();
+        let mut carried = Vec::new();
         loop {
-            let mut state = before.clone();
-            for (name, carried) in &carried {
-                let _ = state.insert(name.clone(), carried.slot.leaf());
-            }
             let mut header = None;
-            let pass = self.scoped(&state, &mut |this: &mut Self| {
-                let test = this.leaf(condition)?;
-                header = Some((std::mem::take(&mut this.nodes), test));
-                this.block(body).map(|()| None)
-            })?;
-            let mut outs = Vec::with_capacity(carried.len());
-            let mut widened = false;
-            for (name, carried) in &mut carried {
-                let Some(out) = pass.exit.get(name) else {
-                    return Err(self.malformed("a loop body lost a binding it reassigns"));
-                };
-                let slot = &mut carried.slot;
-                if !slot.active && is_float_valued(&slot.ty) && self.is_active(out) {
-                    slot.active = true;
-                    let _ = self.active.insert(slot.name.clone());
-                    widened = true;
+            let stopped = state.get(&stop).cloned().unwrap_or(Leaf::Unset);
+            let mut pass = self.scoped(&state, &mut |this: &mut Self| {
+                let guards = this.guards.len();
+                let test = this.loop_test(&stopped, looped.condition, span)?;
+                if this.guards.len() > guards || this.aliases != state {
+                    return Ok(None);
                 }
-                outs.push(out.clone());
+                header = Some((std::mem::take(&mut this.nodes), test));
+                this.declare(&skip, bool_leaf(false, span));
+                this.block(looped.body)?;
+                let _ = this.close_guards(guards, None)?;
+                let _ = this.aliases.insert(skip.clone(), bool_leaf(false, span));
+                for stmt in looped.advance {
+                    this.stmt(stmt)?;
+                }
+                Ok(None)
+            })?;
+            let Some((condition, test)) = header else {
+                // The condition writes a binding or leaves the loop.
+                let _ = self.frames.pop();
+                self.aliases = before;
+                self.forget([&stop, &skip, &result]);
+                let Some(condition) = looped.condition else {
+                    return Err(self.malformed("a loop with no condition has one that writes"));
+                };
+                return self.flagged_loop(&[], condition, looped);
+            };
+            let mut again = false;
+            let mut outs = HashMap::new();
+            for name in &names {
+                let (Some(held), Some(out)) = (state.get_mut(name), pass.exit.get(name)) else {
+                    return Err(self.malformed("a loop body lost a binding it did not declare"));
+                };
+                again |= self.carry(held, out, &mut pass.nodes, &mut carried, &mut outs, span)?;
             }
-            if widened {
+            if again {
                 continue;
             }
-            let Some((condition, test)) = header else {
-                return Err(self.malformed("a loop condition was never linearized"));
-            };
-            self.aliases = before;
-            for (name, carried) in &carried {
-                let _ = self.aliases.insert(name.clone(), carried.slot.leaf());
-            }
+            let outs = carried
+                .iter()
+                .map(|carried| {
+                    let own = || carried.slot.leaf();
+                    outs.remove(&carried.slot.name).unwrap_or_else(own)
+                })
+                .collect();
+            let frame = self.frames.pop();
+            // With no condition and no `break`, the loop only ends by leaving the body.
+            let endless = known_bool(&test) == Some(true)
+                || (looped.condition.is_none_or(is_true)
+                    && matches!(
+                        frame.map(|frame| frame.kind),
+                        Some(FrameKind::Loop { broken: false, .. })
+                    ));
             let count = self.fresh();
             self.nodes.push(Node::Loop(Loop {
-                carried: carried.into_iter().map(|(_, carried)| carried).collect(),
+                carried,
                 condition,
                 test,
                 body: pass.nodes,
@@ -446,8 +515,198 @@ impl<'f> Linearizer<'f> {
                 count,
                 span,
             }));
-            return Ok(());
+            let value = state.remove(&result).unwrap_or(Leaf::Unset);
+            self.aliases = state;
+            self.forget([&stop, &skip, &result]);
+            if endless && let Some(outer) = self.frames.last() {
+                let _ = self
+                    .aliases
+                    .insert(outer.skip.clone(), bool_leaf(true, span));
+            }
+            self.guard(span);
+            return Ok(value);
         }
+    }
+
+    fn forget(&mut self, names: [&String; 3]) {
+        for name in names {
+            let _ = self.aliases.remove(name);
+        }
+    }
+
+    /// Whether another iteration runs: nothing has stopped the loop, and its condition holds.
+    fn loop_test(
+        &mut self,
+        stopped: &Leaf,
+        condition: Option<&HirExpr>,
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        let test = match (known_bool(stopped), condition) {
+            (Some(_), Some(condition)) => return self.leaf(condition),
+            (Some(_), None) => return Ok(bool_leaf(true, span)),
+            (None, Some(condition)) if !is_true(condition) => self.fork(
+                stopped.clone(),
+                [
+                    &mut |_: &mut Self| Ok(Some(bool_leaf(false, span))),
+                    &mut |this: &mut Self| this.leaf(condition).map(Some),
+                ],
+                span,
+            )?,
+            (None, _) => {
+                let op = Op::Unary {
+                    op: UnaryOp::Not,
+                    operand: stopped.clone(),
+                };
+                Some(self.push(&HirType::Bool, span, op))
+            }
+        };
+        test.ok_or_else(|| self.malformed("a loop condition with no value"))
+    }
+
+    /// `for x in items { body }` over an array, a slice, a `Vec`, a map or a tensor's first
+    /// axis, as the counted loop reading element `i` that it is. The sequence and its length
+    /// are read once, before the first iteration, as the primal reads them.
+    fn for_each(&mut self, stmt: &HirStmt) -> Result<(), LoweringError> {
+        let HirStmt::ForEach {
+            label,
+            index,
+            iterator,
+            iterable,
+            view,
+            reversed,
+            body,
+            span,
+        } = stmt
+        else {
+            return Err(self.malformed("a loop over a sequence that is not one"));
+        };
+        let span = *span;
+        let items = self.leaf(iterable)?;
+        let (name, position) = (self.hidden(), self.hidden());
+        let variable = |name: &str, ty: &HirType| {
+            HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span)
+        };
+        let held = variable(&name, items.ty());
+        let at = variable(&position, &HirType::U64);
+        let mut index = index.as_deref();
+        let (mut looped, count) = match items.value_ty() {
+            HirType::Tensor { .. } => {
+                let Some((row, count)) = tensor_row(&held, &at) else {
+                    return Err(self.refuse("a `for` loop over a tensor of dynamic shape", span));
+                };
+                (vec![bind(iterator, row)], extent(count, span))
+            }
+            HirType::Collection {
+                kind: kind @ (HirCollectionKind::HashMap | HirCollectionKind::BTreeMap),
+                args,
+            } => {
+                let [key, value] = args.as_slice() else {
+                    return Err(self.malformed("a map without a key and a value type"));
+                };
+                let lent = |method: &str, ty: &HirType| {
+                    let ty = HirType::Reference {
+                        inner: Box::new(ty.clone()),
+                        mutable: false,
+                    };
+                    builtin_call(held.clone(), method, vec![at.clone()], &ty, span)
+                };
+                let entry = match view {
+                    Some(MapView::Keys) => lent(KEY_AT, key),
+                    Some(MapView::Values) => lent(VALUE_AT, value),
+                    None => {
+                        let mut elements = vec![lent(KEY_AT, key), lent(VALUE_AT, value)];
+                        if !matches!(iterable.ty, HirType::Reference { .. }) {
+                            for (element, ty) in elements.iter_mut().zip([key, value]) {
+                                let operand = Box::new(element.clone());
+                                *element =
+                                    HirExpr::new(HirExprKind::Deref { operand }, ty.clone(), span);
+                            }
+                        }
+                        let ty = elements.iter().map(|element| element.ty.clone()).collect();
+                        let kind = HirExprKind::TupleLiteral { elements };
+                        HirExpr::new(kind, HirType::Tuple(ty), span)
+                    }
+                };
+                let mut looped = Vec::new();
+                // A hashed map's entries lie anywhere among its slots.
+                if *kind == HirCollectionKind::HashMap {
+                    let live = vec![at.clone()];
+                    looped.push(HirStmt::If {
+                        condition: builtin_call(
+                            held.clone(),
+                            SLOT_LIVE,
+                            live,
+                            &HirType::Bool,
+                            span,
+                        ),
+                        then_block: Vec::new(),
+                        else_if_blocks: Vec::new(),
+                        else_block: Some(vec![HirStmt::Continue { label: None, span }]),
+                        span,
+                    });
+                }
+                // The position counts entries, not slots.
+                if let Some(index) = index.take() {
+                    let entries = self.hidden();
+                    self.declare(&entries, integer_leaf(0, &HirType::U64, span));
+                    let seen = variable(&entries, &HirType::U64);
+                    looped.push(bind(index, seen.clone()));
+                    let one = HirExprKind::Literal(Literal::Integer(1, None));
+                    let next = HirExprKind::Binary {
+                        op: BinaryOp::Add,
+                        left: Box::new(seen),
+                        right: Box::new(HirExpr::new(one, HirType::U64, span)),
+                    };
+                    looped.push(HirStmt::Assign {
+                        place: HirPlace::Var {
+                            name: entries,
+                            ty: HirType::U64,
+                        },
+                        value: HirExpr::new(next, HirType::U64, span),
+                        span,
+                    });
+                }
+                looped.push(bind(iterator, entry));
+                let count = builtin_call(held.clone(), SLOT_COUNT, Vec::new(), &HirType::U64, span);
+                (looped, count)
+            }
+            ty => {
+                let element = match ty {
+                    HirType::Array { element, .. } | HirType::Slice(element) => Some(&**element),
+                    HirType::Collection {
+                        kind: HirCollectionKind::Vec,
+                        args,
+                    } => args.first(),
+                    _ => None,
+                };
+                let Some(element) = element else {
+                    return Err(self.malformed("a loop over a value that holds no elements"));
+                };
+                let kind = HirExprKind::Index {
+                    object: Box::new(held.clone()),
+                    index: Box::new(at),
+                };
+                let read = HirExpr::new(kind, element.clone(), span);
+                let count = builtin_call(held.clone(), "len", Vec::new(), &HirType::U64, span);
+                (vec![bind(iterator, read)], count)
+            }
+        };
+        looped.extend_from_slice(body);
+        self.declare(&name, items);
+        self.for_range(
+            ForRange {
+                label: label.as_deref(),
+                index,
+                iterator: &position,
+                start: &extent(0, span),
+                end: &count,
+                inclusive: false,
+                reversed: *reversed,
+                step: None,
+            },
+            &looped,
+            span,
+        )
     }
 
     /// `for iterator in start..end { body }` as the counted `while` it is. The bounds are
@@ -501,7 +760,7 @@ impl<'f> Linearizer<'f> {
             span,
         };
 
-        let (low, high, counter) = (self.fresh(), self.fresh(), self.fresh());
+        let (low, high, counter) = (self.hidden(), self.hidden(), self.hidden());
         self.stmt(&declare(&low, head.start.clone(), false))?;
         self.stmt(&declare(&high, head.end.clone(), false))?;
         self.stmt(&declare(&counter, var(&low, ty), true))?;
@@ -519,7 +778,7 @@ impl<'f> Linearizer<'f> {
         let mut looped = vec![declare(head.iterator, current, false)];
         let mut position = None;
         if let Some(index) = head.index {
-            let name = self.fresh();
+            let name = self.hidden();
             self.stmt(&declare(
                 &name,
                 literal(Literal::Integer(0, None), &HirType::U64),
@@ -529,6 +788,8 @@ impl<'f> Linearizer<'f> {
             position = Some(name);
         }
         looped.extend_from_slice(body);
+        // Run after the body on every iteration, one a `continue` cut short included.
+        let mut advances = Vec::new();
         if let Some(name) = &position {
             let next = binary(
                 BinaryOp::Add,
@@ -536,7 +797,7 @@ impl<'f> Linearizer<'f> {
                 one(&HirType::U64),
                 &HirType::U64,
             );
-            looped.push(assign(name, next));
+            advances.push(assign(name, next));
         }
         let step = assign(
             &counter,
@@ -555,7 +816,7 @@ impl<'f> Linearizer<'f> {
                 span,
             };
         let condition = if head.inclusive || stride.is_some() {
-            let more = self.fresh();
+            let more = self.hidden();
             let nonempty = binary(within, var(&low, ty), var(&high, ty), &HirType::Bool);
             self.stmt(&declare(&more, nonempty, true))?;
             let stop = || assign(&more, literal(Literal::Boolean(false), &HirType::Bool));
@@ -600,10 +861,10 @@ impl<'f> Linearizer<'f> {
                     )
                 }
             };
-            looped.push(advance);
+            advances.push(advance);
             var(&more, &HirType::Bool)
         } else {
-            looped.push(step);
+            advances.push(step);
             binary(
                 BinaryOp::Less,
                 var(&counter, ty),
@@ -611,6 +872,68 @@ impl<'f> Linearizer<'f> {
                 &HirType::Bool,
             )
         };
-        self.while_loop(&condition, &looped, span)
+        self.looped(&Looped {
+            label: head.label,
+            condition: Some(&condition),
+            body: &looped,
+            advance: &advances,
+            span,
+        })
+        .map(drop)
     }
+}
+
+/// `val name = init`.
+fn bind(name: &str, init: HirExpr) -> HirStmt {
+    HirStmt::VarDecl {
+        name: name.to_string(),
+        ty: init.ty.clone(),
+        span: init.span,
+        init: Some(init),
+        mutable: false,
+    }
+}
+
+fn extent(value: usize, span: Span) -> HirExpr {
+    let kind = HirExprKind::Literal(Literal::Integer(value as i128, None));
+    HirExpr::new(kind, HirType::U64, span)
+}
+
+/// Element or row `at` of the tensor `held` names along its first axis, and how many there
+/// are. `None` when an extent is not known.
+fn tensor_row(held: &HirExpr, at: &HirExpr) -> Option<(HirExpr, usize)> {
+    let HirType::Tensor {
+        element,
+        shape,
+        names,
+    } = held.ty.referent()
+    else {
+        return None;
+    };
+    let (count, rest) = shape.split_first()?;
+    let mut axes = vec![HirTensorAxis::Position(at.clone())];
+    for extent in rest {
+        axes.push(HirTensorAxis::Range {
+            start: 0,
+            end: (*extent)?,
+            reversed: false,
+            step: 1,
+        });
+    }
+    let ty = match rest {
+        [] => (**element).clone(),
+        _ => HirType::Tensor {
+            element: element.clone(),
+            shape: rest.to_vec(),
+            names: AxisNames(names.0.iter().skip(1).cloned().collect()),
+        },
+    };
+    let object = Box::new(held.clone());
+    let row = HirExprKind::TensorIndex { object, axes };
+    Some((HirExpr::new(row, ty, held.span), (*count)?))
+}
+
+/// Whether `condition` is the literal `true`.
+fn is_true(condition: &HirExpr) -> bool {
+    matches!(condition.kind, HirExprKind::Literal(Literal::Boolean(true)))
 }

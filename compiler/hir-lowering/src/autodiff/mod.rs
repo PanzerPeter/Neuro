@@ -14,9 +14,10 @@
 //! which is the reason the transform lives here rather than over LLVM IR.
 //!
 //! Three steps. [`tape::linearize`] flattens the body into single-operation bindings,
-//! keeping `if` and `while` as nested tapes, turning each call to a user function into a
-//! call of that callee's own generated derivative ([`callee`]), and marking which values depend on a differentiated parameter. [`sweep::forward`] emits
-//! those bindings again, reading every tensor operand through a borrow. [`sweep::reverse`]
+//! keeping branches and loops as nested tapes and an early exit as a flag they carry,
+//! turning each call to a user function into a call of that callee's own generated
+//! derivative ([`callee`]), and marking which values depend on a differentiated parameter.
+//! [`sweep::forward`] emits those bindings again, reading every tensor operand through a borrow. [`sweep::reverse`]
 //! walks the tape backwards from a `1.0` seed at the loss, emitting each operation's
 //! adjoint rule ([`rules`]) and summing the adjoints of values used more than once.
 //!

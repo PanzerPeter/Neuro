@@ -238,7 +238,8 @@ fn store(
     let mut values = Vec::with_capacity(outs.len());
     for (index, (slot, out)) in slots.iter().zip(outs).enumerate() {
         let name = out.var_name();
-        if name == Some(slot.name.as_str()) {
+        // A path that leaves without setting the value leaves the slot as it is.
+        if name == Some(slot.name.as_str()) || *out == Leaf::Unset {
             values.push(None);
             continue;
         }

@@ -5,7 +5,7 @@ use neuro_hir::{HirExpr, HirExprKind, HirReduceOp, HirStmt, HirTensorAxis, HirTy
 use shared_types::{Literal, Span};
 
 use crate::autodiff::emit::tensor_parts;
-use crate::{is_full_float, is_integer};
+use crate::{is_full_float, is_numeric};
 
 use super::Leaf;
 
@@ -40,13 +40,50 @@ pub(super) fn is_float_valued(ty: &HirType) -> bool {
 }
 
 /// Whether a slot can hold a value of `ty`: something the derivative function can give a
-/// placeholder to and copy, which is an owned float tensor or a plain scalar.
+/// placeholder to and copy, which is a tensor of literal extents, a string or a scalar.
 pub(super) fn is_slot_type(ty: &HirType) -> bool {
     match ty {
-        HirType::Tensor { element, shape, .. } => {
-            is_full_float(element) && shape.iter().all(Option::is_some)
-        }
-        other => is_full_float(other) || is_integer(other) || *other == HirType::Bool,
+        HirType::Tensor { shape, .. } => shape.iter().all(Option::is_some),
+        HirType::String | HirType::Bool | HirType::Char => true,
+        other => is_numeric(other),
+    }
+}
+
+pub(super) fn bool_leaf(value: bool, span: Span) -> Leaf {
+    Leaf::Const(HirExpr::new(
+        HirExprKind::Literal(Literal::Boolean(value)),
+        HirType::Bool,
+        span,
+    ))
+}
+
+/// The value of a `bool` constant written in place.
+pub(super) fn known_bool(leaf: &Leaf) -> Option<bool> {
+    match leaf {
+        Leaf::Const(HirExpr {
+            kind: HirExprKind::Literal(Literal::Boolean(value)),
+            ..
+        }) => Some(*value),
+        _ => None,
+    }
+}
+
+pub(super) fn integer_leaf(value: i128, ty: &HirType, span: Span) -> Leaf {
+    Leaf::Const(HirExpr::new(
+        HirExprKind::Literal(Literal::Integer(value, None)),
+        ty.clone(),
+        span,
+    ))
+}
+
+/// The value of an integer constant written in place.
+pub(super) fn integer_value(leaf: &Leaf) -> Option<i128> {
+    match leaf {
+        Leaf::Const(HirExpr {
+            kind: HirExprKind::Literal(Literal::Integer(value, _)),
+            ..
+        }) => Some(*value),
+        _ => None,
     }
 }
 
@@ -100,14 +137,7 @@ pub(super) fn literal_position(index: &HirExpr) -> Option<usize> {
 }
 
 pub(super) fn literal_index(position: &Leaf) -> Option<Option<usize>> {
-    let Leaf::Const(HirExpr {
-        kind: HirExprKind::Literal(Literal::Integer(value, _)),
-        ..
-    }) = position
-    else {
-        return None;
-    };
-    Some(usize::try_from(*value).ok())
+    integer_value(position).map(|value| usize::try_from(value).ok())
 }
 
 /// For a slice whose every axis is a literal position or a range, the offset in the
@@ -178,17 +208,11 @@ pub(super) fn stmt_span(stmt: &HirStmt) -> Span {
 
 pub(super) fn describe_stmt(stmt: &HirStmt) -> &'static str {
     match stmt {
-        HirStmt::VarDecl { .. } => "a binding without an initializer",
         HirStmt::Assign { .. } | HirStmt::TensorCompoundAssign { .. } => {
             "an assignment to anything but a local binding"
         }
-        HirStmt::Return { .. } => "a `return` that does not end the body or an `if` arm",
-        HirStmt::If { .. } | HirStmt::While { .. } => "this statement",
-        HirStmt::ForRange { .. } | HirStmt::ForEach { .. } => "a `for` loop over a collection",
-        HirStmt::Break { .. } | HirStmt::Continue { .. } => "a `break` or `continue`",
-        HirStmt::ValElse { .. } => "a `val ... else` binding",
-        HirStmt::Const { .. } => "a local `const`",
         HirStmt::Expr(_) => "an expression statement",
+        _ => "this statement",
     }
 }
 
@@ -211,9 +235,7 @@ pub(super) fn describe_expr(expr: &HirExpr) -> &'static str {
         HirExprKind::TensorRandom { .. } => "a random tensor",
         HirExprKind::Cast { .. } => "a cast",
         HirExprKind::Math { .. } => "elementwise math on half-precision elements",
-        HirExprKind::FieldAccess { .. } => "a field that is neither a number nor a tensor",
-        HirExprKind::Match { .. } => "a `match`",
-        HirExprKind::Loop { .. } => "a `loop`",
+        HirExprKind::FieldAccess { .. } => "a field holding a function, a `&mut` or a `&dyn`",
         HirExprKind::Unsafe { .. } | HirExprKind::Pool { .. } => "an `unsafe` or `pool` block",
         HirExprKind::Reference { .. } | HirExprKind::Deref { .. } => {
             "a borrow of anything but a binding"

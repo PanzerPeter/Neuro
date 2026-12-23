@@ -123,7 +123,7 @@ func main() -> i32 {
 }
 
 #[test]
-fn a_loop_jump_in_a_grad_body_is_reported_where_it_is() {
+fn a_refused_statement_in_a_loop_is_reported_where_it_is() {
     let test = CompileTest::new();
     let source = r#"
 @grad
@@ -131,14 +131,14 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     while acc.sum() < 10.0 {
         acc = &acc * w
-        continue
+        acc[0] = 1.0
     }
     return Tensor::scalar(acc.sum())
 }
 "#;
     let diagnostics = test
-        .check("grad_loop_jump.nr", source)
-        .expect_err("a `continue` in a `@grad` body has no derivative rule");
+        .check("grad_loop_store.nr", source)
+        .expect_err("an element store in a `@grad` body has no derivative rule");
     assert!(
         diagnostics.contains("cannot differentiate"),
         "{diagnostics}"

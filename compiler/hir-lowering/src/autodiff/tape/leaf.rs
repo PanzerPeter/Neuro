@@ -1,14 +1,39 @@
-//! An expression reduced to a leaf: every operation it performs pushed as one entry,
-//! and the copies a place read needs so the forward replay can borrow its operands.
+//! Parts of a value: a field, tuple element, array element or enum payload read from a
+//! place the derivative can name, or from an aggregate the body built, and the write of one
+//! part of a local aggregate, which versions the whole binding.
 
 use ast_types::BinaryOp;
-use neuro_hir::{HirExpr, HirExprKind, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirMatchArm, HirMatchBinding, HirMatchTest, HirType};
+use shared_types::{Literal, Span};
 
 use crate::autodiff::{FieldPath, PathStep, RECEIVER};
+use crate::extents::panic_text;
 use crate::{LoweringError, is_numeric};
 
-use super::positions::{describe_expr, literal_position};
-use super::{CLONE_METHOD, Leaf, Linearizer, Op, Slot};
+use super::positions::{describe_expr, integer_leaf, is_scalar, literal_index, literal_position};
+use super::{CLONE_METHOD, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, Op, Slot};
+
+/// The part of a built enum value holding its variant's tag.
+pub(super) const TAG_PART: &str = "tag";
+
+/// The binding a payload read names inside its generated `match`.
+const PAYLOAD_BINDING: &str = "__ad_payload";
+
+/// What a payload read of another variant panics with. A tag test comes first, so it is
+/// never reached.
+const WRONG_VARIANT: &str = "a payload read of another variant";
+
+/// The part of a built enum value holding payload `slot` of the variant tagged `tag`.
+pub(super) fn payload_part(tag: u32, slot: usize) -> String {
+    format!("{tag}.{slot}")
+}
+
+/// One step from a value to a part of it.
+pub(super) enum Step<'a> {
+    Field(&'a str),
+    Tuple(usize),
+    Element(&'a Leaf),
+}
 
 pub(super) fn is_arithmetic(op: BinaryOp) -> bool {
     matches!(
@@ -36,10 +61,6 @@ pub(super) fn cloned_tensor(expr: &HirExpr) -> Option<&HirExpr> {
         }
         _ => None,
     }
-}
-
-pub(super) fn is_array(ty: &HirType) -> bool {
-    matches!(ty.referent(), HirType::Array { .. })
 }
 
 /// The steps from the receiver to `place`, when `place` is rooted at the receiver and every
@@ -86,6 +107,68 @@ pub(super) fn is_copied_field(ty: &HirType) -> bool {
     is_numeric(ty) || matches!(ty, HirType::Bool | HirType::Char)
 }
 
+/// Whether a value of `ty` is held part by part once the body builds or changes it.
+pub(super) fn is_aggregate(ty: &HirType) -> bool {
+    matches!(
+        ty,
+        HirType::Struct(_) | HirType::Tuple(_) | HirType::Array { .. } | HirType::Enum(_)
+    )
+}
+
+/// Whether a value of `ty` is read where it lives: an aggregate, a collection or a string.
+pub(in crate::autodiff) fn is_place_type(ty: &HirType) -> bool {
+    is_aggregate(ty) || matches!(ty, HirType::Collection { .. } | HirType::String)
+}
+
+/// The expression naming the storage `leaf` stands for, `None` for a value that has none.
+pub(super) fn place_of(leaf: &Leaf, span: Span) -> Option<HirExpr> {
+    match leaf {
+        Leaf::Var { name, ty } => Some(HirExpr::new(
+            HirExprKind::Variable(name.clone()),
+            ty.clone(),
+            span,
+        )),
+        Leaf::Const(place) => Some(place.clone()),
+        Leaf::Built { .. } | Leaf::Function { .. } | Leaf::Unset => None,
+    }
+}
+
+/// The value at `place`, read through a borrow, so a `match` on it takes nothing out of it.
+pub(super) fn through_borrow(place: HirExpr) -> HirExpr {
+    let span = place.span;
+    let referent = place.ty.referent().clone();
+    let borrow = match place.ty {
+        HirType::Reference { .. } => place,
+        _ => HirExpr::new(
+            HirExprKind::Reference {
+                operand: Box::new(place),
+                mutable: false,
+            },
+            HirType::Reference {
+                inner: Box::new(referent.clone()),
+                mutable: false,
+            },
+            span,
+        ),
+    };
+    let kind = HirExprKind::Deref {
+        operand: Box::new(borrow),
+    };
+    HirExpr::new(kind, referent, span)
+}
+
+/// Whether `place` is a local binding of the body, or a part of one.
+pub(super) fn local_root(place: &HirExpr) -> Option<&str> {
+    match &place.kind {
+        HirExprKind::Variable(name) => Some(name),
+        HirExprKind::FieldAccess { object, .. }
+        | HirExprKind::TupleIndex { object, .. }
+        | HirExprKind::Index { object, .. } => local_root(object),
+        HirExprKind::Deref { operand } => local_root(operand),
+        _ => None,
+    }
+}
+
 impl Slot {
     pub(super) fn leaf(&self) -> Leaf {
         Leaf::Var {
@@ -96,67 +179,343 @@ impl Slot {
 }
 
 impl<'f> Linearizer<'f> {
-    /// The value of the field or array element `place`, read from a struct or array the
-    /// body cannot write: a number, `bool` or `char` is copied, a tensor borrowed, and a
-    /// struct or array is the place itself.
-    pub(super) fn place_value(&mut self, place: &HirExpr) -> Result<Leaf, LoweringError> {
-        if is_copied_field(&place.ty) {
-            let read = self.rebase_place(place)?;
-            return Ok(self.push(&place.ty, place.span, Op::Constant(read)));
-        }
-        match place.ty {
-            HirType::Tensor { .. } => self.field_borrow(place),
-            HirType::Struct(_) | HirType::Array { .. } => {
-                Ok(Leaf::Const(self.rebase_place(place)?))
+    /// The part of `base` that `step` reaches, of type `ty`.
+    pub(super) fn project(
+        &mut self,
+        base: &Leaf,
+        step: Step<'_>,
+        ty: &HirType,
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        if let (Step::Element(index), HirType::Array { size, .. }) = (&step, base.value_ty()) {
+            let position = literal_index(index).flatten();
+            // A generated body is read at a position known only at run time; a part held on
+            // the tape, or an element `wrt:` lists, is picked by comparing the position.
+            if position.is_none() && (matches!(base, Leaf::Built { .. }) || self.reaches_wrt(base))
+            {
+                let size = *size;
+                self.check_position(index, size, span);
+                return self.pick(base, (0, size), index, ty, span);
             }
-            _ => Err(self.refuse(describe_expr(place), place.span)),
+        }
+        if let Leaf::Built { parts, .. } = base {
+            let key = match step {
+                Step::Field(name) => name.to_string(),
+                Step::Tuple(index) => index.to_string(),
+                Step::Element(index) => match literal_index(index).flatten() {
+                    Some(index) => index.to_string(),
+                    None => return Err(self.malformed("a run-time element of a built value")),
+                },
+            };
+            return match parts.iter().find(|(name, _)| *name == key) {
+                Some((_, value)) => Ok(value.clone()),
+                None => Err(self.malformed("a read of a part the value does not have")),
+            };
+        }
+        let Some(object) = place_of(base, span) else {
+            return Err(self.refuse("a part of this value", span));
+        };
+        let object = Box::new(object);
+        let kind = match step {
+            Step::Field(field) => HirExprKind::FieldAccess {
+                object,
+                field: field.to_string(),
+            },
+            Step::Tuple(index) => HirExprKind::TupleIndex { object, index },
+            Step::Element(index) => {
+                let Some(index) = place_of(index, span) else {
+                    return Err(self.malformed("an element position with no value"));
+                };
+                HirExprKind::Index {
+                    object,
+                    index: Box::new(index),
+                }
+            }
+        };
+        self.place_value(HirExpr::new(kind, ty.clone(), span))
+    }
+
+    /// Panic as an array read does when `index` is outside an array of `size`. [`Self::pick`]
+    /// compares positions and would settle on the last element.
+    fn check_position(&mut self, index: &Leaf, size: usize, span: Span) {
+        let marks = (0..size)
+            .map(|_| {
+                HirExpr::new(
+                    HirExprKind::Literal(Literal::Boolean(true)),
+                    HirType::Bool,
+                    span,
+                )
+            })
+            .collect();
+        let ty = HirType::Array {
+            element: Box::new(HirType::Bool),
+            size,
+        };
+        let marks = HirExpr::new(
+            HirExprKind::ArrayLiteral { elements: marks },
+            ty.clone(),
+            span,
+        );
+        let marks = self.push(&ty, span, Op::Constant(marks));
+        if let (Some(object), Some(index)) = (place_of(&marks, span), place_of(index, span)) {
+            let kind = HirExprKind::Index {
+                object: Box::new(object),
+                index: Box::new(index),
+            };
+            let read = HirExpr::new(kind, HirType::Bool, span);
+            let _ = self.push(&HirType::Bool, span, Op::Constant(read));
         }
     }
 
-    /// The field `field` of a struct the body built, when `expr` reads one: `None` when
-    /// the struct it reads is a place.
-    pub(super) fn built_field(&mut self, expr: &HirExpr) -> Result<Option<Leaf>, LoweringError> {
-        let HirExprKind::FieldAccess { object, field } = &expr.kind else {
-            return Ok(None);
-        };
-        let object = match &object.kind {
-            HirExprKind::Deref { operand } => operand,
-            _ => object,
-        };
-        let base = match &object.kind {
-            HirExprKind::Variable(name) => self
-                .aliases
-                .get(name)
-                .or_else(|| self.params.get(name))
-                .cloned(),
-            HirExprKind::FieldAccess { .. } => self.built_field(object)?,
-            HirExprKind::StructLiteral { base: None, .. } => Some(self.leaf(object)?),
-            _ => None,
-        };
-        let Some(Leaf::Struct { fields, .. }) = base else {
-            return Ok(None);
-        };
-        match fields.into_iter().find(|(name, _)| name == field) {
-            Some((_, value)) => Ok(Some(value)),
-            None => Err(self.malformed("a field read the struct value does not have")),
+    /// The element of `base` at the run-time position `index`, which lies in `low..high`: a
+    /// branch per halving, so an adjoint reaches the element that was read.
+    fn pick(
+        &mut self,
+        base: &Leaf,
+        (low, high): (usize, usize),
+        index: &Leaf,
+        ty: &HirType,
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        let at = integer_leaf(low as i128, index.value_ty(), span);
+        if high - low <= 1 {
+            return self.project(base, Step::Element(&at), ty, span);
         }
+        let middle = low + (high - low) / 2;
+        let below = Op::Binary {
+            op: BinaryOp::Less,
+            left: index.clone(),
+            right: integer_leaf(middle as i128, index.value_ty(), span),
+        };
+        let below = self.push(&HirType::Bool, span, below);
+        let value = self.fork(
+            below,
+            [
+                &mut |this: &mut Self| this.pick(base, (low, middle), index, ty, span).map(Some),
+                &mut |this: &mut Self| this.pick(base, (middle, high), index, ty, span).map(Some),
+            ],
+            span,
+        )?;
+        value.ok_or_else(|| self.malformed("an element read has no value"))
+    }
+
+    /// The value at `place`, which is rooted at a binding the derivative reads and never
+    /// writes: a number, `bool`, `char` or borrow is copied, a tensor borrowed, and an
+    /// aggregate, a collection or a string is the place itself.
+    pub(super) fn place_value(&mut self, place: HirExpr) -> Result<Leaf, LoweringError> {
+        let span = place.span;
+        let ty = place.ty.clone();
+        match &ty {
+            _ if is_copied_field(&ty) => Ok(self.push(&ty, span, Op::Constant(place))),
+            HirType::Reference {
+                mutable: false,
+                inner,
+            } if !matches!(**inner, HirType::Function { .. } | HirType::DynObject(..)) => {
+                Ok(self.push(&ty, span, Op::Constant(place)))
+            }
+            HirType::Tensor { .. } => Ok(self.field_borrow(place)),
+            _ if is_place_type(&ty) => Ok(Leaf::Const(place)),
+            _ => Err(self.refuse(describe_expr(&place), span)),
+        }
+    }
+
+    /// The number, `bool` or `char` `leaf` holds, read through a borrow of one.
+    pub(super) fn scalar_of(&mut self, leaf: Leaf, span: Span) -> Leaf {
+        let HirType::Reference { inner, .. } = leaf.ty().clone() else {
+            return leaf;
+        };
+        match place_of(&leaf, span) {
+            Some(place) if is_scalar(&inner) => {
+                let kind = HirExprKind::Deref {
+                    operand: Box::new(place),
+                };
+                let read = HirExpr::new(kind, (*inner).clone(), span);
+                self.push(&inner, span, Op::Constant(read))
+            }
+            _ => leaf,
+        }
+    }
+
+    /// `leaf` as the parts it is made of, each place read where it lives. A value that is
+    /// not an aggregate is itself.
+    pub(super) fn expand(&mut self, leaf: &Leaf, span: Span) -> Result<Leaf, LoweringError> {
+        if matches!(
+            leaf,
+            Leaf::Built { .. } | Leaf::Function { .. } | Leaf::Unset
+        ) {
+            return Ok(leaf.clone());
+        }
+        let ty = leaf.value_ty().clone();
+        let mut parts = Vec::new();
+        match &ty {
+            HirType::Struct(name) => {
+                let Some(declared) = self.functions.structs.get(name.as_str()).copied() else {
+                    return Err(self.malformed("a value of a struct no item declares"));
+                };
+                for field in &declared.fields {
+                    let value = self.project(leaf, Step::Field(&field.name), &field.ty, span)?;
+                    parts.push((field.name.clone(), value));
+                }
+            }
+            HirType::Tuple(elements) => {
+                for (index, element) in elements.iter().enumerate() {
+                    let value = self.project(leaf, Step::Tuple(index), element, span)?;
+                    parts.push((index.to_string(), value));
+                }
+            }
+            HirType::Array { element, size } => {
+                if *size > MAX_UNROLLED_ELEMENTS {
+                    let construct = format!(
+                        "a change to an array of more than {MAX_UNROLLED_ELEMENTS} elements"
+                    );
+                    return Err(self.refuse(&construct, span));
+                }
+                for index in 0..*size {
+                    let at = integer_leaf(index as i128, &HirType::U64, span);
+                    let value = self.project(leaf, Step::Element(&at), element, span)?;
+                    parts.push((index.to_string(), value));
+                }
+            }
+            HirType::Enum(name) => {
+                let Some(declared) = self.functions.enums.get(name.as_str()).copied() else {
+                    return Err(self.malformed("a value of an enum no item declares"));
+                };
+                let Some(place) = place_of(leaf, span) else {
+                    return Err(self.malformed("an enum value with no place"));
+                };
+                if declared.variants.iter().any(|v| !v.fields.is_empty()) {
+                    return Err(self.refuse(
+                        "an enum with a payload, read from outside the body, carried out of a branch or a loop",
+                        span,
+                    ));
+                }
+                let arms = (0..declared.variants.len() as u32)
+                    .map(|tag| HirMatchArm {
+                        tests: vec![HirMatchTest::Tag { tag }],
+                        bindings: Vec::new(),
+                        guard: None,
+                        body: HirExpr::new(
+                            HirExprKind::Literal(Literal::Integer(tag.into(), None)),
+                            HirType::U32,
+                            span,
+                        ),
+                    })
+                    .collect();
+                let kind = HirExprKind::Match {
+                    scrutinee: Box::new(through_borrow(place)),
+                    arms,
+                };
+                let tag = HirExpr::new(kind, HirType::U32, span);
+                let tag = self.push(&HirType::U32, span, Op::Constant(tag));
+                parts.push((TAG_PART.to_string(), tag));
+            }
+            _ => return Ok(leaf.clone()),
+        }
+        Ok(Leaf::Built { parts, ty })
+    }
+
+    /// Payload `slot`, of type `ty`, of the enum value `base`, whose tag is known to be `tag`.
+    pub(super) fn payload(
+        &mut self,
+        base: &Leaf,
+        (tag, slot): (u32, usize),
+        ty: &HirType,
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        if let Leaf::Built { parts, .. } = base {
+            let key = payload_part(tag, slot);
+            // A variant the body never builds has no payload, and no path reads it.
+            let part = parts.iter().find(|(name, _)| *name == key);
+            return Ok(part.map_or(Leaf::Unset, |(_, value)| value.clone()));
+        }
+        if self.functions.owns(ty) {
+            return Err(self.refuse(
+                "a payload that owns its value, matched out of an enum the body did not build",
+                span,
+            ));
+        }
+        let Some(place) = place_of(base, span) else {
+            return Err(self.malformed("a payload read of a value with no place"));
+        };
+        let arm = |tests, bindings, body| HirMatchArm {
+            tests,
+            bindings,
+            guard: None,
+            body,
+        };
+        let name = PAYLOAD_BINDING.to_string();
+        let mut binding = HirMatchBinding::of_payload_slot(name.clone(), ty.clone(), slot);
+        binding.ty = ty.clone();
+        let read = HirExpr::new(HirExprKind::Variable(name), ty.clone(), span);
+        let kind = HirExprKind::Match {
+            scrutinee: Box::new(through_borrow(place)),
+            arms: vec![
+                arm(vec![HirMatchTest::Tag { tag }], vec![binding], read),
+                arm(
+                    vec![HirMatchTest::Wildcard],
+                    Vec::new(),
+                    panic_text(WRONG_VARIANT, span),
+                ),
+            ],
+        };
+        let value = HirExpr::new(kind, ty.clone(), span);
+        Ok(self.push(ty, span, Op::Constant(value)))
+    }
+
+    /// `target = value` for a local binding or a part of one. The binding gets a new value
+    /// with that part replaced, so nothing already read from it changes.
+    pub(super) fn write(
+        &mut self,
+        target: &HirExpr,
+        value: Leaf,
+        span: Span,
+    ) -> Result<(), LoweringError> {
+        let (object, key) = match &target.kind {
+            HirExprKind::Variable(name) => {
+                let _ = self.aliases.insert(name.clone(), value);
+                return Ok(());
+            }
+            HirExprKind::Deref { operand } => return self.write(operand, value, span),
+            HirExprKind::FieldAccess { object, field } => (object, field.clone()),
+            HirExprKind::TupleIndex { object, index } => (object, index.to_string()),
+            HirExprKind::Index { object, index }
+                if matches!(object.ty.referent(), HirType::Array { .. }) =>
+            {
+                let Some(position) = literal_position(index) else {
+                    return Err(self.refuse(
+                        "an assignment to an array element at a computed position",
+                        span,
+                    ));
+                };
+                (object, position.to_string())
+            }
+            _ => return Err(self.refuse("an assignment to anything but a local binding", span)),
+        };
+        let base = self.leaf(object)?;
+        let Leaf::Built { mut parts, ty } = self.expand(&base, span)? else {
+            return Err(self.refuse("an assignment to a part of this value", span));
+        };
+        match parts.iter_mut().find(|(name, _)| *name == key) {
+            Some((_, part)) => *part = value,
+            None => return Err(self.malformed("a write of a part the value does not have")),
+        }
+        self.write(object, Leaf::Built { parts, ty }, span)
     }
 
     /// A borrow of the tensor field `place` names, taken where the body reads it. The primal
     /// reads such a field through a borrow of the receiver, so the derivative does the same:
     /// the replay and the reverse pass read every operand through a borrow anyway, and the
     /// receiver is never written while the derivative runs.
-    pub(super) fn field_borrow(&mut self, place: &HirExpr) -> Result<Leaf, LoweringError> {
-        let place = self.rebase_place(place)?;
+    fn field_borrow(&mut self, place: HirExpr) -> Leaf {
         let listed = receiver_path(&place)
             .and_then(|path| self.wrt.iter().find(|(listed, _)| *listed == path));
         if let Some((_, borrow)) = listed {
-            return Ok(borrow.clone());
+            return borrow.clone();
         }
-        Ok(self.borrow_of(place))
+        self.borrow_of(place)
     }
 
-    /// A shared borrow of the tensor at `place`, which is already rooted at a binding of
+    /// A shared borrow of the value at `place`, which is already rooted at a binding of
     /// the derivative function.
     pub(super) fn borrow_of(&mut self, place: HirExpr) -> Leaf {
         let span = place.span;
@@ -170,68 +529,5 @@ impl<'f> Linearizer<'f> {
         };
         let borrow = HirExpr::new(kind, ty.clone(), span);
         self.push(&ty, span, Op::Constant(borrow))
-    }
-
-    /// The field chain `place` with its root renamed to the binding that holds it in the
-    /// derivative function: `self` or a parameter as written, or, inside an inlined callee,
-    /// the caller's value the parameter stands for.
-    ///
-    /// The root is a constant by construction. The tape builds no struct or array value and
-    /// never differentiates one, so one it can reach is the receiver or a parameter, and the
-    /// body cannot assign to either; every field it reads is the same value at every read.
-    /// An array position must be a literal, so that a read of a `wrt:` element is known to
-    /// be that element.
-    pub(super) fn rebase_place(&mut self, place: &HirExpr) -> Result<HirExpr, LoweringError> {
-        let kind = match &place.kind {
-            HirExprKind::FieldAccess { object, field } => {
-                // A struct the body built holds a place as one of its fields.
-                let object = match self.built_field(object)? {
-                    Some(Leaf::Const(inner)) => inner,
-                    Some(_) => return Err(self.refuse("a field of a computed value", place.span)),
-                    None => self.rebase_place(object)?,
-                };
-                HirExprKind::FieldAccess {
-                    object: Box::new(object),
-                    field: field.clone(),
-                }
-            }
-            HirExprKind::Index { object, index } => {
-                if literal_position(index).is_none() {
-                    return Err(self.refuse("an array element at a computed position", index.span));
-                }
-                HirExprKind::Index {
-                    object: Box::new(self.rebase_place(object)?),
-                    index: index.clone(),
-                }
-            }
-            // A borrowed capture's field is read through the reference standing for it.
-            HirExprKind::Deref { operand } if matches!(operand.kind, HirExprKind::Variable(_)) => {
-                return self.rebase_place(operand);
-            }
-            HirExprKind::Variable(_) => match self.leaf(place)? {
-                Leaf::Var { name, ty }
-                    if matches!(ty.referent(), HirType::Struct(_) | HirType::Array { .. }) =>
-                {
-                    return Ok(HirExpr::new(HirExprKind::Variable(name), ty, place.span));
-                }
-                // An inlined callee's parameter standing for a field of the caller's value.
-                Leaf::Const(inner)
-                    if matches!(
-                        inner.ty.referent(),
-                        HirType::Struct(_) | HirType::Array { .. }
-                    ) =>
-                {
-                    return Ok(inner);
-                }
-                _ => {
-                    return Err(self.refuse(
-                        "a field or element of a value that is neither a struct nor an array",
-                        place.span,
-                    ));
-                }
-            },
-            _ => return Err(self.refuse("a field of a computed value", place.span)),
-        };
-        Ok(HirExpr::new(kind, place.ty.clone(), place.span))
     }
 }

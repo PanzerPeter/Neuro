@@ -537,23 +537,31 @@ fn a_mutable_reference_head_is_frozen_for_the_loop() {
     assert!(accepted, "a key view leaves the map readable: {printed}");
 }
 
+/// The gradient of a row goes back to its place in the matrix.
 #[test]
-fn a_differentiated_body_refuses_the_loop() {
-    let text = super::compile_harness::compile_rejected(
+fn a_differentiated_body_walks_the_rows() {
+    let printed = stdout_of(
         "tensor_loop_grad.nr",
         r#"
 @grad
 func f(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     mut s: f32 = 0.0
-    for row in w {
-        s = s + row.sum()
+    for (i, row) in w.enumerate() {
+        s = s + row.sum() * (i as f32 + 1.0)
     }
     Tensor::scalar(s)
 }
-func main() -> i32 { 0 }
+func main() -> i32 {
+    mut w: Tensor<f32, [2, 2]> = [[1.0, 2.0], [3.0, 4.0]]
+    val l = f(&mut w)
+    l.backward()
+    val g = w.grad()
+    println("{l.item()}: {g[0, 0]} {g[0, 1]} {g[1, 0]} {g[1, 1]}")
+    return 0
+}
 "#,
     );
-    assert!(text.contains("a `for` loop over a collection"), "{text}");
+    assert_eq!(printed, "17.0: 1.0 1.0 2.0 2.0\n");
 }
 
 /// Device rows against `fake_libcuda.c`, a driver backed by host memory: a view into a

@@ -2,8 +2,9 @@
 //!
 //! Every value the body computes becomes one [`Entry`] whose operands are [`Leaf`]s: a
 //! named value or a scalar constant written in place. Control flow keeps its structure:
-//! an `if` becomes a [`Branch`] holding one tape per arm, a `while` a [`Loop`] holding the
-//! tapes of its condition and body. The reverse sweep then walks tapes backwards and
+//! an `if` or a `match` becomes a [`Branch`] holding one tape per arm, every loop a [`Loop`]
+//! holding the tapes of its condition and body, and an early exit a flag those carry
+//! ([`exits`]). The reverse sweep then walks tapes backwards and
 //! never has to walk an expression.
 //!
 //! Mutation is versioning. Each assignment rebinds the name to the leaf of its new value,
@@ -22,9 +23,9 @@ use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
-    HirCapture, HirClosure, HirExpr, HirExprKind, HirFunction, HirImpl, HirItem, HirMathOp,
-    HirMethod, HirParam, HirReduceOp, HirSelfParam, HirStmt, HirStruct, HirTensorApply,
-    HirTensorAxis, HirType,
+    HirCapture, HirClosure, HirCollectionKind, HirEnum, HirExpr, HirExprKind, HirFunction, HirImpl,
+    HirItem, HirMathOp, HirMethod, HirParam, HirReduceOp, HirSelfParam, HirStmt, HirStruct,
+    HirTensorApply, HirTensorAxis, HirType,
 };
 use shared_types::Span;
 
@@ -33,16 +34,22 @@ use crate::{LoweringError, is_numeric};
 use super::callee::Calls;
 use super::emit::{self, tensor_parts};
 use super::{FieldPath, METHOD_SEPARATOR, RECEIVER, WrtField};
-use control::returns;
-use leaf::{clone_call, cloned_tensor, is_arithmetic, is_array};
+use exits::{Frame, FrameKind, Guard};
+use leaf::{Step, TAG_PART, clone_call, cloned_tensor, is_arithmetic, payload_part};
 use positions::{
-    describe_expr, is_float_valued, is_scalar, is_slot_type, literal_index, repeats, slice_sources,
+    bool_leaf, describe_expr, integer_leaf, is_float_valued, is_scalar, is_slot_type, known_bool,
+    literal_index, repeats, slice_sources,
 };
 
 mod calls;
 mod control;
+mod exits;
 mod leaf;
+mod matching;
+mod merge;
 mod positions;
+
+pub(super) use leaf::is_place_type;
 
 /// The prefix of every name the tape generates. User names may not contain `__`, so no
 /// generated name can shadow a binding the body declared.
@@ -86,13 +93,19 @@ pub(super) enum Leaf {
     /// or a struct or array place rooted at a binding of the derivative function, which the
     /// body cannot assign to, so every read of it is the same value.
     Const(HirExpr),
-    /// A struct value the body built, held field by field: a read of a field is the field's
-    /// leaf, so an active tensor in it is differentiated like any other tape value. It
-    /// becomes a struct again only where a call needs one by value ([`emit::operand`]).
-    Struct {
-        fields: Vec<(String, Leaf)>,
+    /// An aggregate the body built or changed, held part by part: a read of a part is the
+    /// part's leaf, so an active tensor in it is differentiated like any other tape value.
+    /// A struct's parts are named by field, a tuple's and an array's by position, and an
+    /// enum's are its tag and the payloads of the variants it was built as. It becomes a
+    /// value again only where a call needs one ([`emit::operand`]).
+    Built {
+        parts: Vec<(String, Leaf)>,
         ty: HirType,
     },
+    /// No value: what an arm that leaves the body gives in place of one, and what a returned
+    /// value, a `break` value or an uninitialized binding is before it is set. No path that
+    /// reads it can run.
+    Unset,
     /// A function value whose target is known here: a function or a lifted closure by
     /// name, each capture bound to the leaf it snapshots where the closure was written.
     /// It is never an operand. A call through it calls the target, and a slot refuses
@@ -107,7 +120,8 @@ pub(super) enum Leaf {
 impl Leaf {
     pub(super) fn ty(&self) -> &HirType {
         match self {
-            Leaf::Var { ty, .. } | Leaf::Function { ty, .. } | Leaf::Struct { ty, .. } => ty,
+            Leaf::Var { ty, .. } | Leaf::Function { ty, .. } | Leaf::Built { ty, .. } => ty,
+            Leaf::Unset => &HirType::Void,
             Leaf::Const(expr) => &expr.ty,
         }
     }
@@ -120,7 +134,7 @@ impl Leaf {
     pub(super) fn var_name(&self) -> Option<&str> {
         match self {
             Leaf::Var { name, .. } => Some(name),
-            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Struct { .. } => None,
+            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Built { .. } | Leaf::Unset => None,
         }
     }
 }
@@ -149,12 +163,12 @@ pub(super) enum Op {
         object: Leaf,
         positions: Vec<Leaf>,
     },
-    /// A slice at literal bounds. `sources[r]` is the row-major offset in `object` of
-    /// the result's element `r`.
+    /// A slice. `sources[r]` is the row-major offset in `object` of the result's element
+    /// `r`, or `None` when some position is known only at run time.
     Slice {
         object: Leaf,
         axes: Vec<HirTensorAxis>,
-        sources: Vec<usize>,
+        sources: Option<Vec<usize>>,
     },
     /// `.t()`, `.permute(...)`, `.reshape(...)` or `.flatten(...)`. The node consumes its
     /// receiver, so the replay casts a copy.
@@ -253,7 +267,11 @@ pub(super) struct Slot {
     pub(super) active: bool,
 }
 
-impl Slot {}
+impl Slot {
+    fn is_float(&self) -> bool {
+        is_float_valued(&self.ty)
+    }
+}
 
 /// One arm of a [`Branch`]: its tape, and the value it gives each of the branch's merges.
 #[derive(Debug)]
@@ -322,6 +340,8 @@ pub(super) struct Functions<'f> {
     methods: HashMap<String, (Vec<HirParam>, &'f HirMethod)>,
     /// Every struct by name, which a by-value copy walks.
     pub(super) structs: HashMap<&'f str, &'f HirStruct>,
+    /// Every enum by name, which a by-value copy and a pattern read.
+    enums: HashMap<&'f str, &'f HirEnum>,
     /// The types with a `Drop` impl, which no copy the derivative makes may duplicate.
     pub(super) dropped: HashSet<&'f str>,
     /// The `@no_grad` functions, which a call runs as written, a constant to the derivative.
@@ -339,6 +359,7 @@ impl<'f> Functions<'f> {
             closures: HashMap::new(),
             methods: HashMap::new(),
             structs: HashMap::new(),
+            enums: HashMap::new(),
             dropped: HashSet::new(),
             no_grad,
             items,
@@ -354,6 +375,9 @@ impl<'f> Functions<'f> {
                 }
                 HirItem::Struct(declared) => {
                     let _ = functions.structs.insert(declared.name.as_str(), declared);
+                }
+                HirItem::Enum(declared) => {
+                    let _ = functions.enums.insert(declared.name.as_str(), declared);
                 }
                 HirItem::Impl(block) => functions.add_impl(block),
                 _ => {}
@@ -384,6 +408,31 @@ impl<'f> Functions<'f> {
             params.extend(method.params.iter().cloned());
             let key = format!("{}{METHOD_SEPARATOR}{}", block.type_name, method.name);
             let _ = self.methods.insert(key, (params, method));
+        }
+    }
+
+    /// Whether a value of `ty` owns something, so reading it out of a place moves it.
+    fn owns(&self, ty: &HirType) -> bool {
+        match ty {
+            HirType::Struct(name) => {
+                self.dropped.contains(name.as_str())
+                    || self
+                        .structs
+                        .get(name.as_str())
+                        .is_none_or(|declared| declared.fields.iter().any(|f| self.owns(&f.ty)))
+            }
+            HirType::Enum(name) => {
+                self.dropped.contains(name.as_str())
+                    || self.enums.get(name.as_str()).is_none_or(|declared| {
+                        let mut fields = declared.variants.iter().flat_map(|v| &v.fields);
+                        fields.any(|field| self.owns(&field.ty))
+                    })
+            }
+            HirType::Tuple(elements) => elements.iter().any(|element| self.owns(element)),
+            HirType::Array { element, .. } => self.owns(element),
+            HirType::Newtype { inner, .. } => self.owns(inner),
+            HirType::Reference { mutable, .. } => *mutable,
+            _ => !is_scalar(ty),
         }
     }
 
@@ -520,6 +569,8 @@ pub(super) fn linearize<'f>(
         aliases: HashMap::new(),
         params,
         scopes: Vec::new(),
+        frames: Vec::new(),
+        guards: Vec::new(),
         active: differentiated.iter().map(|name| name.to_string()).collect(),
         slots: HashSet::new(),
         wrt: Vec::with_capacity(fields.len()),
@@ -542,7 +593,9 @@ pub(super) fn linearize<'f>(
         }
         linearizer.wrt.push((field.path.clone(), borrow));
     }
-    let loss = linearizer.body_value(&primal.body, &primal.return_type)?;
+    let loss = linearizer
+        .body_value(&primal.body, true)?
+        .ok_or_else(|| linearizer.malformed("the body has no final loss expression"))?;
     Ok(Tape {
         nodes: linearizer.nodes,
         active: linearizer.active,
@@ -554,6 +607,7 @@ pub(super) fn linearize<'f>(
 
 /// The head of a `for` over a range, as `HirStmt::ForRange` carries it.
 struct ForRange<'a> {
+    label: Option<&'a str>,
     index: Option<&'a str>,
     iterator: &'a str,
     start: &'a HirExpr,
@@ -600,6 +654,10 @@ struct Linearizer<'f> {
     /// own: through a `&mut` it would write the caller's value.
     params: HashMap<String, Leaf>,
     scopes: Vec<Scope>,
+    /// The body and the loops being linearized, outermost first.
+    frames: Vec<Frame>,
+    /// The branches still open, outermost first.
+    guards: Vec<Guard>,
     active: HashSet<String>,
     slots: HashSet<String>,
     /// The borrow each `wrt:` field path is read through.
@@ -624,6 +682,15 @@ impl<'f> Linearizer<'f> {
 
     fn fresh(&mut self) -> String {
         let name = format!("{ENTRY_PREFIX}{}", self.next);
+        self.next += 1;
+        name
+    }
+
+    /// A name for a binding only the tape reads: an exit's flag, a counted loop's counter.
+    /// No source can spell it. A second derivative linearizes a body whose own bindings
+    /// have [`Self::fresh`] names, so one of those could shadow it.
+    fn hidden(&mut self) -> String {
+        let name = format!("#{}", self.next);
         self.next += 1;
         name
     }
@@ -685,10 +752,7 @@ impl<'f> Linearizer<'f> {
         if matches!(ty, HirType::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, span));
         }
-        let ty = match ty {
-            HirType::Reference { inner, .. } if matches!(**inner, HirType::Tensor { .. }) => inner,
-            _ => ty,
-        };
+        let ty = ty.referent();
         if !is_slot_type(ty) {
             return Err(self.refuse(
                 "a value of this type carried out of a branch or a loop",
@@ -717,7 +781,8 @@ impl<'f> Linearizer<'f> {
         self.aliases = before.clone();
         let outer = std::mem::take(&mut self.nodes);
         self.scopes.push(Scope::default());
-        let value = body(self);
+        let open = self.guards.len();
+        let value = body(self).and_then(|value| self.close_guards(open, value));
         let mut scope = self.scopes.pop().unwrap_or_default();
         let nodes = std::mem::replace(&mut self.nodes, outer);
         let value = value?;
@@ -735,63 +800,73 @@ impl<'f> Linearizer<'f> {
         Ok(Scoped { nodes, value, exit })
     }
 
-    /// The value a function-level statement list returns. `if c { ...; return a }`
-    /// followed by the rest of the body is `if c { ...; a } else { rest }`, so an early
-    /// return is a branch whose value is the loss.
-    fn body_value(&mut self, stmts: &[HirStmt], ty: &HirType) -> Result<Leaf, LoweringError> {
-        for (index, stmt) in stmts.iter().enumerate() {
-            match stmt {
-                HirStmt::Return {
-                    value: Some(value), ..
-                } => return self.leaf(value),
-                HirStmt::Expr(value) if index + 1 == stmts.len() => return self.leaf(value),
-                HirStmt::If {
-                    condition,
-                    then_block,
-                    else_if_blocks,
-                    else_block,
-                    span,
-                } if else_if_blocks.is_empty() && returns(then_block) => {
-                    let mut rest = else_block.clone().unwrap_or_default();
-                    rest.extend_from_slice(&stmts[index + 1..]);
-                    let condition = self.leaf(condition)?;
-                    let value = self.fork(
-                        condition,
-                        Some(ty),
-                        [
-                            &mut |this: &mut Self| this.body_value(then_block, ty).map(Some),
-                            &mut |this: &mut Self| this.body_value(&rest, ty).map(Some),
-                        ],
-                        *span,
-                    )?;
-                    return value.ok_or_else(|| self.malformed("an early return has no value"));
-                }
-                other => self.stmt(other)?,
+    /// What a function body returns, `None` for one that is not `valued`. Its returns are
+    /// exits of the frame it opens, and its last expression is one more return.
+    fn body_value(
+        &mut self,
+        stmts: &[HirStmt],
+        valued: bool,
+    ) -> Result<Option<Leaf>, LoweringError> {
+        let (skip, result) = (self.hidden(), self.hidden());
+        let span = Span::new(0, 0);
+        let _ = self.aliases.insert(skip.clone(), bool_leaf(false, span));
+        let _ = self.aliases.insert(result.clone(), Leaf::Unset);
+        let frame = Frame {
+            kind: FrameKind::Body,
+            skip: skip.clone(),
+            value: result.clone(),
+        };
+        let outer = std::mem::replace(&mut self.frames, vec![frame]);
+        let before = self.aliases.clone();
+        let body = self.scoped(&before, &mut |this: &mut Self| {
+            let value = this.arm(stmts, valued)?;
+            if let (Some(value), false) = (value, this.exited()) {
+                let _ = this.aliases.insert(result.clone(), value);
             }
-        }
-        Err(self.malformed("the body has no final loss expression"))
+            Ok(None)
+        })?;
+        self.frames = outer;
+        self.nodes.extend(body.nodes);
+        self.aliases = body.exit;
+        let _ = self.aliases.remove(&skip);
+        let value = self.aliases.remove(&result);
+        Ok(value.filter(|value| *value != Leaf::Unset))
     }
 
     fn block(&mut self, stmts: &[HirStmt]) -> Result<(), LoweringError> {
-        stmts.iter().try_for_each(|stmt| self.stmt(stmt))
+        for stmt in stmts {
+            // Nothing after an exit every path takes can run.
+            if self.exited() {
+                break;
+            }
+            self.stmt(stmt)?;
+        }
+        Ok(())
     }
 
-    /// The statements of an arm; when the `if` is an expression of type `value_ty`, the
-    /// arm's trailing expression is its value.
-    fn arm(
-        &mut self,
-        stmts: &[HirStmt],
-        value_ty: Option<&HirType>,
-    ) -> Result<Option<Leaf>, LoweringError> {
-        let Some(_) = value_ty else {
+    /// The statements of an arm; when it is `valued`, its trailing expression is its value,
+    /// and an arm that leaves instead has [`Leaf::Unset`].
+    fn arm(&mut self, stmts: &[HirStmt], valued: bool) -> Result<Option<Leaf>, LoweringError> {
+        if !valued {
             self.block(stmts)?;
             return Ok(None);
-        };
-        let Some((HirStmt::Expr(value), leading)) = stmts.split_last() else {
-            return Err(self.malformed("an `if` expression arm has no trailing value"));
+        }
+        let Some((last, leading)) = stmts.split_last() else {
+            return Err(self.malformed("an arm that should have a value is empty"));
         };
         self.block(leading)?;
-        self.leaf(value).map(Some)
+        if !self.exited() {
+            match last {
+                HirStmt::Expr(value) if value.ty != HirType::Void => {
+                    return self.leaf(value).map(Some);
+                }
+                _ => self.stmt(last)?,
+            }
+        }
+        if self.exited() {
+            return Ok(Some(Leaf::Unset));
+        }
+        Err(self.malformed("an arm that should have a value has none"))
     }
 
     fn leaf(&mut self, expr: &HirExpr) -> Result<Leaf, LoweringError> {
@@ -801,7 +876,11 @@ impl<'f> Linearizer<'f> {
             return self.leaf(receiver);
         }
         match &expr.kind {
-            HirExprKind::Literal(_) if is_scalar(&expr.ty) => Ok(Leaf::Const(expr.clone())),
+            HirExprKind::Literal(_)
+                if is_scalar(&expr.ty) || *expr.ty.referent() == HirType::String =>
+            {
+                Ok(Leaf::Const(expr.clone()))
+            }
             HirExprKind::Variable(name) => {
                 if let Some(leaf) = self.aliases.get(name).or_else(|| self.params.get(name)) {
                     return Ok(leaf.clone());
@@ -847,7 +926,10 @@ impl<'f> Linearizer<'f> {
                 })
             }
             // `x |> |v| ...` desugars to a block binding the closure and calling it.
-            HirExprKind::Block { stmts } => self.block_value(stmts, &expr.ty),
+            HirExprKind::Block { stmts } => {
+                let value = self.block_value(stmts, true)?;
+                value.ok_or_else(|| self.malformed("a block value has no tail"))
+            }
             HirExprKind::TensorApply {
                 kind,
                 receiver,
@@ -861,36 +943,81 @@ impl<'f> Linearizer<'f> {
                 operand,
                 mutable: false,
             } => self.leaf(operand),
-            HirExprKind::StructLiteral {
-                fields, base: None, ..
-            } => {
-                let mut values = Vec::with_capacity(fields.len());
+            // A sequence borrowed as a slice is read where it lives, like the borrow of one.
+            HirExprKind::SliceCoerce { value } => self.leaf(value),
+            HirExprKind::StructLiteral { fields, base, .. } => {
+                let mut parts = Vec::with_capacity(fields.len());
                 for field in fields {
-                    values.push((field.name.clone(), self.leaf(&field.value)?));
+                    parts.push((field.name.clone(), self.leaf(&field.value)?));
                 }
-                Ok(Leaf::Struct {
-                    fields: values,
+                if let Some(base) = base {
+                    let base = self.leaf(base)?;
+                    let Leaf::Built { parts: rest, .. } = self.expand(&base, expr.span)? else {
+                        return Err(self.malformed("a struct update from no struct"));
+                    };
+                    let rest = rest
+                        .into_iter()
+                        .filter(|(name, _)| !fields.iter().any(|field| field.name == *name));
+                    parts.extend(rest);
+                }
+                Ok(Leaf::Built {
+                    parts,
                     ty: expr.ty.clone(),
                 })
             }
-            // A closure body reads a borrowed capture through its reference, which stands
-            // for the binding the closure was written beside.
-            HirExprKind::Deref { operand } if matches!(operand.kind, HirExprKind::Variable(_)) => {
+            HirExprKind::TupleLiteral { elements } | HirExprKind::ArrayLiteral { elements } => {
+                let mut parts = Vec::with_capacity(elements.len());
+                for (index, element) in elements.iter().enumerate() {
+                    parts.push((index.to_string(), self.leaf(element)?));
+                }
+                Ok(Leaf::Built {
+                    parts,
+                    ty: expr.ty.clone(),
+                })
+            }
+            HirExprKind::EnumConstruct { tag, payload, .. } => {
+                let held = integer_leaf((*tag).into(), &HirType::U32, expr.span);
+                let mut parts = vec![(TAG_PART.to_string(), held)];
+                for (slot, value) in payload.iter().enumerate() {
+                    parts.push((payload_part(*tag, slot), self.leaf(value)?));
+                }
+                Ok(Leaf::Built {
+                    parts,
+                    ty: expr.ty.clone(),
+                })
+            }
+            // Reading through a borrow reads what it stands for: a binding of the body is its
+            // own value, and a borrowed number of the caller's is copied.
+            HirExprKind::Deref { operand } => {
                 let leaf = self.leaf(operand)?;
-                match leaf.ty() {
-                    HirType::Reference { inner, .. } if is_scalar(inner) => {
-                        Err(self.refuse(describe_expr(expr), expr.span))
-                    }
-                    _ => Ok(leaf),
-                }
+                Ok(self.scalar_of(leaf, expr.span))
             }
-            HirExprKind::FieldAccess { .. } => {
-                if let Some(value) = self.built_field(expr)? {
-                    return Ok(value);
-                }
-                self.place_value(expr)
+            HirExprKind::FieldAccess { object, field } => {
+                let object = self.leaf(object)?;
+                self.project(&object, Step::Field(field), &expr.ty, expr.span)
             }
-            HirExprKind::Index { object, .. } if is_array(&object.ty) => self.place_value(expr),
+            HirExprKind::TupleIndex { object, index } => {
+                let object = self.leaf(object)?;
+                self.project(&object, Step::Tuple(*index), &expr.ty, expr.span)
+            }
+            HirExprKind::Index { object, index } => {
+                let object = self.leaf(object)?;
+                let sequence = match object.value_ty() {
+                    HirType::Array { .. } | HirType::Slice(_) => true,
+                    HirType::Collection { kind, .. } => *kind == HirCollectionKind::Vec,
+                    _ => false,
+                };
+                if !sequence {
+                    return Err(self.refuse(describe_expr(expr), expr.span));
+                }
+                let index = self.leaf(index)?;
+                self.project(&object, Step::Element(&index), &expr.ty, expr.span)
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                let value = self.match_value(scrutinee, arms, true, expr.span)?;
+                value.ok_or_else(|| self.malformed("a `match` expression has no value"))
+            }
+            HirExprKind::Loop { label, body } => self.loop_value(label.as_deref(), body, expr.span),
             HirExprKind::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,
@@ -898,7 +1025,7 @@ impl<'f> Linearizer<'f> {
             } => self.short_circuit(*op, left, right, expr),
             HirExprKind::Binary { op, left, right }
                 if (is_arithmetic(*op) && is_float_valued(&expr.ty))
-                    || (is_scalar(&expr.ty) && is_scalar(&left.ty) && is_scalar(&right.ty)) =>
+                    || (is_scalar(&expr.ty) && is_compared(&left.ty) && is_compared(&right.ty)) =>
             {
                 let left = self.leaf(left)?;
                 let right = self.leaf(right)?;
@@ -913,6 +1040,9 @@ impl<'f> Linearizer<'f> {
                 if (*op == UnaryOp::Negate && is_float_valued(&expr.ty)) || is_scalar(&expr.ty) =>
             {
                 let operand = self.leaf(operand)?;
+                if let (UnaryOp::Not, Some(known)) = (op, known_bool(&operand)) {
+                    return Ok(bool_leaf(!known, expr.span));
+                }
                 let op = Op::Unary { op: *op, operand };
                 Ok(self.push(&expr.ty, expr.span, op))
             }
@@ -927,7 +1057,7 @@ impl<'f> Linearizer<'f> {
                     then_block,
                     else_if_blocks,
                     else_block.as_deref(),
-                    Some(&expr.ty),
+                    true,
                     expr.span,
                 )?;
                 value.ok_or_else(|| self.malformed("an `if` expression has no value"))
@@ -945,7 +1075,7 @@ impl<'f> Linearizer<'f> {
                 };
                 Ok(self.push(&expr.ty, expr.span, op))
             }
-            HirExprKind::TensorLiteral { elements } if is_float_valued(&expr.ty) => {
+            HirExprKind::TensorLiteral { elements } => {
                 let elements = elements
                     .iter()
                     .map(|element| self.leaf(element))
@@ -974,14 +1104,24 @@ impl<'f> Linearizer<'f> {
                 let op = Op::Read { object, positions };
                 Ok(self.push(&expr.ty, expr.span, op))
             }
-            HirExprKind::TensorIndex { object, axes } if is_float_valued(&expr.ty) => {
-                let Some(sources) = slice_sources(&object.ty, axes) else {
-                    return Err(self.refuse("a tensor slice at a computed position", expr.span));
-                };
+            HirExprKind::TensorIndex { object, axes }
+                if tensor_parts(&expr.ty).is_some() && tensor_parts(&object.ty).is_some() =>
+            {
+                let sources = slice_sources(&object.ty, axes);
                 let object = self.leaf(object)?;
+                let mut read = Vec::with_capacity(axes.len());
+                for axis in axes {
+                    read.push(match axis {
+                        HirTensorAxis::Position(position) => {
+                            let position = self.leaf(position)?;
+                            HirTensorAxis::Position(emit::operand(&position, expr.span))
+                        }
+                        other => other.clone(),
+                    });
+                }
                 let op = Op::Slice {
                     object,
-                    axes: axes.clone(),
+                    axes: read,
                     sources,
                 };
                 Ok(self.push(&expr.ty, expr.span, op))
@@ -1001,7 +1141,11 @@ impl<'f> Linearizer<'f> {
                 };
                 Ok(self.push(&expr.ty, expr.span, op))
             }
-            HirExprKind::Cast { value } if is_numeric(&expr.ty) && is_numeric(&value.ty) => {
+            HirExprKind::Cast { value }
+                if is_numeric(&expr.ty)
+                    && (is_numeric(&value.ty)
+                        || matches!(value.ty, HirType::Bool | HirType::Char)) =>
+            {
                 let operand = self.leaf(value)?;
                 Ok(self.push(&expr.ty, expr.span, Op::Convert(operand)))
             }
@@ -1056,13 +1200,18 @@ impl<'f> Linearizer<'f> {
                 let detached = HirExpr::new(kind, expr.ty.clone(), expr.span);
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(detached)))
             }
-            HirExprKind::Call { callee, args } => self.call(callee, args, expr.span),
+            HirExprKind::Call { callee, args } => self.call(callee, args, expr),
             _ => Err(self.refuse(describe_expr(expr), expr.span)),
         }
     }
 }
 
-/// Where the first active element read at a position known only at run time is in
+/// Whether an operator that gives a number or a `bool` may take an operand of `ty`.
+fn is_compared(ty: &HirType) -> bool {
+    is_scalar(ty) || *ty.referent() == HirType::String
+}
+
+/// Where the first active element or slice read at a position known only at run time is in
 /// `nodes`. Its adjoint is an element store into a zero tensor, which a second derivative
 /// would have to read back, and a tape has no element store.
 pub(super) fn run_time_read(nodes: &[Node]) -> Option<Span> {
@@ -1073,6 +1222,12 @@ pub(super) fn run_time_read(nodes: &[Node]) -> Option<Span> {
             span,
             ..
         }) if literal_offset(object.value_ty(), positions).is_none() => Some(*span),
+        Node::Entry(Entry {
+            op: Op::Slice { sources: None, .. },
+            active: true,
+            span,
+            ..
+        }) => Some(*span),
         Node::Entry(_) => None,
         Node::Branch(branch) => branch.arms.iter().find_map(|arm| run_time_read(&arm.nodes)),
         Node::Loop(looped) => {

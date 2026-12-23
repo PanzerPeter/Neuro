@@ -244,8 +244,8 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
 - **The cost grows with the parameter.** The Hessian of an `n`-element parameter is built one row at a
   time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
   buffer holds `n²` elements.
-- Under `order: 2`, an element read at a position computed at run time (`w[i]` in a loop) is refused at
-  the read, in the `@grad` function or in any function it calls.
+- Under `order: 2`, an element or a row of a differentiated tensor read at a position computed at run
+  time (`w[i]` in a loop, or a `for` over `w`) is refused at the read, in the `@grad` function or in any function it calls.
 
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
@@ -328,15 +328,41 @@ expression. Its values may use:
 The statements may be:
 
 - `val` and `mut` bindings, assignment (`x = ...`), and compound assignment (`x += ...`) to a binding
-  the body declared;
-- `if`, with any number of `else if` arms and an optional `else`, as a statement or as an expression.
-  An arm of an `if` at the top level of the body may end in `return`. The rest of the body is then the
-  other arm;
-- `while`, including loops whose trip count depends on the differentiated parameters;
-- `for` over a range, `a..b` or `a..=b`, forwards, `.rev()`, `.step(n)` or `.enumerate()`. It is
-  differentiated as the counted `while` it is, with the bounds read once as the loop reads them. A
-  `.step(n)` stride must be an integer literal, because the replay has no run-time check against a zero
-  stride.
+  the body declared, to a field of one, or to an array element of one at a literal position;
+- `if` and `match`, as a statement or as an expression. A `match` takes every pattern the language has,
+  except that the rest of a borrowed slice (`[first, ..rest]`) cannot be bound;
+- `val PATTERN = value else { ... }`, `if val`, `while val`, `??` and `?`;
+- `while` and `loop`, including loops whose trip count depends on the differentiated parameters, and a
+  `loop` that gives a value with `break value`;
+- `for` over a range, an array, a slice, a `Vec`, a map, a tensor or an iterator, with the adapters the
+  loop takes elsewhere. The length is read once, as the loop reads it. A `.step(n)` stride must be an
+  integer literal, because the replay has no run-time check against a zero stride;
+- `break` and `continue`, with or without a label, and `return` anywhere;
+- `panic`, `unreachable` and `assert`, which stop the program where the function would.
+
+[`examples/tensors/gradient_control_flow.nr`](../../examples/tensors/gradient_control_flow.nr) trains a
+model kept as a list of enum layers, which the loss walks with `for` and `match`:
+
+```neuro
+func forward(w: &Tensor<f32, [2]>, layers: &[Layer], x: &Tensor<f32, [4]>) -> Tensor<f32, [4]> {
+    mut h = x * 1.0
+    for layer in layers {
+        val Option::Some(k) = weight_of(w, layer) else {
+            h = match layer {
+                Layer::Shift(by) => &h + by,
+                Layer::Square => &h * &h,
+                Layer::End => { break },
+                _ => { continue }
+            }
+            continue
+        }
+        h = &h * k
+    }
+    h
+}
+```
+
+A branch can also pick the arithmetic:
 
 ```neuro
 @grad
@@ -392,15 +418,16 @@ quadratic whose value comes from a recursive Horner evaluation.
 
 A method is called the same way, with its receiver as the first argument: `self.layer.forward(x)`,
 `m.score(&x)` and the associated function `Layer::init(x)` each get a derivative of their own. A
-struct the body builds (`Pair { a: x * 2.0, b: k }`), or a helper returns, is held field by field, so
-the gradient of a tensor inside it reaches whatever that tensor was computed from. Such a struct may be
-read by field, passed to a function or method, and returned from one, but not reassigned in a branch
-or a loop. A call that passes the receiver of a method whose `wrt:` names a field, or a struct holding
+struct, tuple, array or enum the body builds (`Pair { a: x * 2.0, b: k }`), or a helper returns, is held
+part by part, so the gradient of a tensor inside it reaches whatever that tensor was computed from.
+Such a value may be read, passed, returned, changed in a branch or a loop, and changed by a `&mut self`
+method. A call that passes the receiver of a method whose `wrt:` names a field, or a struct holding
 such a field, is followed into the callee, so the field's reads there add to its gradient. That call
 cannot be recursive. [`examples/tensors/gradient_methods.nr`](../../examples/tensors/gradient_methods.nr)
 trains a linear layer through its own `forward` method and a batch struct the loss builds.
 
-A callee may read a `&mut` parameter but not write through it, and it must return a value. The
+A callee may read a `&mut` parameter but not write through it, unless it is a `&mut self` method called
+on a struct the body holds. It must return a value. The
 reverse pass of a call runs the callee's forward computation a second time before differentiating
 it, so nothing the callee computes is kept between the two passes. A call that passes a function
 value gets a derivative of the callee for each function passed, the way a generic function gets one
@@ -471,17 +498,18 @@ holding a field listed in `wrt:` included. An unrolled
 traversal over more than 1024 elements, or over a tensor with a dynamic axis, is refused. See
 [`examples/tensors/gradient_traversal.nr`](../../examples/tensors/gradient_traversal.nr).
 
-Any other construct in a `@grad` body is a compile error that points at it: a `for` over a collection,
-a `loop` (unless its first way out is `if !condition { break }`, which makes it the `while` it spells),
-`break` and `continue`, `match`, a `return` inside a loop or anywhere but the end of an `if` arm at the
-top of the body, an assignment to a parameter, `.max()` / `.min()`, a slice at a position computed at
-run time, and an `einsum` operand that repeats a letter (a diagonal, as in a trace). A value that an
-`if` or a loop reassigns must be a float, an integer, a `bool`, or a float tensor.
+Any other construct in a `@grad` body is a compile error that points at it: an assignment to a
+parameter, `&mut` of a local passed to a call or walked by a `for`, a store into a tensor element, a
+`Vec` or an array element at a position computed at run time, `.max()` / `.min()`, and an `einsum`
+operand that repeats a letter (a diagonal, as in a trace). A branch or a loop may change numbers,
+strings, tensors with literal extents, and structs, tuples, arrays and enums of them. It cannot pick
+between two borrowed collections, or replace an enum with a payload that came from outside the body.
 
 ### Control flow in the derivative
 
-The derivative follows the path the call takes. An `if` sends the gradient back through the arm that
-ran, and a `while` sends it back through exactly the iterations that ran, last one first. Nothing is
+The derivative follows the path the call takes. An `if` or a `match` sends the gradient back through the
+arm that ran, and a loop sends it back through exactly the iterations that ran, last one first. What a
+`break`, a `continue` or a `return` skipped gets no gradient. Nothing is
 recorded to do this. The forward pass only counts iterations, and the backward pass recomputes each
 iteration's values from the loop's starting point. A loop that runs `n` times therefore costs about
 `n²/2` extra evaluations of its body in the derivative.

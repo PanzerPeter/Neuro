@@ -1,0 +1,279 @@
+//! Joining the values two paths leave in one binding, and finding what a loop carries. An
+//! aggregate is joined part by part, so only the parts that differ take a slot.
+
+use std::collections::{HashMap, HashSet};
+
+use neuro_hir::{HirExpr, HirExprKind, HirType};
+use shared_types::Span;
+
+use crate::LoweringError;
+use crate::autodiff::emit;
+
+use super::leaf::is_aggregate;
+use super::positions::{integer_value, known_bool};
+use super::{Arm, Branch, Carried, Leaf, Linearizer, Node, RUN_TIME_TARGET, Scoped, Slot};
+
+/// The arms of a branch being joined: their tapes, and the slots their values leave through.
+struct Merge {
+    condition: Leaf,
+    arms: [Vec<Node>; 2],
+    /// The names each arm's tape binds, which nothing after the branch can read.
+    local: [HashSet<String>; 2],
+    merges: Vec<Slot>,
+    outs: [Vec<Leaf>; 2],
+    span: Span,
+}
+
+/// A part of two aggregates: its name, and what each side holds there.
+type Pair = (String, Leaf, Leaf);
+
+/// The parts of two aggregates under every name either has. An enum holds the payloads of
+/// the variants it was built as, so the two sides may name different ones.
+fn paired(a: Leaf, b: Leaf) -> Option<(HirType, Vec<Pair>)> {
+    let (ty, mut left, mut right) = match (a, b) {
+        (Leaf::Built { parts, ty }, Leaf::Built { parts: right, .. }) => (ty, parts, right),
+        (Leaf::Built { parts, ty }, Leaf::Unset) => (ty, parts, Vec::new()),
+        (Leaf::Unset, Leaf::Built { parts, ty }) => (ty, Vec::new(), parts),
+        _ => return None,
+    };
+    let take = |parts: &mut Vec<(String, Leaf)>, name: &str| {
+        let at = parts.iter().position(|(part, _)| part == name);
+        at.map_or(Leaf::Unset, |at| parts.remove(at).1)
+    };
+    let mut pairs = Vec::with_capacity(left.len().max(right.len()));
+    while !left.is_empty() {
+        let (name, a) = left.remove(0);
+        let b = take(&mut right, &name);
+        pairs.push((name, a, b));
+    }
+    pairs.extend(right.into_iter().map(|(name, b)| (name, Leaf::Unset, b)));
+    Some((ty, pairs))
+}
+
+/// Whether `a` and `b` are the same value. One constant written at two places is: a flag
+/// every path sets, or the tag of a variant every path builds, has to stay a constant.
+fn same(a: &Leaf, b: &Leaf) -> bool {
+    a == b
+        || known_bool(a).is_some_and(|value| known_bool(b) == Some(value))
+        || (a.ty() == b.ty()
+            && integer_value(a).is_some_and(|value| integer_value(b) == Some(value)))
+}
+
+/// Whether reading `leaf` reads one of `names`.
+fn refers(leaf: &Leaf, names: &HashSet<String>) -> bool {
+    fn place_refers(place: &HirExpr, names: &HashSet<String>) -> bool {
+        match &place.kind {
+            HirExprKind::Literal(_) => false,
+            HirExprKind::Variable(name) => names.contains(name),
+            HirExprKind::FieldAccess { object, .. } | HirExprKind::TupleIndex { object, .. } => {
+                place_refers(object, names)
+            }
+            HirExprKind::Index { object, index } => {
+                place_refers(object, names) || place_refers(index, names)
+            }
+            HirExprKind::Deref { operand } => place_refers(operand, names),
+            _ => true,
+        }
+    }
+    match leaf {
+        Leaf::Var { name, .. } => names.contains(name),
+        Leaf::Const(place) => place_refers(place, names),
+        Leaf::Built { parts, .. } => parts.iter().any(|(_, part)| refers(part, names)),
+        Leaf::Function { captures, .. } => captures.iter().any(|(_, held)| refers(held, names)),
+        Leaf::Unset => false,
+    }
+}
+
+fn names_of(nodes: &[Node]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for node in nodes {
+        match node {
+            Node::Entry(entry) => {
+                let _ = names.insert(entry.name.clone());
+            }
+            Node::Branch(branch) => names.extend(branch.merges.iter().map(|s| s.name.clone())),
+            Node::Loop(looped) => {
+                names.extend(looped.carried.iter().map(|c| c.slot.name.clone()));
+            }
+        }
+    }
+    names
+}
+
+impl<'f> Linearizer<'f> {
+    /// Close a branch on `condition` over two finished arms: every binding they leave
+    /// different, and the value when either has one, becomes what the arm taken left.
+    pub(super) fn join(
+        &mut self,
+        condition: Leaf,
+        [then, otherwise]: [Scoped; 2],
+        span: Span,
+    ) -> Result<Option<Leaf>, LoweringError> {
+        let mut merge = Merge {
+            condition,
+            local: [names_of(&then.nodes), names_of(&otherwise.nodes)],
+            arms: [then.nodes, otherwise.nodes],
+            merges: Vec::new(),
+            outs: [Vec::new(), Vec::new()],
+            span,
+        };
+        let value = match (then.value, otherwise.value) {
+            (None, None) => None,
+            (a, b) => Some(self.merge(
+                &mut merge,
+                a.unwrap_or(Leaf::Unset),
+                b.unwrap_or(Leaf::Unset),
+            )?),
+        };
+        let mut names: Vec<String> = self.aliases.keys().cloned().collect();
+        names.sort();
+        for name in names {
+            let (Some(a), Some(b)) = (then.exit.get(&name), otherwise.exit.get(&name)) else {
+                return Err(self.malformed("an arm lost a binding it did not declare"));
+            };
+            let joined = self.merge(&mut merge, a.clone(), b.clone())?;
+            let _ = self.aliases.insert(name, joined);
+        }
+        let [then_nodes, otherwise_nodes] = merge.arms;
+        if merge.merges.is_empty() && then_nodes.is_empty() && otherwise_nodes.is_empty() {
+            return Ok(value);
+        }
+        let [then_outs, otherwise_outs] = merge.outs;
+        self.nodes.push(Node::Branch(Branch {
+            condition: merge.condition,
+            merges: merge.merges,
+            arms: [
+                Arm {
+                    nodes: then_nodes,
+                    outs: then_outs,
+                },
+                Arm {
+                    nodes: otherwise_nodes,
+                    outs: otherwise_outs,
+                },
+            ],
+            span,
+        }));
+        Ok(value)
+    }
+
+    /// One value standing for `a` after the first arm and `b` after the second.
+    fn merge(&mut self, merge: &mut Merge, a: Leaf, b: Leaf) -> Result<Leaf, LoweringError> {
+        if same(&a, &b) {
+            return Ok(a);
+        }
+        // A path that left before giving the value is never followed by a read of it, so
+        // the other path's value stands, unless its arm is the only place it can be read.
+        for (side, unset, value) in [(1, &a, &b), (0, &b, &a)] {
+            if *unset == Leaf::Unset && !refers(value, &merge.local[side]) {
+                return Ok(value.clone());
+            }
+        }
+        if (known_bool(&a), known_bool(&b)) == (Some(true), Some(false)) {
+            return Ok(merge.condition.clone());
+        }
+        if matches!(a, Leaf::Function { .. }) || matches!(b, Leaf::Function { .. }) {
+            return Err(self.refuse(RUN_TIME_TARGET, merge.span));
+        }
+        if is_aggregate(a.value_ty()) || is_aggregate(b.value_ty()) {
+            let a = self.expand_in(&mut merge.arms[0], &mut merge.local[0], &a, merge.span)?;
+            let b = self.expand_in(&mut merge.arms[1], &mut merge.local[1], &b, merge.span)?;
+            let Some((ty, pairs)) = paired(a, b) else {
+                return Err(self.malformed("two arms giving values of different kinds"));
+            };
+            let mut parts = Vec::with_capacity(pairs.len());
+            for (name, a, b) in pairs {
+                parts.push((name, self.merge(merge, a, b)?));
+            }
+            return Ok(Leaf::Built { parts, ty });
+        }
+        let ty = if a == Leaf::Unset { b.ty() } else { a.ty() }.clone();
+        let slot = self.slot(&ty, &[&a, &b], merge.span)?;
+        let leaf = slot.leaf();
+        merge.merges.push(slot);
+        merge.outs[0].push(a);
+        merge.outs[1].push(b);
+        Ok(leaf)
+    }
+
+    /// [`Self::expand`] with the reads it makes appended to `nodes`.
+    fn expand_in(
+        &mut self,
+        nodes: &mut Vec<Node>,
+        local: &mut HashSet<String>,
+        leaf: &Leaf,
+        span: Span,
+    ) -> Result<Leaf, LoweringError> {
+        let outer = std::mem::take(&mut self.nodes);
+        let expanded = self.expand(leaf, span);
+        let reads = std::mem::replace(&mut self.nodes, outer);
+        local.extend(names_of(&reads));
+        nodes.extend(reads);
+        expanded
+    }
+
+    /// Compare `state`, what a loop body starts an iteration with, to `out`, what it leaves.
+    /// A part that changes and has no slot yet gets one in `carried`, and `state` then reads
+    /// it; `outs` collects what each slot is left. Returns whether `state` or a slot's
+    /// activity changed, which means the body must be linearized again.
+    pub(super) fn carry(
+        &mut self,
+        state: &mut Leaf,
+        out: &Leaf,
+        body: &mut Vec<Node>,
+        carried: &mut Vec<Carried>,
+        outs: &mut HashMap<String, Leaf>,
+        span: Span,
+    ) -> Result<bool, LoweringError> {
+        if let Some(name) = state.var_name()
+            && let Some(slot) = carried
+                .iter_mut()
+                .map(|c| &mut c.slot)
+                .find(|s| s.name == name)
+        {
+            let widened = !slot.active && self.is_active(out) && slot.is_float();
+            if widened {
+                slot.active = true;
+                let _ = self.active.insert(slot.name.clone());
+            }
+            let _ = outs.insert(slot.name.clone(), out.clone());
+            return Ok(widened);
+        }
+        if same(state, out) || *out == Leaf::Unset {
+            return Ok(false);
+        }
+        if matches!(state, Leaf::Function { .. }) || matches!(out, Leaf::Function { .. }) {
+            return Err(self.refuse(RUN_TIME_TARGET, span));
+        }
+        if is_aggregate(state.value_ty()) || is_aggregate(out.value_ty()) {
+            let was_built = matches!(state, Leaf::Built { .. });
+            let before = self.expand(state, span)?;
+            let after = self.expand_in(body, &mut HashSet::new(), out, span)?;
+            let Some((ty, pairs)) = paired(before, after) else {
+                return Err(self.malformed("a loop leaving a value of another kind"));
+            };
+            let mut changed = !was_built;
+            let mut parts = Vec::with_capacity(pairs.len());
+            for (name, mut state, out) in pairs {
+                changed |= self.carry(&mut state, &out, body, carried, outs, span)?;
+                parts.push((name, state));
+            }
+            *state = Leaf::Built { parts, ty };
+            return Ok(changed);
+        }
+        let ty = if *state == Leaf::Unset {
+            out.ty()
+        } else {
+            state.ty()
+        }
+        .clone();
+        let slot = self.slot(&ty, &[state], span)?;
+        let entry = match state {
+            Leaf::Unset => Leaf::Const(emit::zero(&slot.ty, span)?),
+            _ => state.clone(),
+        };
+        *state = slot.leaf();
+        carried.push(Carried { slot, entry });
+        Ok(true)
+    }
+}

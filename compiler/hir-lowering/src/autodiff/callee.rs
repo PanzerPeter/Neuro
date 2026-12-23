@@ -35,7 +35,7 @@ use crate::{LoweringError, is_numeric};
 use super::emit::{self, Emitter};
 use super::rules::Adjoints;
 use super::sweep;
-use super::tape::{self, Functions, Leaf};
+use super::tape::{self, Functions, Leaf, is_place_type};
 
 /// The prefixes of the generated functions. No user name contains `__`.
 const FORWARD_PREFIX: &str = "__ad_fwd";
@@ -55,7 +55,7 @@ const CAPTURE_PREFIX: &str = "__ad_fncap";
 /// tape values, which a call is passed one by one by inlining it), or a value of any other
 /// kind.
 pub(super) fn passed_type(leaf: &Leaf) -> Option<HirType> {
-    if matches!(leaf, Leaf::Function { .. } | Leaf::Struct { .. }) {
+    if matches!(leaf, Leaf::Function { .. } | Leaf::Built { .. }) {
         return None;
     }
     let ty = leaf.ty();
@@ -68,7 +68,7 @@ pub(super) fn passed_type(leaf: &Leaf) -> Option<HirType> {
                 mutable: false,
             })
         }
-        HirType::Tensor { .. } | HirType::Struct(_) | HirType::Array { .. } => {
+        _ if is_place_type(ty) || matches!(ty, HirType::Tensor { .. }) => {
             Some(HirType::Reference {
                 inner: Box::new(ty.clone()),
                 mutable: false,
@@ -88,7 +88,7 @@ pub(super) fn is_returned(ty: &HirType) -> bool {
 /// The expression a call passes `leaf` as, at the type [`passed_type`] gave it.
 pub(super) fn pass(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf.ty() {
-        ty @ (HirType::Struct(_) | HirType::Array { .. }) => HirExpr::new(
+        ty if is_place_type(ty) => HirExpr::new(
             HirExprKind::Reference {
                 operand: Box::new(emit::operand_owned(leaf, span)),
                 mutable: false,
