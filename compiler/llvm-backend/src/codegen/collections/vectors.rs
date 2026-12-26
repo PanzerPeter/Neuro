@@ -204,6 +204,24 @@ impl<'ctx> CodegenContext<'ctx> {
         self.build_option_value(result_ty, present, value, element_ty)
     }
 
+    /// `v.__take_last()`: the last element, moved out. Only a derivative's reverse pass calls
+    /// it, once per record its forward pass pushed, so the `Vec` is never empty here and
+    /// nothing tests that it is not.
+    pub(crate) fn codegen_vec_take_last(
+        &mut self,
+        header: PointerValue<'ctx>,
+        element_ty: &Type,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let len = self.load_header_field(header, FIELD_LEN, "vec.len")?;
+        let one = self.context.i64_type().const_int(1, false);
+        let last = self.builder.build_int_sub(len, one, "vec.last")?;
+        let slot = self.vec_slot_ptr(header, element_ty, last)?;
+        let elem_llvm = self.collection_value_type(element_ty)?;
+        let value = self.builder.build_load(elem_llvm, slot, "vec.taken")?;
+        self.store_header_field(header, FIELD_LEN, last)?;
+        Ok(value)
+    }
+
     /// `v.get(i)`, which is `Some(&element)` when `i < len`, else `None`. The checked
     /// counterpart to `&v[i]`, which panics instead.
     pub(crate) fn codegen_vec_get(

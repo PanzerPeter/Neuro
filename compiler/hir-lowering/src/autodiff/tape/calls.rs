@@ -20,8 +20,8 @@ use super::leaf::{
 };
 use super::positions::{coordinates, integer_leaf, is_float_valued, is_scalar};
 use super::{
-    CLONE_METHOD, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, METHOD_SEPARATOR, Op,
-    RUN_TIME_TARGET, Traversal,
+    CLONE_METHOD, ChainedCall, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS,
+    METHOD_SEPARATOR, Op, RUN_TIME_TARGET, Traversal,
 };
 
 /// What a recursive call passing a struct that holds a `wrt:` field is refused as. Such a
@@ -372,35 +372,31 @@ impl<'f> Linearizer<'f> {
             })
             .collect();
         let result = callee.return_type.clone();
-        let mut calls = self.functions.calls.borrow_mut();
-        let signature = callee::Signature {
-            target,
-            targets: &targets,
-            inputs: &passed,
-            result: &result,
+        let differentiable = match &result {
+            HirType::Tuple(elements) => elements.iter().any(is_float_valued),
+            ty => is_float_valued(ty),
         };
-        let function = calls.forward(self.function, &signature, span);
-        // ponytail: under `split` a call with k active inputs makes k reverse calls, each
-        // replaying the callee; a tape that reads a tuple-valued call is the upgrade (LIM-337).
-        let sets = match (active.is_empty() || !is_float_valued(&result), self.split) {
-            (true, _) => Vec::new(),
-            (false, false) => vec![active],
-            (false, true) => active.into_iter().map(|index| vec![index]).collect(),
-        };
-        let derivatives = sets
-            .into_iter()
-            .map(|set| {
-                let name = calls.reverse(self.function, &signature, &set, self.split, span);
-                (name, set)
-            })
-            .collect();
-        drop(calls);
-        let op = Op::Call {
-            function,
+        let call = Op::Call(Box::new(ChainedCall {
+            signature: callee::Signature {
+                target: target.to_string(),
+                targets,
+                inputs: passed,
+                result: result.clone(),
+            },
             inputs,
-            derivatives,
+            active: if differentiable { active } else { Vec::new() },
+        }));
+        let value = self.push(&result, span, call);
+        let HirType::Tuple(elements) = &result else {
+            return Ok(value);
         };
-        Ok(self.push(&result, span, op))
+        let mut parts = Vec::with_capacity(elements.len());
+        for (index, ty) in elements.iter().enumerate() {
+            let of = value.clone();
+            let part = self.push(ty, span, Op::Part { of, index });
+            parts.push((index.to_string(), part));
+        }
+        Ok(Leaf::Built { parts, ty: result })
     }
 
     /// Whether `input` is a struct or array holding a `wrt:` field: the receiver, or a place
@@ -699,7 +695,7 @@ impl<'f> Linearizer<'f> {
             })
             .collect();
         let ret = callee.return_type.clone();
-        let body = emit::call(target, &elements, None, &ret, span);
+        let body = emit::call(target, &elements, Vec::new(), &ret, span);
         let types = params.iter().map(|param| param.ty.clone()).collect();
         let mut calls = self.functions.calls.borrow_mut();
         let lambda = Lambda {
@@ -830,10 +826,10 @@ impl<'f> Linearizer<'f> {
             .collect();
 
         let signature = callee::Signature {
-            target,
-            targets: &[],
-            inputs: &passed,
-            result: &result,
+            target: target.to_string(),
+            targets: Vec::new(),
+            inputs: passed.clone(),
+            result: result.clone(),
         };
         let element_types: Vec<HirType> = params.iter().map(|param| param.ty.clone()).collect();
         let mut calls = self.functions.calls.borrow_mut();
@@ -841,7 +837,7 @@ impl<'f> Linearizer<'f> {
             true => target.to_string(),
             false => calls.forward(self.function, &signature, span),
         };
-        let body = emit::call(&forward, &inner, None, &result, span);
+        let body = emit::call(&forward, &inner, Vec::new(), &result, span);
         let forward = Lambda {
             name: calls.closure(params.clone(), result.clone(), body, held.clone(), span),
             captures: held.clone(),
@@ -850,7 +846,7 @@ impl<'f> Linearizer<'f> {
         };
         let mut derivatives = Vec::with_capacity(active.len());
         for index in active {
-            let reverse = calls.reverse(self.function, &signature, &[index], self.split, span);
+            let reverse = calls.joint(self.function, &signature, &[index], false, span);
             let ty = passed[index].referent().clone();
             // A `.map`'s partial takes the adjoint element as the seed; a `.zip`'s takes a
             // unit seed, its traversal already holding two tensors, and is scaled after.
@@ -878,7 +874,8 @@ impl<'f> Linearizer<'f> {
                     (params.clone(), Leaf::Const(one))
                 }
             };
-            let body = emit::call(&reverse, &inner, Some(&seed), &ty, span);
+            let seed = emit::operand_owned(&seed, span);
+            let body = emit::call(&reverse, &inner, vec![seed], &ty, span);
             let types = params.iter().map(|param| param.ty.clone()).collect();
             let lambda = Lambda {
                 name: calls.closure(params, ty.clone(), body, held.clone(), span),

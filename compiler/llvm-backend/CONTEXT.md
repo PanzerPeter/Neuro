@@ -35,6 +35,8 @@ and `is_io_builtin` duplicate names `semantic-analysis` knows, to keep the slice
   grows the stack each iteration, and `mem2reg` promotes only entry-block slots.
 - **Evaluate a stored value before taking the address.** The value may grow the `Vec` or replace the
   tensor the address points into.
+- `Vec.__take_last` has no surface syntax. Only a derivative's reverse pass calls it, once per push, so it
+  does not test for an empty `Vec`.
 - **Name scoping rides on the drop scopes.** `variables`, `variable_types` and `type_env` are flat maps;
   `bind_name` / `restore_bindings` impose scope on them. `codegen_var_decl` binds the name only after
   the initializer is read and disowned, or `val x = x` would disown nothing. The LLVM verifier cannot

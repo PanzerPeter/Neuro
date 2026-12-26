@@ -160,6 +160,7 @@ mod slices;
 mod source_spans;
 mod statement_boundaries;
 mod std_library;
+mod stored_reverse_pass;
 mod string_builder;
 mod string_concat;
 mod string_interpolation;

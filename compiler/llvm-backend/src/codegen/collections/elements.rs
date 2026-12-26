@@ -347,7 +347,7 @@ fn taken_slot_type(expr: &HirExpr) -> Option<Type> {
 }
 
 /// The collection methods that hand a slot's value to their caller, moving it out.
-pub(crate) const SLOT_TAKERS: [&str; 4] = ["pop", "remove", "swap_remove", "insert"];
+pub(crate) const SLOT_TAKERS: [&str; 5] = ["pop", "remove", "swap_remove", "insert", "__take_last"];
 
 /// The name of the per-instantiation slot-release helper.
 pub(in crate::codegen::collections) fn element_release_helper_name(

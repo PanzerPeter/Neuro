@@ -1,70 +1,1020 @@
-//! The two passes of the derivative function over a tape: the forward replay, and the
-//! reverse sweep that sends each value's adjoint back to its operands.
+//! The two passes of a derivative over a tape: the reverse sweep that sends each value's
+//! adjoint back to its operands, and the forward pass that keeps what the sweep reads.
 //!
-//! Control flow is where the passes stop being a plain walk, and both constructs share
-//! one idea: nothing a branch arm or a loop iteration computes survives it, so the reverse
-//! pass RECOMPUTES what it needs rather than keeping it. The reverse of a branch re-runs
-//! the arm the forward pass took, then sweeps it. The reverse of a loop walks its
-//! iterations backwards; for each one it rebuilds the carried values from the loop's
-//! entry by replaying the iterations before it, replays the iteration itself, and sweeps
-//! that. The forward pass keeps an iteration count and nothing else, so no value is
-//! recorded at run time: the no-tape rule holds through control flow too.
+//! The reverse pass is emitted first. The names its statements read, matched against the
+//! values each nested tape binds, are exactly what the forward pass has to keep, so no rule
+//! states what it needs and nothing else is stored. At the function's own level a value is
+//! simply still in scope. Inside a branch or a loop it goes in a record:
+//!
+//! - a branch has an enum with one variant per arm, which the arm taken builds and the
+//!   reverse pass matches on;
+//! - a loop has a stack, a `Vec` holding one tuple per iteration. It belongs to the function,
+//!   not to the loop, so a nested loop goes on pushing onto one buffer, and the reverse
+//!   pass, which undoes iterations last first, takes them back in the order it needs;
+//! - a call has the record its forward function returns ([`callee`]).
+//!
+//! Records hold values and no operations. A value is moved into its record, never copied,
+//! unless something still reads it: a loop-carried one is moved out of its slot just before
+//! the slot is given the next. A borrow is taken again rather than kept, except one a
+//! `@no_grad` call returned: that call is not run twice, so what it lent is copied.
 //!
 //! What a nested reverse pass sends to a value defined outside it leaves through a
 //! running sum, a mutable binding declared before the construct and handed to the
 //! enclosing pass as that value's contribution once the construct is done.
+//!
+//! A tape that is itself a derivative, read for the second one, holds such stacks as
+//! [`Node::Push`] and [`Node::Pop`]. Each is the other's adjoint: undoing a pop pushes the
+//! adjoints of what it took onto a stack of adjoints, and undoing the push takes them off.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirTensorAxis, HirType};
+use neuro_hir::{
+    HirCollectionKind, HirEnum, HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirItem,
+    HirMatchArm, HirMatchBinding, HirMatchTest, HirStmt, HirTensorAxis, HirType,
+};
 
+use super::callee::{self, Pair};
 use super::emit::{self, Emitter};
+use super::names::{self, Reads};
 use super::rules::{self, Adjoints};
-use super::tape::{Branch, Entry, Leaf, Loop, Node, Op, Slot, Traversal};
+use super::tape::{
+    Branch, ChainedCall, Entry, Functions, Leaf, Loop, Node, Op, Slot, Traversal, is_float_valued,
+};
 use crate::LoweringError;
 
-/// Emit the forward computation of `nodes`, with every operand borrowed.
-pub(super) fn forward(em: &mut Emitter, nodes: &[Node]) -> Result<(), LoweringError> {
-    for node in nodes {
-        match node {
-            // A `@no_grad` call returning nothing is run for its effect.
-            Node::Entry(entry) if entry.ty == HirType::Void => {
-                let call = replay(em, entry)?;
-                em.push(HirStmt::Expr(call));
-            }
-            Node::Entry(entry) => {
-                let init = replay(em, entry)?;
-                em.declare(entry.name.clone(), init);
-            }
-            Node::Branch(branch) => forward_branch(em, branch)?,
-            Node::Loop(looped) => forward_loop(em, looped)?,
-        }
-    }
-    Ok(())
+/// The variants of a branch's record: nothing yet, then one per arm.
+const VARIANTS: [&str; 3] = ["Empty", "Then", "Else"];
+
+/// A value the forward pass keeps for the reverse pass.
+#[derive(Clone)]
+pub(super) struct Kept {
+    pub(super) name: String,
+    pub(super) ty: HirType,
+    /// The borrow this is a copy of the referent of, for one no second run may take again.
+    lent: Option<Leaf>,
 }
 
-/// Sweep `nodes` backwards. `adjoints` holds the contributions reaching their values and
-/// receives those their operands are sent.
-pub(super) fn reverse(
-    em: &mut Emitter,
-    nodes: &[Node],
-    adjoints: &mut Adjoints,
-    active: &HashSet<String>,
-) -> Result<(), LoweringError> {
-    for node in nodes.iter().rev() {
-        match node {
-            Node::Entry(entry) if entry.active => {
-                let Some(adjoint) = adjoints.materialize(em, &entry.name, &entry.ty)? else {
-                    continue;
-                };
-                rules::propagate(em, entry, &adjoint, active, adjoints)?;
-            }
-            Node::Entry(_) => {}
-            Node::Branch(branch) => reverse_branch(em, branch, adjoints, active)?,
-            Node::Loop(looped) => reverse_loop(em, looped, adjoints, active)?,
+impl Kept {
+    pub(super) fn new(name: &str, ty: &HirType) -> Self {
+        Self {
+            name: name.to_string(),
+            ty: ty.clone(),
+            lent: None,
         }
     }
+}
+
+/// What the forward pass does for one construct because its reverse pass was emitted.
+enum Record {
+    /// The enum's name and what each arm keeps in it.
+    Branch(String, [Vec<Kept>; 2]),
+    /// What each iteration pushes.
+    Loop(Vec<Kept>),
+    Call(Pair),
+}
+
+/// A stack of adjoints: its name, and the type of each value a push holds.
+type AdjointStack = (String, HirType);
+
+/// One derivative being emitted over one tape.
+pub(super) struct Sweep<'s, 'f> {
+    functions: &'s Functions<'f>,
+    /// The `@grad` function a refusal names.
+    root: &'s str,
+    /// Whether a second derivative reads the result back.
+    split: bool,
+    active: &'s HashSet<String>,
+    /// By a construct's record name, or a call's entry.
+    records: HashMap<String, Record>,
+    /// The stacks the forward pass pushes onto, declared at the function's top.
+    pub(super) stacks: Vec<Kept>,
+    /// The adjoint stack of each stack of the tape that a pop has pushed onto.
+    adjoints: HashMap<String, AdjointStack>,
+}
+
+/// A value bound by a tape at its own level.
+struct Local<'t> {
+    kept: Kept,
+    /// How to take it again, for a borrow.
+    again: Option<&'t HirExpr>,
+}
+
+/// The value each slot is given at the end of an arm or an iteration, and the names moved.
+struct Settled {
+    values: Vec<Option<HirExpr>>,
+    moved: HashSet<String>,
+}
+
+impl<'s, 'f> Sweep<'s, 'f> {
+    pub(super) fn new(
+        functions: &'s Functions<'f>,
+        root: &'s str,
+        split: bool,
+        active: &'s HashSet<String>,
+    ) -> Self {
+        Self {
+            functions,
+            root,
+            split,
+            active,
+            records: HashMap::new(),
+            stacks: Vec::new(),
+            adjoints: HashMap::new(),
+        }
+    }
+
+    /// The declarations of the stacks the reverse pass pushes adjoints onto.
+    pub(super) fn adjoint_stacks(&self, em: &mut Emitter) {
+        let mut stacks: Vec<&AdjointStack> = self.adjoints.values().collect();
+        stacks.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, ty) in stacks {
+            em.declare_stack(name, ty);
+        }
+    }
+
+    /// Put in front of `reverse` the borrows it reads that `nodes` bound, taken again, and
+    /// give the other values of `nodes` and `more` it reads, in a fixed order.
+    pub(super) fn kept(
+        &self,
+        em: &Emitter,
+        nodes: &[Node],
+        more: &[Kept],
+        reverse: &mut Vec<HirStmt>,
+    ) -> Vec<Kept> {
+        let mut reads = Reads::of(reverse);
+        let mut kept = Vec::new();
+        let mut again = Vec::new();
+        for local in self.locals(nodes).into_iter().rev() {
+            if !reads.names.contains(&local.kept.name) {
+                continue;
+            }
+            match local.again {
+                Some(borrow) => {
+                    let borrow = match lent_by_a_call(&local.kept, borrow) {
+                        Some((copy, borrow)) => {
+                            kept.push(copy);
+                            borrow
+                        }
+                        None => borrow.clone(),
+                    };
+                    reads.add(&borrow);
+                    again.push(HirStmt::VarDecl {
+                        name: local.kept.name,
+                        ty: local.kept.ty,
+                        init: Some(borrow),
+                        mutable: false,
+                        span: em.span(),
+                    });
+                }
+                None => kept.push(local.kept),
+            }
+        }
+        kept.reverse();
+        kept.extend(
+            more.iter()
+                .filter(|kept| reads.names.contains(&kept.name))
+                .cloned(),
+        );
+        again.reverse();
+        let _ = reverse.splice(0..0, again);
+        kept
+    }
+
+    /// Everything `nodes` binds at its own level, in order.
+    fn locals<'t>(&self, nodes: &'t [Node]) -> Vec<Local<'t>> {
+        let mut locals = Vec::with_capacity(nodes.len());
+        let mut bind = |name: &str, ty: &HirType, again: Option<&'t HirExpr>| {
+            let kept = Kept::new(name, ty);
+            locals.push(Local { kept, again });
+        };
+        for node in nodes {
+            match node {
+                Node::Entry(entry) => {
+                    let again = match (&entry.op, &entry.ty) {
+                        (Op::Constant(borrow), HirType::Reference { .. }) => Some(borrow),
+                        _ => None,
+                    };
+                    bind(&entry.name, &entry.ty, again);
+                    if let Some(Record::Call(Pair {
+                        record: Some(ty), ..
+                    })) = self.records.get(&entry.name)
+                    {
+                        bind(&record_of(entry), ty, None);
+                    }
+                }
+                Node::Branch(branch) => {
+                    for slot in &branch.merges {
+                        bind(&slot.name, &slot.ty, None);
+                    }
+                    if let Some(Record::Branch(name, _)) = self.records.get(&branch.record) {
+                        bind(&branch.record, &HirType::Enum(name.clone()), None);
+                    }
+                }
+                Node::Loop(looped) => {
+                    for carried in &looped.carried {
+                        bind(&carried.slot.name, &carried.slot.ty, None);
+                    }
+                    bind(&looped.count, &HirType::I64, None);
+                }
+                Node::Push { .. } => {}
+                Node::Pop { taken, .. } => {
+                    for slot in taken {
+                        bind(&slot.name, &slot.ty, None);
+                    }
+                }
+            }
+        }
+        locals
+    }
+
+    /// Emit the forward computation of `nodes`, with every operand borrowed, keeping what
+    /// the reverse pass emitted before it reads.
+    pub(super) fn forward(
+        &mut self,
+        em: &mut Emitter,
+        nodes: &[Node],
+    ) -> Result<(), LoweringError> {
+        for node in nodes {
+            match node {
+                // A `@no_grad` call returning nothing is run for its effect.
+                Node::Entry(entry) if entry.ty == HirType::Void => {
+                    let call = replay(em, entry)?;
+                    em.push(HirStmt::Expr(call));
+                }
+                Node::Entry(entry) => match &entry.op {
+                    Op::Call(call) => self.forward_call(em, entry, call),
+                    _ => {
+                        let init = replay(em, entry)?;
+                        em.declare(entry.name.clone(), init);
+                    }
+                },
+                Node::Branch(branch) => self.forward_branch(em, branch)?,
+                Node::Loop(looped) => self.forward_loop(em, looped)?,
+                Node::Push { stack, values, .. } => {
+                    // The tape may read a value again after its record is gone.
+                    let mut parts = Vec::with_capacity(values.len());
+                    for value in values {
+                        let copy = em.snapshot(value)?;
+                        parts.push(emit::operand_owned(&copy, em.span()));
+                    }
+                    let ty = stacked(parts.iter().map(|part| part.ty.clone()));
+                    if !self.stacks.iter().any(|kept| kept.name == *stack) {
+                        self.stacks.push(Kept::new(stack, &ty));
+                    }
+                    em.push_onto(stack, &ty, parts);
+                }
+                Node::Pop { stack, taken } => {
+                    let types = taken.iter().map(|slot| slot.ty.clone());
+                    let record = em.take_last(stack, &stacked(types));
+                    for (index, slot) in taken.iter().enumerate() {
+                        em.declare_part(&slot.name, &record, index, &slot.ty);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn forward_call(&mut self, em: &mut Emitter, entry: &Entry, call: &ChainedCall) {
+        let span = entry.span;
+        let Some(Record::Call(pair)) = self.records.get(&entry.name) else {
+            let mut calls = self.functions.calls.borrow_mut();
+            let forward = calls.forward(self.root, &call.signature, span);
+            let value = emit::call(&forward, &call.inputs, Vec::new(), &entry.ty, span);
+            em.declare(entry.name.clone(), value);
+            return;
+        };
+        let Some(record) = &pair.record else {
+            let value = emit::call(&pair.forward, &call.inputs, Vec::new(), &entry.ty, span);
+            em.declare(entry.name.clone(), value);
+            return;
+        };
+        let ty = HirType::Tuple(vec![entry.ty.clone(), record.clone()]);
+        let both = em.fresh();
+        em.declare(
+            both.clone(),
+            emit::call(&pair.forward, &call.inputs, Vec::new(), &ty, span),
+        );
+        let both = Leaf::Var { name: both, ty };
+        em.declare_part(&entry.name, &both, 0, &entry.ty);
+        em.declare_part(&record_of(entry), &both, 1, record);
+    }
+
+    fn forward_branch(&mut self, em: &mut Emitter, branch: &Branch) -> Result<(), LoweringError> {
+        let span = em.span();
+        for slot in &branch.merges {
+            let placeholder = em.zero(&slot.ty)?;
+            em.declare_mut(slot.name.clone(), placeholder);
+        }
+        let record = match self.records.get(&branch.record) {
+            Some(Record::Branch(name, kept)) => Some((name.clone(), kept.clone())),
+            _ => None,
+        };
+        let variant = |tag: usize, name: &str, payload: Vec<HirExpr>| {
+            let kind = HirExprKind::EnumConstruct {
+                enum_name: name.to_string(),
+                variant: VARIANTS[tag].to_string(),
+                tag: tag as u32,
+                payload,
+            };
+            HirExpr::new(kind, HirType::Enum(name.to_string()), span)
+        };
+        if let Some((name, _)) = &record {
+            em.declare_mut(branch.record.clone(), variant(0, name, Vec::new()));
+        }
+        let merges: Vec<&Slot> = branch.merges.iter().collect();
+        let mut blocks = Vec::with_capacity(branch.arms.len());
+        for (index, arm) in branch.arms.iter().enumerate() {
+            let (block, ()) = em.nested(|em| {
+                self.forward(em, &arm.nodes)?;
+                let settled = settle(em, &merges, &arm.outs, &arm.nodes)?;
+                if let Some((name, kept)) = &record {
+                    let payload = kept[index]
+                        .iter()
+                        .map(|kept| given(kept, settled.moved.contains(&kept.name), em))
+                        .collect();
+                    let built = variant(index + 1, name, payload);
+                    let ty = built.ty.clone();
+                    em.assign(&branch.record, &ty, built);
+                }
+                assign(em, &merges, settled);
+                Ok(())
+            })?;
+            blocks.push(block);
+        }
+        push_if(em, &branch.condition, blocks, branch.span)
+    }
+
+    fn forward_loop(&mut self, em: &mut Emitter, looped: &Loop) -> Result<(), LoweringError> {
+        let span = em.span();
+        for carried in &looped.carried {
+            let initial = em.snapshot(&carried.entry)?;
+            em.declare_mut(
+                carried.slot.name.clone(),
+                emit::operand_owned(&initial, span),
+            );
+        }
+        em.declare_mut(looped.count.clone(), em.count(0));
+        let slots: Vec<&Slot> = looped.carried.iter().map(|carried| &carried.slot).collect();
+        let kept = match self.records.get(&looped.record) {
+            Some(Record::Loop(kept)) => kept.clone(),
+            _ => Vec::new(),
+        };
+        let (body, ()) = em.nested(|em| {
+            self.forward(em, &looped.condition)?;
+            let stop = HirStmt::Break {
+                label: None,
+                value: None,
+                span,
+            };
+            let finished = HirExpr::new(
+                HirExprKind::Unary {
+                    op: UnaryOp::Not,
+                    operand: Box::new(emit::operand(&looped.test, span)),
+                },
+                HirType::Bool,
+                span,
+            );
+            em.push(HirStmt::If {
+                condition: finished,
+                then_block: vec![stop],
+                else_if_blocks: Vec::new(),
+                else_block: None,
+                span,
+            });
+            self.forward(em, &looped.body)?;
+            let settled = settle(em, &slots, &looped.outs, &looped.body)?;
+            if !kept.is_empty() {
+                // A slot about to be given its next value hands over the one it holds.
+                let stays: HashSet<&str> = slots
+                    .iter()
+                    .zip(&settled.values)
+                    .filter(|(_, value)| value.is_none())
+                    .map(|(slot, _)| slot.name.as_str())
+                    .collect();
+                let parts: Vec<HirExpr> = kept
+                    .iter()
+                    .map(|kept| {
+                        let read = settled.moved.contains(&kept.name)
+                            || stays.contains(kept.name.as_str());
+                        given(kept, read, em)
+                    })
+                    .collect();
+                let ty = stacked(kept.iter().map(|kept| kept.ty.clone()));
+                em.push_onto(&looped.record, &ty, parts);
+            }
+            assign(em, &slots, settled);
+            em.step(&looped.count, 1);
+            Ok(())
+        })?;
+        em.push(HirStmt::Expr(HirExpr::new(
+            HirExprKind::Loop { label: None, body },
+            HirType::Void,
+            looped.span,
+        )));
+        Ok(())
+    }
+
+    /// Sweep `nodes` backwards. `adjoints` holds the contributions reaching their values and
+    /// receives those their operands are sent.
+    pub(super) fn reverse(
+        &mut self,
+        em: &mut Emitter,
+        nodes: &[Node],
+        adjoints: &mut Adjoints,
+    ) -> Result<(), LoweringError> {
+        for node in nodes.iter().rev() {
+            match node {
+                Node::Entry(entry) if entry.active => {
+                    if let Op::Call(call) = &entry.op {
+                        self.reverse_call(em, entry, call, adjoints)?;
+                        continue;
+                    }
+                    let Some(adjoint) = adjoints.materialize(em, &entry.name, &entry.ty)? else {
+                        continue;
+                    };
+                    rules::propagate(em, entry, &adjoint, self.active, adjoints)?;
+                }
+                Node::Entry(_) => {}
+                Node::Branch(branch) => self.reverse_branch(em, branch, adjoints)?,
+                Node::Loop(looped) => self.reverse_loop(em, looped, adjoints)?,
+                Node::Push {
+                    stack,
+                    values,
+                    active,
+                } => self.reverse_push(em, stack, (values, active), adjoints),
+                Node::Pop { stack, taken } => self.reverse_pop(em, stack, taken, adjoints)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// A chained call undone: its reverse function takes back the record its forward one
+    /// returned. Under `split` the reverse function runs the forward computation itself,
+    /// since a record crossing a call is something no tape reads.
+    // ponytail: that is one more run of the callee per level of calls under `order: 2`; a tape
+    // that reads a record out of a call, and builds the adjoint of one, is the upgrade.
+    fn reverse_call(
+        &mut self,
+        em: &mut Emitter,
+        entry: &Entry,
+        call: &ChainedCall,
+        adjoints: &mut Adjoints,
+    ) -> Result<(), LoweringError> {
+        let parts = result_parts(&entry.name, &entry.ty);
+        let mut seeds = Vec::with_capacity(parts.len());
+        for (name, ty) in &parts {
+            seeds.push(adjoints.materialize(em, name, ty)?);
+        }
+        if seeds.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let span = em.span();
+        let mut seeded = Vec::with_capacity(seeds.len());
+        for (seed, (_, ty)) in seeds.into_iter().zip(&parts) {
+            seeded.push(match seed {
+                Some(seed) => emit::operand_owned(&seed, span),
+                None => em.zero(ty)?,
+            });
+        }
+        let types: Vec<HirType> = call
+            .active
+            .iter()
+            .map(|index| call.inputs[*index].value_ty().clone())
+            .collect();
+        let ty = match types.as_slice() {
+            [ty] => ty.clone(),
+            _ => HirType::Tuple(types.clone()),
+        };
+        let result = if self.split {
+            let mut calls = self.functions.calls.borrow_mut();
+            let reverse = calls.joint(self.root, &call.signature, &call.active, true, span);
+            drop(calls);
+            em.call(&reverse, &call.inputs, seeded, ty)
+        } else {
+            let pair = callee::pair(
+                self.functions,
+                self.root,
+                &call.signature,
+                &call.active,
+                span,
+            )?;
+            let inputs: Vec<Leaf> = call
+                .inputs
+                .iter()
+                .zip(&pair.reads)
+                .filter(|(_, read)| **read)
+                .map(|(input, _)| input.clone())
+                .collect();
+            let mut moved = Vec::with_capacity(seeded.len() + 1);
+            if let Some(ty) = &pair.record {
+                let name = HirExprKind::Variable(record_of(entry));
+                moved.push(HirExpr::new(name, ty.clone(), span));
+            }
+            moved.extend(seeded);
+            let reverse = pair.reverse.clone();
+            let _ = self.records.insert(entry.name.clone(), Record::Call(pair));
+            em.call(&reverse, &inputs, moved, ty)
+        };
+        if let [index] = call.active.as_slice() {
+            adjoints.add(&call.inputs[*index], result);
+            return Ok(());
+        }
+        for (field, (index, ty)) in call.active.iter().zip(types).enumerate() {
+            let contribution = em.tuple_field(&result, field, ty);
+            adjoints.add(&call.inputs[*index], contribution);
+        }
+        Ok(())
+    }
+
+    /// Whether `nodes` push onto a stack whose adjoint stack holds something, which has to
+    /// be taken off even where no other adjoint reaches them.
+    fn undoes_a_push(&self, nodes: &[Node]) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Push { stack, .. } => self.adjoints.contains_key(stack),
+            Node::Branch(branch) => branch.arms.iter().any(|arm| self.undoes_a_push(&arm.nodes)),
+            Node::Loop(looped) => self.undoes_a_push(&looped.body),
+            Node::Entry(_) | Node::Pop { .. } => false,
+        })
+    }
+
+    fn reverse_pop(
+        &mut self,
+        em: &mut Emitter,
+        stack: &str,
+        taken: &[Slot],
+        adjoints: &mut Adjoints,
+    ) -> Result<(), LoweringError> {
+        let active: Vec<&Slot> = taken.iter().filter(|slot| slot.active).collect();
+        let mut sent = Vec::with_capacity(active.len());
+        for slot in &active {
+            sent.push(adjoints.materialize(em, &slot.name, &slot.ty)?);
+        }
+        if sent.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let mut parts = Vec::with_capacity(active.len());
+        for (slot, adjoint) in active.iter().zip(sent) {
+            parts.push(match adjoint {
+                Some(adjoint) => emit::operand_owned(&adjoint, em.span()),
+                None => em.zero(&slot.ty)?,
+            });
+        }
+        let ty = stacked(active.iter().map(|slot| slot.ty.clone()));
+        let (name, _) = self
+            .adjoints
+            .entry(stack.to_string())
+            .or_insert_with(|| (em.fresh(), ty.clone()));
+        em.push_onto(name, &ty, parts);
+        Ok(())
+    }
+
+    fn reverse_push(
+        &mut self,
+        em: &mut Emitter,
+        stack: &str,
+        (values, active): (&[Leaf], &[bool]),
+        adjoints: &mut Adjoints,
+    ) {
+        let Some((name, ty)) = self.adjoints.get(stack) else {
+            return;
+        };
+        let record = em.take_last(name, ty);
+        let HirType::Tuple(types) = record.ty().clone() else {
+            return;
+        };
+        let sent = values.iter().zip(active).filter(|(_, active)| **active);
+        for (index, ((value, _), ty)) in sent.zip(types).enumerate() {
+            let contribution = em.tuple_field(&record, index, ty);
+            if value.var_name().is_some_and(|n| self.active.contains(n)) {
+                adjoints.add(value, contribution);
+            }
+        }
+    }
+
+    /// Seed `inner` with `seed`, the adjoint of a value an arm or a loop body leaves in
+    /// `out`, which the nested pass takes over.
+    fn seed(&self, em: &mut Emitter, inner: &mut Adjoints, out: &Leaf, seed: &Leaf) {
+        if !out.var_name().is_some_and(|n| self.active.contains(n)) {
+            return;
+        }
+        let taken = em.take(seed);
+        inner.add(out, taken);
+    }
+
+    fn reverse_branch(
+        &mut self,
+        em: &mut Emitter,
+        branch: &Branch,
+        adjoints: &mut Adjoints,
+    ) -> Result<(), LoweringError> {
+        let mut seeds = Vec::new();
+        for (index, slot) in branch.merges.iter().enumerate() {
+            if !slot.active {
+                continue;
+            }
+            if let Some(adjoint) = adjoints.materialize(em, &slot.name, &slot.ty)? {
+                seeds.push((index, adjoint));
+            }
+        }
+        if seeds.is_empty() && !branch.arms.iter().any(|arm| self.undoes_a_push(&arm.nodes)) {
+            return Ok(());
+        }
+        let span = em.span();
+        let mut sums = Sums::default();
+        let mut blocks = Vec::with_capacity(branch.arms.len());
+        let mut kept: [Vec<Kept>; 2] = Default::default();
+        for (arm, kept) in branch.arms.iter().zip(&mut kept) {
+            let (mut block, ()) = em.nested(|em| {
+                let mut inner = Adjoints::default();
+                for (index, adjoint) in &seeds {
+                    self.seed(em, &mut inner, &arm.outs[*index], adjoint);
+                }
+                self.reverse(em, &arm.nodes, &mut inner)?;
+                sums.collect(em, &mut inner)
+            })?;
+            // A value the arm leaves in a slot is read there instead of being kept twice.
+            let reads = Reads::of(&mut block);
+            let mut seen = HashSet::new();
+            for (slot, out) in branch.merges.iter().zip(&arm.outs) {
+                if let Leaf::Var { name, ty } = out
+                    && *ty == slot.ty
+                    && reads.names.contains(name)
+                    && !reads.captured.contains(name)
+                    && declared(&arm.nodes).contains(name.as_str())
+                    && seen.insert(name)
+                {
+                    names::rename(&mut block, name, &slot.name);
+                }
+            }
+            *kept = self.kept(em, &arm.nodes, &[], &mut block);
+            blocks.push(block);
+        }
+        sums.declare(em)?;
+        if kept.iter().all(Vec::is_empty) {
+            push_if(em, &branch.condition, blocks, branch.span)?;
+            sums.hand_back(adjoints);
+            return Ok(());
+        }
+        let name = self.functions.calls.borrow_mut().arms(|name| {
+            let variant = |name: &str, kept: &[Kept]| HirEnumVariant {
+                name: name.to_string(),
+                fields: kept
+                    .iter()
+                    .map(|kept| HirEnumField {
+                        name: None,
+                        ty: kept.ty.clone(),
+                    })
+                    .collect(),
+                span,
+            };
+            HirItem::Enum(HirEnum {
+                name,
+                variants: vec![
+                    variant(VARIANTS[0], &[]),
+                    variant(VARIANTS[1], &kept[0]),
+                    variant(VARIANTS[2], &kept[1]),
+                ],
+                span,
+            })
+        });
+        let arms = blocks
+            .into_iter()
+            .zip(&kept)
+            .enumerate()
+            .map(|(index, (stmts, kept))| HirMatchArm {
+                tests: vec![HirMatchTest::Tag {
+                    tag: index as u32 + 1,
+                }],
+                bindings: kept
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, kept)| {
+                        HirMatchBinding::of_payload_slot(kept.name.clone(), kept.ty.clone(), slot)
+                    })
+                    .collect(),
+                guard: None,
+                body: HirExpr::new(HirExprKind::Block { stmts }, HirType::Void, span),
+            })
+            .collect();
+        let scrutinee = HirExprKind::Variable(branch.record.clone());
+        let scrutinee = HirExpr::new(scrutinee, HirType::Enum(name.clone()), span);
+        let matched = HirExprKind::Match {
+            scrutinee: Box::new(scrutinee),
+            arms,
+        };
+        em.push(HirStmt::Expr(HirExpr::new(matched, HirType::Void, span)));
+        let _ = self
+            .records
+            .insert(branch.record.clone(), Record::Branch(name, kept));
+        sums.hand_back(adjoints);
+        Ok(())
+    }
+
+    fn reverse_loop(
+        &mut self,
+        em: &mut Emitter,
+        looped: &Loop,
+        adjoints: &mut Adjoints,
+    ) -> Result<(), LoweringError> {
+        let mut after = Vec::new();
+        for (index, carried) in looped.carried.iter().enumerate() {
+            let slot = &carried.slot;
+            if slot.active {
+                after.push((index, adjoints.materialize(em, &slot.name, &slot.ty)?));
+            }
+        }
+        if after.iter().all(|(_, adjoint)| adjoint.is_none()) && !self.undoes_a_push(&looped.body) {
+            return Ok(());
+        }
+        let span = em.span();
+        // The adjoint of each active carried value at the iteration boundary the sweep has
+        // reached, starting from the loop's exit.
+        let mut running = Vec::with_capacity(after.len());
+        for (index, adjoint) in after {
+            let init = match adjoint {
+                Some(adjoint) => emit::operand_owned(&adjoint, span),
+                None => em.zero(&looped.carried[index].slot.ty)?,
+            };
+            let name = em.fresh();
+            em.declare_mut(name.clone(), init);
+            running.push((index, name));
+        }
+
+        let countdown = em.fresh();
+        let remaining = HirExpr::new(
+            HirExprKind::Variable(looped.count.clone()),
+            HirType::I64,
+            span,
+        );
+        em.declare_mut(countdown.clone(), remaining);
+        let mut sums = Sums::default();
+        let (mut body, ()) = em.nested(|em| {
+            let mut inner = Adjoints::default();
+            for (index, name) in &running {
+                let adjoint = Leaf::Var {
+                    name: name.clone(),
+                    ty: looped.carried[*index].slot.ty.clone(),
+                };
+                self.seed(em, &mut inner, &looped.outs[*index], &adjoint);
+            }
+            self.reverse(em, &looped.body, &mut inner)?;
+            for (index, name) in &running {
+                let slot = &looped.carried[*index].slot;
+                let before = match inner.materialize(em, &slot.name, &slot.ty)? {
+                    Some(adjoint) => emit::operand_owned(&adjoint, span),
+                    None => em.zero(&slot.ty)?,
+                };
+                em.assign(name, &slot.ty, before);
+            }
+            sums.collect(em, &mut inner)
+        })?;
+
+        // A tensor an iteration leaves in a slot is what the next one starts with, so it is
+        // read from the record already taken back rather than kept a second time.
+        let reads = Reads::of(&mut body);
+        let mut seen = HashSet::new();
+        for (carried, out) in looped.carried.iter().zip(&looped.outs) {
+            let slot = &carried.slot;
+            if let Leaf::Var { name, ty } = out
+                && *ty == slot.ty
+                && matches!(ty, HirType::Tensor { .. })
+                && reads.names.contains(name)
+                && !reads.captured.contains(name)
+                && declared(&looped.body).contains(name.as_str())
+                && seen.insert(name)
+            {
+                let left = em.fresh();
+                let last = em.snapshot(&slot.leaf())?;
+                em.declare_mut(left.clone(), emit::operand_owned(&last, span));
+                names::rename(&mut body, name, &left);
+                body.push(HirStmt::Assign {
+                    place: neuro_hir::HirPlace::Var {
+                        name: left,
+                        ty: ty.clone(),
+                    },
+                    value: emit::operand_owned(&slot.leaf(), span),
+                    span,
+                });
+            }
+        }
+        let slots: Vec<Kept> = looped
+            .carried
+            .iter()
+            .map(|carried| Kept::new(&carried.slot.name, &carried.slot.ty))
+            .collect();
+        let kept = self.kept(em, &looped.body, &slots, &mut body);
+        let (mut undone, ()) = em.nested(|em| {
+            em.step(&countdown, -1);
+            if !kept.is_empty() {
+                let ty = stacked(kept.iter().map(|kept| kept.ty.clone()));
+                let record = em.take_last(&looped.record, &ty);
+                for (index, kept) in kept.iter().enumerate() {
+                    em.declare_part(&kept.name, &record, index, &kept.ty);
+                }
+                self.stacks.push(Kept::new(&looped.record, &ty));
+            }
+            Ok(())
+        })?;
+        undone.extend(body);
+        let _ = self
+            .records
+            .insert(looped.record.clone(), Record::Loop(kept));
+        sums.declare(em)?;
+        em.push(HirStmt::While {
+            label: None,
+            condition: em.compare(BinaryOp::Greater, &countdown, None),
+            body: undone,
+            span,
+        });
+        for (index, name) in running {
+            let carried = &looped.carried[index];
+            if carried
+                .entry
+                .var_name()
+                .is_some_and(|entry| self.active.contains(entry))
+            {
+                let adjoint = Leaf::Var {
+                    name,
+                    ty: carried.slot.ty.clone(),
+                };
+                adjoints.add(&carried.entry, adjoint);
+            }
+        }
+        sums.hand_back(adjoints);
+        Ok(())
+    }
+}
+
+/// For a borrow a `@no_grad` call returned, which runs once: a copy of the tensor or string
+/// it lends, and the borrow of that copy to read in its place.
+fn lent_by_a_call(borrow: &Kept, made: &HirExpr) -> Option<(Kept, HirExpr)> {
+    let HirExprKind::Call { callee, .. } = &made.kind else {
+        return None;
+    };
+    let ty = borrow.ty.referent();
+    if !matches!(callee.kind, HirExprKind::Variable(_))
+        || !matches!(ty, HirType::Tensor { .. } | HirType::String)
+    {
+        return None;
+    }
+    let name = format!("{}_lent", borrow.name);
+    let read = HirExpr::new(HirExprKind::Variable(name.clone()), ty.clone(), made.span);
+    let kind = HirExprKind::Reference {
+        operand: Box::new(read),
+        mutable: false,
+    };
+    let copy = Kept {
+        name,
+        ty: ty.clone(),
+        lent: Some(Leaf::Var {
+            name: borrow.name.clone(),
+            ty: borrow.ty.clone(),
+        }),
+    };
+    Some((copy, HirExpr::new(kind, borrow.ty.clone(), made.span)))
+}
+
+/// The `Vec` holding one tuple of `parts` per push.
+fn stacked(parts: impl Iterator<Item = HirType>) -> HirType {
+    HirType::Collection {
+        kind: HirCollectionKind::Vec,
+        args: vec![HirType::Tuple(parts.collect())],
+    }
+}
+
+/// The binding holding the record the chained call `entry` returned. No tape name ends so.
+fn record_of(entry: &Entry) -> String {
+    format!("{}_record", entry.name)
+}
+
+/// The float parts of a call's result under the names their adjoints are collected by: the
+/// result itself, or each float element of a tuple.
+fn result_parts(name: &str, ty: &HirType) -> Vec<(String, HirType)> {
+    let HirType::Tuple(elements) = ty else {
+        return vec![(name.to_string(), ty.clone())];
+    };
+    elements
+        .iter()
+        .enumerate()
+        .filter(|(_, ty)| is_float_valued(ty))
+        .map(|(index, ty)| (rules::part_name(name, index), ty.clone()))
+        .collect()
+}
+
+/// `kept` as its record takes it: moved, or copied when something `still_reads` it.
+pub(super) fn given(kept: &Kept, still_reads: bool, em: &Emitter) -> HirExpr {
+    if let Some(lent) = &kept.lent {
+        return emit::copied(lent, em.span());
+    }
+    let leaf = Leaf::Var {
+        name: kept.name.clone(),
+        ty: kept.ty.clone(),
+    };
+    if still_reads {
+        return emit::copied(&leaf, em.span());
+    }
+    emit::operand_owned(&leaf, em.span())
+}
+
+/// The value each slot takes from `outs`, as a parallel assignment: every value is taken
+/// before any slot changes, because one slot's new value may be another's old one.
+///
+/// A value `nodes` declared, used by no later slot, is moved; anything else is copied,
+/// since it is still read after this block (a value of the enclosing tape) or is about
+/// to be overwritten (a slot of the same loop). A borrow (a field read) is always copied,
+/// since the slot owns its value.
+fn settle(
+    em: &mut Emitter,
+    slots: &[&Slot],
+    outs: &[Leaf],
+    nodes: &[Node],
+) -> Result<Settled, LoweringError> {
+    let span = em.span();
+    let locals = declared(nodes);
+    let mut values = Vec::with_capacity(outs.len());
+    let mut moves = HashSet::new();
+    for (index, (slot, out)) in slots.iter().zip(outs).enumerate() {
+        let name = out.var_name();
+        // A path that leaves without setting the value leaves the slot as it is.
+        if name == Some(slot.name.as_str()) || *out == Leaf::Unset {
+            values.push(None);
+            continue;
+        }
+        let borrowed = matches!(out.ty(), HirType::Reference { .. });
+        let moved = name.filter(|name| {
+            !borrowed
+                && locals.contains(name)
+                && !outs[index + 1..]
+                    .iter()
+                    .any(|later| later.var_name() == Some(name))
+        });
+        let owned = match moved {
+            Some(name) => {
+                let _ = moves.insert(name.to_string());
+                out.clone()
+            }
+            None => em.snapshot(out)?,
+        };
+        values.push(Some(emit::operand_owned(&owned, span)));
+    }
+    Ok(Settled {
+        values,
+        moved: moves,
+    })
+}
+
+fn assign(em: &mut Emitter, slots: &[&Slot], settled: Settled) {
+    for (slot, value) in slots.iter().zip(settled.values) {
+        if let Some(value) = value {
+            em.assign(&slot.name, &slot.ty, value);
+        }
+    }
+}
+
+/// The names a tape binds at its own level: its entries and the slots of the branches
+/// and loops it holds.
+fn declared(nodes: &[Node]) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    for node in nodes {
+        match node {
+            Node::Entry(entry) => {
+                let _ = names.insert(entry.name.as_str());
+            }
+            Node::Branch(branch) => {
+                names.extend(branch.merges.iter().map(|slot| slot.name.as_str()));
+            }
+            Node::Loop(looped) => {
+                names.extend(looped.carried.iter().map(|c| c.slot.name.as_str()));
+            }
+            Node::Push { .. } => {}
+            Node::Pop { taken, .. } => {
+                names.extend(taken.iter().map(|slot| slot.name.as_str()));
+            }
+        }
+    }
+    names
+}
+
+fn push_if(
+    em: &mut Emitter,
+    condition: &Leaf,
+    blocks: Vec<Vec<HirStmt>>,
+    span: shared_types::Span,
+) -> Result<(), LoweringError> {
+    let Ok([then_block, else_block]) = <[Vec<HirStmt>; 2]>::try_from(blocks) else {
+        return Err(LoweringError::Malformed {
+            detail: "derivative transform: a branch without two arms".to_string(),
+        });
+    };
+    em.push(HirStmt::If {
+        condition: emit::operand(condition, span),
+        then_block,
+        else_if_blocks: Vec::new(),
+        else_block: Some(else_block),
+        span,
+    });
     Ok(())
 }
 
@@ -137,9 +1087,16 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
             output: output.clone(),
             extents: extents.iter().copied().map(Some).collect(),
         },
-        Op::Call {
-            function, inputs, ..
-        } => return Ok(emit::call(function, inputs, None, &entry.ty, entry.span)),
+        // The tuple is a call's result, bound just before and read by nothing else.
+        Op::Part { of, index } => HirExprKind::TupleIndex {
+            object: Box::new(emit::operand_owned(of, span)),
+            index: *index,
+        },
+        Op::Call(_) => {
+            return Err(LoweringError::Malformed {
+                detail: "derivative transform: a call replayed without its record".to_string(),
+            });
+        }
         Op::Traverse(traversal) => {
             let Traversal {
                 kind,
@@ -157,337 +1114,6 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
     Ok(HirExpr::new(kind, entry.ty.clone(), entry.span))
 }
 
-fn forward_branch(em: &mut Emitter, branch: &Branch) -> Result<(), LoweringError> {
-    for slot in &branch.merges {
-        let placeholder = em.zero(&slot.ty)?;
-        em.declare_mut(slot.name.clone(), placeholder);
-    }
-    let merges: Vec<&Slot> = branch.merges.iter().collect();
-    let mut blocks = Vec::with_capacity(branch.arms.len());
-    for arm in &branch.arms {
-        let (block, ()) = em.nested(|em| {
-            forward(em, &arm.nodes)?;
-            store(em, &merges, &arm.outs, &arm.nodes)
-        })?;
-        blocks.push(block);
-    }
-    push_if(em, &branch.condition, blocks, branch.span)
-}
-
-fn forward_loop(em: &mut Emitter, looped: &Loop) -> Result<(), LoweringError> {
-    let span = em.span();
-    for carried in &looped.carried {
-        let initial = em.snapshot(&carried.entry)?;
-        em.declare_mut(
-            carried.slot.name.clone(),
-            emit::operand_owned(&initial, span),
-        );
-    }
-    em.declare_mut(looped.count.clone(), em.count(0));
-    let slots: Vec<&Slot> = looped.carried.iter().map(|carried| &carried.slot).collect();
-    let (body, ()) = em.nested(|em| {
-        forward(em, &looped.condition)?;
-        let stop = HirStmt::Break {
-            label: None,
-            value: None,
-            span,
-        };
-        let finished = HirExpr::new(
-            HirExprKind::Unary {
-                op: UnaryOp::Not,
-                operand: Box::new(emit::operand(&looped.test, span)),
-            },
-            HirType::Bool,
-            span,
-        );
-        em.push(HirStmt::If {
-            condition: finished,
-            then_block: vec![stop],
-            else_if_blocks: Vec::new(),
-            else_block: None,
-            span,
-        });
-        forward(em, &looped.body)?;
-        store(em, &slots, &looped.outs, &looped.body)?;
-        em.step(&looped.count, 1);
-        Ok(())
-    })?;
-    em.push(HirStmt::Expr(HirExpr::new(
-        HirExprKind::Loop { label: None, body },
-        HirType::Void,
-        looped.span,
-    )));
-    Ok(())
-}
-
-/// Give each slot its value in `outs`, as a parallel assignment: every value is taken
-/// before any slot changes, because one slot's new value may be another's old one.
-///
-/// A value `nodes` declared, used by no later slot, is moved; anything else is copied,
-/// since it is still read after this block (a value of the enclosing tape) or is about
-/// to be overwritten (a slot of the same loop). A borrow (a field read) is always copied,
-/// since the slot owns its value.
-fn store(
-    em: &mut Emitter,
-    slots: &[&Slot],
-    outs: &[Leaf],
-    nodes: &[Node],
-) -> Result<(), LoweringError> {
-    let span = em.span();
-    let locals = declared(nodes);
-    let mut values = Vec::with_capacity(outs.len());
-    for (index, (slot, out)) in slots.iter().zip(outs).enumerate() {
-        let name = out.var_name();
-        // A path that leaves without setting the value leaves the slot as it is.
-        if name == Some(slot.name.as_str()) || *out == Leaf::Unset {
-            values.push(None);
-            continue;
-        }
-        let borrowed = matches!(out.ty(), HirType::Reference { .. });
-        let moved = !borrowed
-            && name.is_some_and(|name| {
-                locals.contains(name)
-                    && !outs[index + 1..]
-                        .iter()
-                        .any(|later| later.var_name() == Some(name))
-            });
-        let owned = if moved {
-            out.clone()
-        } else {
-            em.snapshot(out)?
-        };
-        values.push(Some(emit::operand_owned(&owned, span)));
-    }
-    for (slot, value) in slots.iter().zip(values) {
-        if let Some(value) = value {
-            em.assign(&slot.name, &slot.ty, value);
-        }
-    }
-    Ok(())
-}
-
-/// The names a tape binds at its own level: its entries and the slots of the branches
-/// and loops it holds.
-fn declared(nodes: &[Node]) -> HashSet<&str> {
-    let mut names = HashSet::new();
-    for node in nodes {
-        match node {
-            Node::Entry(entry) => {
-                let _ = names.insert(entry.name.as_str());
-            }
-            Node::Branch(branch) => {
-                names.extend(branch.merges.iter().map(|slot| slot.name.as_str()));
-            }
-            Node::Loop(looped) => {
-                names.extend(looped.carried.iter().map(|c| c.slot.name.as_str()));
-            }
-        }
-    }
-    names
-}
-
-fn push_if(
-    em: &mut Emitter,
-    condition: &Leaf,
-    blocks: Vec<Vec<HirStmt>>,
-    span: shared_types::Span,
-) -> Result<(), LoweringError> {
-    let Ok([then_block, else_block]) = <[Vec<HirStmt>; 2]>::try_from(blocks) else {
-        return Err(LoweringError::Malformed {
-            detail: "derivative transform: a branch without two arms".to_string(),
-        });
-    };
-    em.push(HirStmt::If {
-        condition: emit::operand(condition, span),
-        then_block,
-        else_if_blocks: Vec::new(),
-        else_block: Some(else_block),
-        span,
-    });
-    Ok(())
-}
-
-/// Seed `inner` with `seed`, the adjoint of a value an arm or a loop body leaves in
-/// `out`. The seed belongs to the enclosing pass, so the nested one works on a copy it
-/// may consume.
-fn seed(
-    em: &mut Emitter,
-    inner: &mut Adjoints,
-    out: &Leaf,
-    seed: &Leaf,
-    active: &HashSet<String>,
-) -> Result<(), LoweringError> {
-    if !out.var_name().is_some_and(|name| active.contains(name)) {
-        return Ok(());
-    }
-    let copy = em.snapshot(seed)?;
-    inner.add(out, copy);
-    Ok(())
-}
-
-fn reverse_branch(
-    em: &mut Emitter,
-    branch: &Branch,
-    adjoints: &mut Adjoints,
-    active: &HashSet<String>,
-) -> Result<(), LoweringError> {
-    let mut seeds = Vec::new();
-    for (index, slot) in branch.merges.iter().enumerate() {
-        if !slot.active {
-            continue;
-        }
-        if let Some(adjoint) = adjoints.materialize(em, &slot.name, &slot.ty)? {
-            seeds.push((index, adjoint));
-        }
-    }
-    if seeds.is_empty() {
-        return Ok(());
-    }
-    let mut sums = Sums::default();
-    let mut blocks = Vec::with_capacity(branch.arms.len());
-    for arm in &branch.arms {
-        let (block, ()) = em.nested(|em| {
-            forward(em, &arm.nodes)?;
-            let mut inner = Adjoints::default();
-            for (index, adjoint) in &seeds {
-                seed(em, &mut inner, &arm.outs[*index], adjoint, active)?;
-            }
-            reverse(em, &arm.nodes, &mut inner, active)?;
-            sums.collect(em, &mut inner)
-        })?;
-        blocks.push(block);
-    }
-    sums.declare(em)?;
-    push_if(em, &branch.condition, blocks, branch.span)?;
-    sums.hand_back(adjoints);
-    Ok(())
-}
-
-// ponytail: iteration k is rebuilt by replaying k iterations from the loop's entry, so a
-// loop of n iterations costs O(n^2) body evaluations in its reverse pass and O(1) extra
-// memory. Checkpointing every sqrt(n) iterations is the upgrade if long loops need it.
-fn reverse_loop(
-    em: &mut Emitter,
-    looped: &Loop,
-    adjoints: &mut Adjoints,
-    active: &HashSet<String>,
-) -> Result<(), LoweringError> {
-    let mut after = Vec::new();
-    for (index, carried) in looped.carried.iter().enumerate() {
-        let slot = &carried.slot;
-        if slot.active {
-            after.push((index, adjoints.materialize(em, &slot.name, &slot.ty)?));
-        }
-    }
-    if after.iter().all(|(_, adjoint)| adjoint.is_none()) {
-        return Ok(());
-    }
-    let span = em.span();
-    // The adjoint of each active carried value at the iteration boundary the sweep has
-    // reached, starting from the loop's exit.
-    let mut running = Vec::with_capacity(after.len());
-    for (index, adjoint) in after {
-        let init = match adjoint {
-            Some(adjoint) => emit::operand_owned(&adjoint, span),
-            None => em.zero(&looped.carried[index].slot.ty)?,
-        };
-        let name = em.fresh();
-        em.declare_mut(name.clone(), init);
-        running.push((index, name));
-    }
-
-    let countdown = em.fresh();
-    let remaining = HirExpr::new(
-        HirExprKind::Variable(looped.count.clone()),
-        HirType::I64,
-        span,
-    );
-    em.declare_mut(countdown.clone(), remaining);
-    let slots: Vec<&Slot> = looped.carried.iter().map(|carried| &carried.slot).collect();
-    let mut sums = Sums::default();
-    let (body, ()) = em.nested(|em| {
-        em.step(&countdown, -1);
-        rebuild(em, looped, &slots, &countdown)?;
-        forward(em, &looped.body)?;
-        let mut inner = Adjoints::default();
-        for (index, name) in &running {
-            let slot = &looped.carried[*index].slot;
-            let adjoint = Leaf::Var {
-                name: name.clone(),
-                ty: slot.ty.clone(),
-            };
-            seed(em, &mut inner, &looped.outs[*index], &adjoint, active)?;
-        }
-        reverse(em, &looped.body, &mut inner, active)?;
-        for (index, name) in &running {
-            let slot = &looped.carried[*index].slot;
-            let before = match inner.materialize(em, &slot.name, &slot.ty)? {
-                Some(adjoint) => emit::operand_owned(&adjoint, span),
-                None => em.zero(&slot.ty)?,
-            };
-            em.assign(name, &slot.ty, before);
-        }
-        sums.collect(em, &mut inner)
-    })?;
-    sums.declare(em)?;
-    em.push(HirStmt::While {
-        label: None,
-        condition: em.compare(BinaryOp::Greater, &countdown, None),
-        body,
-        span,
-    });
-    for (index, name) in running {
-        let carried = &looped.carried[index];
-        if carried
-            .entry
-            .var_name()
-            .is_some_and(|entry| active.contains(entry))
-        {
-            let adjoint = Leaf::Var {
-                name,
-                ty: carried.slot.ty.clone(),
-            };
-            adjoints.add(&carried.entry, adjoint);
-        }
-    }
-    sums.hand_back(adjoints);
-    Ok(())
-}
-
-/// Put every carried value back to what it held at the start of iteration `countdown`:
-/// its entry value, then that many iterations of the body.
-fn rebuild(
-    em: &mut Emitter,
-    looped: &Loop,
-    slots: &[&Slot],
-    countdown: &str,
-) -> Result<(), LoweringError> {
-    let span = em.span();
-    for carried in &looped.carried {
-        let initial = em.snapshot(&carried.entry)?;
-        em.assign(
-            &carried.slot.name,
-            &carried.slot.ty,
-            emit::operand_owned(&initial, span),
-        );
-    }
-    let step = em.fresh();
-    em.declare_mut(step.clone(), em.count(0));
-    let (replayed, ()) = em.nested(|em| {
-        forward(em, &looped.body)?;
-        store(em, slots, &looped.outs, &looped.body)?;
-        em.step(&step, 1);
-        Ok(())
-    })?;
-    em.push(HirStmt::While {
-        label: None,
-        condition: em.compare(BinaryOp::Less, &step, Some(countdown)),
-        body: replayed,
-        span,
-    });
-    Ok(())
-}
-
 /// The running sums a nested reverse pass accumulates into, one per value outside it
 /// that it sends a contribution to, keyed by that value's name.
 #[derive(Default)]
@@ -499,7 +1125,6 @@ impl Sums {
     /// Add what `inner` still holds, which is everything sent outside the nested tape,
     /// to the running sums.
     fn collect(&mut self, em: &mut Emitter, inner: &mut Adjoints) -> Result<(), LoweringError> {
-        let span = em.span();
         for (target, ty) in inner.pending() {
             let Some(contribution) = inner.materialize(em, &target, &ty)? else {
                 continue;
@@ -509,12 +1134,7 @@ impl Sums {
                 .entry(target)
                 .or_insert_with(|| (em.fresh(), ty))
                 .clone();
-            let sum = Leaf::Var {
-                name: name.clone(),
-                ty: ty.clone(),
-            };
-            let total = em.binary(BinaryOp::Add, &sum, &contribution)?;
-            em.assign(&name, &ty, emit::operand_owned(&total, span));
+            em.add_into(&name, &ty, &contribution)?;
         }
         Ok(())
     }

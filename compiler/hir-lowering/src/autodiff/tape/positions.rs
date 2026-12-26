@@ -32,7 +32,7 @@ pub(super) fn is_scalar(ty: &HirType) -> bool {
 }
 
 /// Whether a value of `ty` has a derivative: a float, or a tensor of floats.
-pub(super) fn is_float_valued(ty: &HirType) -> bool {
+pub(in crate::autodiff) fn is_float_valued(ty: &HirType) -> bool {
     match ty.referent() {
         HirType::Tensor { element, .. } => is_full_float(element),
         other => is_full_float(other),
@@ -105,15 +105,6 @@ pub(super) fn coordinates(mut flat: usize, extents: &[usize], span: Span) -> Vec
             ))
         })
         .collect()
-}
-
-/// A `.step(n)` stride the checker has already proved positive, when it is a literal.
-/// Only a literal is taken: the replay has no run-time guard to stop a zero stride.
-pub(super) fn constant_stride(step: &HirExpr) -> Option<i128> {
-    match &step.kind {
-        HirExprKind::Literal(Literal::Integer(value, _)) if *value > 0 => Some(*value),
-        _ => None,
-    }
 }
 
 /// The least value of an integer type.

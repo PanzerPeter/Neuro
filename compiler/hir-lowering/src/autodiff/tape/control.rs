@@ -11,17 +11,16 @@ use neuro_hir::{
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
+use crate::extents::{guard, panic_text};
+use crate::iterator_adapters::STEP_NOT_POSITIVE;
 
 use super::calls::{KEY_AT, SLOT_COUNT, SLOT_LIVE, VALUE_AT, builtin_call};
 use super::exits::{Frame, FrameKind};
 use super::leaf::{is_arithmetic, local_root};
 use super::positions::{
-    bool_leaf, constant_stride, describe_stmt, integer_leaf, integer_min, is_float_valued,
-    known_bool, stmt_span,
+    bool_leaf, describe_stmt, integer_leaf, integer_min, is_float_valued, known_bool, stmt_span,
 };
-use super::{
-    ArmBody, ENTRY_PREFIX, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop, Node, Op, RUN_TIME_STRIDE,
-};
+use super::{ArmBody, ENTRY_PREFIX, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop, Node, Op};
 
 /// `loop { C; if !t { break }; B }` split into `C`, `t` and `B`. Any other `loop` is `None`.
 pub(super) fn guarded_loop(body: &[HirStmt]) -> Option<(&[HirStmt], &HirExpr, &[HirStmt])> {
@@ -85,6 +84,9 @@ impl<'f> Linearizer<'f> {
             | HirStmt::Const {
                 name, value: init, ..
             } => {
+                if self.declares_stack(name, init) {
+                    return Ok(());
+                }
                 let leaf = self.leaf(init)?;
                 self.declare(name, leaf);
                 Ok(())
@@ -506,6 +508,7 @@ impl<'f> Linearizer<'f> {
                         Some(FrameKind::Loop { broken: false, .. })
                     ));
             let count = self.fresh();
+            let record = self.fresh_stack();
             self.nodes.push(Node::Loop(Loop {
                 carried,
                 condition,
@@ -513,6 +516,7 @@ impl<'f> Linearizer<'f> {
                 body: pass.nodes,
                 outs,
                 count,
+                record,
                 span,
             }));
             let value = state.remove(&result).unwrap_or(Leaf::Unset);
@@ -722,10 +726,6 @@ impl<'f> Linearizer<'f> {
         span: Span,
     ) -> Result<(), LoweringError> {
         let ty = &head.start.ty;
-        let stride = head
-            .step
-            .map(|step| constant_stride(step).ok_or_else(|| self.refuse(RUN_TIME_STRIDE, span)))
-            .transpose()?;
         let var = |name: &str, ty: &HirType| {
             HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span)
         };
@@ -763,6 +763,21 @@ impl<'f> Linearizer<'f> {
         let (low, high, counter) = (self.hidden(), self.hidden(), self.hidden());
         self.stmt(&declare(&low, head.start.clone(), false))?;
         self.stmt(&declare(&high, head.end.clone(), false))?;
+        let mut stride = None;
+        if let Some(step) = head.step {
+            let name = self.hidden();
+            self.stmt(&declare(&name, step.clone(), false))?;
+            if !matches!(step.kind, HirExprKind::Literal(_)) {
+                let zero = literal(Literal::Integer(0, None), ty);
+                let positive = binary(BinaryOp::Greater, var(&name, ty), zero, &HirType::Bool);
+                self.stmt(&guard(
+                    positive,
+                    panic_text(STEP_NOT_POSITIVE, step.span),
+                    step.span,
+                ))?;
+            }
+            stride = Some(var(&name, ty));
+        }
         self.stmt(&declare(&counter, var(&low, ty), true))?;
         let current = if head.reversed {
             let walked = binary(BinaryOp::Subtract, var(&counter, ty), var(&low, ty), ty);
@@ -836,10 +851,10 @@ impl<'f> Linearizer<'f> {
                 // lies within `n` of the type's minimum, and there no second value exists
                 // anyway, so it is formed only once `high` is known to clear that floor.
                 Some(n) => {
-                    let floor = integer_min(ty)
-                        .map(|min| literal(Literal::Integer(min + n, None), ty))
+                    let least = integer_min(ty)
+                        .map(|min| literal(Literal::Integer(min, None), ty))
                         .ok_or_else(|| self.malformed("a stepped range over a non-integer"))?;
-                    let n = literal(Literal::Integer(n, None), ty);
+                    let floor = binary(BinaryOp::Add, least, n.clone(), ty);
                     let last_start = binary(BinaryOp::Subtract, var(&high, ty), n.clone(), ty);
                     let stride_fits = when(
                         binary(within, var(&counter, ty), last_start, &HirType::Bool),

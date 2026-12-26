@@ -662,11 +662,6 @@ func main() -> i32 {{
             "xs[stride] = t",
             "an assignment to an array element at a computed position",
         ),
-        (
-            "stride.nr",
-            "for i in (0..9).step(stride) { t = t * w[1] }",
-            "a `.step(n)` whose stride is not an integer literal",
-        ),
     ] {
         let error = refused(name, &program(body));
         assert!(error.contains(construct), "{name}: {error}");

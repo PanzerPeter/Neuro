@@ -31,14 +31,14 @@ use shared_types::Span;
 
 use crate::{LoweringError, is_numeric};
 
-use super::callee::Calls;
+use super::callee::{Calls, Signature};
 use super::emit::{self, tensor_parts};
 use super::{FieldPath, METHOD_SEPARATOR, RECEIVER, WrtField};
 use exits::{Frame, FrameKind, Guard};
 use leaf::{Step, TAG_PART, clone_call, cloned_tensor, is_arithmetic, payload_part};
 use positions::{
-    bool_leaf, describe_expr, integer_leaf, is_float_valued, is_scalar, is_slot_type, known_bool,
-    literal_index, repeats, slice_sources,
+    bool_leaf, describe_expr, integer_leaf, is_scalar, is_slot_type, known_bool, literal_index,
+    repeats, slice_sources,
 };
 
 mod calls;
@@ -48,8 +48,10 @@ mod leaf;
 mod matching;
 mod merge;
 mod positions;
+mod stacks;
 
 pub(super) use leaf::is_place_type;
+pub(super) use positions::is_float_valued;
 
 /// The prefix of every name the tape generates. User names may not contain `__`, so no
 /// generated name can shadow a binding the body declared.
@@ -78,10 +80,6 @@ const GPU_CALL: &str = "a call to a `@gpu` function, whose body would run on the
 /// What a call to a `@kernel` function is refused as. It writes through `&mut` tensors on
 /// the device and returns nothing, so the tape has no value to differentiate.
 const KERNEL_CALL: &str = "a call to a `@kernel` function, which writes its result through `&mut` tensors on the GPU and has no derivative; call it outside the `@grad` body";
-
-/// What a `.step(n)` whose stride is not a literal is refused as.
-const RUN_TIME_STRIDE: &str =
-    "a `.step(n)` whose stride is not an integer literal; write the stride as a literal";
 
 /// A tape operand.
 #[derive(Debug, Clone, PartialEq)]
@@ -195,18 +193,25 @@ pub(super) enum Op {
     /// A value with no operand at all (`zeros()`, `ones()`, `identity()`), replayed as
     /// written.
     Constant(HirExpr),
-    /// A call to a callee's generated forward function, `function`, on `inputs` (its
-    /// arguments, then a closure's captures). Each of `derivatives` is a reverse function of
-    /// the callee with the inputs it lists active, `inputs[active[k]]` receiving its `k`-th
-    /// adjoint: one for every active input, or one per active input under `split`, and none
-    /// when no input is active.
-    Call {
-        function: String,
-        inputs: Vec<Leaf>,
-        derivatives: Vec<(String, Vec<usize>)>,
+    /// A call chained to its callee's generated functions, boxed for its size.
+    Call(Box<ChainedCall>),
+    /// Element `index` of the tuple a chained call returned, `of`.
+    Part {
+        of: Leaf,
+        index: usize,
     },
     /// `.map(f)` or `.zip(other, f)` as one traversal, boxed for its size.
     Traverse(Box<Traversal>),
+}
+
+/// A call of the callee `signature` names on `inputs`: its arguments, then a closure's
+/// captures. `active` lists the inputs an adjoint goes back to, and is empty when nothing
+/// of the result has one.
+#[derive(Debug, Clone)]
+pub(super) struct ChainedCall {
+    pub(super) signature: Signature,
+    pub(super) inputs: Vec<Leaf>,
+    pub(super) active: Vec<usize>,
 }
 
 /// A `.map(f)` or `.zip(other, f)` as one traversal calling `forward`, a closure over the
@@ -287,6 +292,8 @@ pub(super) struct Branch {
     pub(super) condition: Leaf,
     pub(super) merges: Vec<Slot>,
     pub(super) arms: [Arm; 2],
+    /// Names what the arm taken keeps for the reverse pass.
+    pub(super) record: String,
     pub(super) span: Span,
 }
 
@@ -308,6 +315,8 @@ pub(super) struct Loop {
     pub(super) body: Vec<Node>,
     pub(super) outs: Vec<Leaf>,
     pub(super) count: String,
+    /// Names the stack each iteration pushes what it keeps onto.
+    pub(super) record: String,
     pub(super) span: Span,
 }
 
@@ -316,15 +325,24 @@ pub(super) enum Node {
     Entry(Entry),
     Branch(Branch),
     Loop(Loop),
+    /// A record pushed onto a stack of the derivative being read, part by part. `active`
+    /// says which parts have an adjoint.
+    Push {
+        stack: String,
+        values: Vec<Leaf>,
+        active: Vec<bool>,
+    },
+    /// The last record of `stack` taken off it, each part bound to one of `taken`.
+    Pop {
+        stack: String,
+        taken: Vec<Slot>,
+    },
 }
 
 pub(super) struct Tape {
     pub(super) nodes: Vec<Node>,
     pub(super) active: HashSet<String>,
     pub(super) loss: Leaf,
-    /// Every slot's name. A slot is reassigned after the forward pass (a loop's reverse
-    /// pass rebuilds its carried values in place), so a loss held in one must be copied.
-    pub(super) slots: HashSet<String>,
     /// The borrow of each `wrt:` field, in the order `linearize` was given them: the value
     /// whose adjoint is that field's gradient.
     pub(super) fields: Vec<Leaf>,
@@ -521,9 +539,7 @@ pub(super) struct Callee<'f> {
 
 /// Linearize `primal`'s body. `differentiated` names the parameters the derivative is
 /// taken with respect to; they seed the activity set. A call to one of `functions` becomes
-/// a call of the callee's own derivative. Under `split` (a body a second derivative is
-/// taken of) each active input gets a reverse function of its own, so no call the body
-/// makes returns a tuple of adjoints, which no tape can read back. `bound` gives a function-typed parameter of `primal` the target a call site
+/// a call of the callee's own derivative. `bound` gives a function-typed parameter of `primal` the target a call site
 /// passed it, and any other parameter it names the leaf it is read as; a function-typed
 /// parameter it does not name has no known target, and a call through it is refused.
 ///
@@ -536,7 +552,6 @@ pub(super) fn linearize<'f>(
     functions: &'f Functions<'f>,
     bound: &HashMap<String, Leaf>,
     fields: &[WrtField],
-    split: bool,
 ) -> Result<Tape, LoweringError> {
     // Every function-typed parameter is bound in `params`, so it takes precedence over a
     // top-level function of the same name, as it does in the primal.
@@ -563,7 +578,6 @@ pub(super) fn linearize<'f>(
     let mut linearizer = Linearizer {
         function: &primal.name,
         functions,
-        split,
         inlining: vec![primal.name.as_str()],
         nodes: Vec::new(),
         aliases: HashMap::new(),
@@ -572,7 +586,7 @@ pub(super) fn linearize<'f>(
         frames: Vec::new(),
         guards: Vec::new(),
         active: differentiated.iter().map(|name| name.to_string()).collect(),
-        slots: HashSet::new(),
+        stacks: HashMap::new(),
         wrt: Vec::with_capacity(fields.len()),
         // A generated closure's parameters are tape names of the body it was written in,
         // so the entries here are numbered past them.
@@ -600,7 +614,6 @@ pub(super) fn linearize<'f>(
         nodes: linearizer.nodes,
         active: linearizer.active,
         loss,
-        slots: linearizer.slots,
         fields: linearizer.wrt.into_iter().map(|(_, copy)| copy).collect(),
     })
 }
@@ -640,8 +653,6 @@ type ArmBody<'a, 'f> =
 struct Linearizer<'f> {
     function: &'f str,
     functions: &'f Functions<'f>,
-    /// Whether a chained call takes one reverse function per active input.
-    split: bool,
     /// The functions being inlined, outermost first. A call to one of them is recursion,
     /// which inlining cannot unfold.
     inlining: Vec<&'f str>,
@@ -659,7 +670,8 @@ struct Linearizer<'f> {
     /// The branches still open, outermost first.
     guards: Vec<Guard>,
     active: HashSet<String>,
-    slots: HashSet<String>,
+    /// The stacks of the derivative being read, by the name of each on this tape.
+    stacks: HashMap<String, stacks::Stack>,
     /// The borrow each `wrt:` field path is read through.
     wrt: Vec<(FieldPath, Leaf)>,
     next: usize,
@@ -701,7 +713,7 @@ impl<'f> Linearizer<'f> {
     }
 
     fn push(&mut self, ty: &HirType, span: Span, op: Op) -> Leaf {
-        let active = is_float_valued(ty)
+        let active = (is_float_valued(ty) || matches!(op, Op::Call(_)))
             && match &op {
                 Op::Binary { left, right, .. } => self.is_active(left) || self.is_active(right),
                 Op::Unary { operand, .. } => self.is_active(operand),
@@ -711,7 +723,8 @@ impl<'f> Linearizer<'f> {
                 Op::ShapeCast { receiver, .. } => self.is_active(receiver),
                 Op::Convert(operand) | Op::Math { operand, .. } => self.is_active(operand),
                 Op::Einsum { operands, .. } => operands.iter().any(|leaf| self.is_active(leaf)),
-                Op::Call { derivatives, .. } => !derivatives.is_empty(),
+                Op::Call(call) => !call.active.is_empty(),
+                Op::Part { of, .. } => self.is_active(of),
                 Op::Traverse(traversal) => !traversal.derivatives.is_empty(),
                 Op::Constant(_) => false,
             };
@@ -764,7 +777,6 @@ impl<'f> Linearizer<'f> {
         if active {
             let _ = self.active.insert(name.clone());
         }
-        let _ = self.slots.insert(name.clone());
         Ok(Slot {
             name,
             ty: ty.clone(),
@@ -1200,7 +1212,10 @@ impl<'f> Linearizer<'f> {
                 let detached = HirExpr::new(kind, expr.ty.clone(), expr.span);
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(detached)))
             }
-            HirExprKind::Call { callee, args } => self.call(callee, args, expr),
+            HirExprKind::Call { callee, args } => match self.stack_step(callee, args, expr.span)? {
+                Some(value) => Ok(value),
+                None => self.call(callee, args, expr),
+            },
             _ => Err(self.refuse(describe_expr(expr), expr.span)),
         }
     }
@@ -1233,6 +1248,7 @@ pub(super) fn run_time_read(nodes: &[Node]) -> Option<Span> {
         Node::Loop(looped) => {
             run_time_read(&looped.condition).or_else(|| run_time_read(&looped.body))
         }
+        Node::Push { .. } | Node::Pop { .. } => None,
     })
 }
 

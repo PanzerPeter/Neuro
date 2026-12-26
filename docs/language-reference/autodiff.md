@@ -335,8 +335,8 @@ The statements may be:
 - `while` and `loop`, including loops whose trip count depends on the differentiated parameters, and a
   `loop` that gives a value with `break value`;
 - `for` over a range, an array, a slice, a `Vec`, a map, a tensor or an iterator, with the adapters the
-  loop takes elsewhere. The length is read once, as the loop reads it. A `.step(n)` stride must be an
-  integer literal, because the replay has no run-time check against a zero stride;
+  loop takes elsewhere. The length is read once, as the loop reads it. A `.step(n)` stride may be
+  computed at run time, and one that is not positive panics as it does outside a `@grad` body;
 - `break` and `continue`, with or without a label, and `return` anywhere;
 - `panic`, `unreachable` and `assert`, which stop the program where the function would.
 
@@ -509,10 +509,26 @@ between two borrowed collections, or replace an enum with a payload that came fr
 
 The derivative follows the path the call takes. An `if` or a `match` sends the gradient back through the
 arm that ran, and a loop sends it back through exactly the iterations that ran, last one first. What a
-`break`, a `continue` or a `return` skipped gets no gradient. Nothing is
-recorded to do this. The forward pass only counts iterations, and the backward pass recomputes each
-iteration's values from the loop's starting point. A loop that runs `n` times therefore costs about
-`n²/2` extra evaluations of its body in the derivative.
+`break`, a `continue` or a `return` skipped gets no gradient.
+
+### What a derivative stores
+
+The reverse pass reads values the forward pass computed, and the derivative keeps them. The compiler
+works out which ones: each function called from a `@grad` body gets a generated record of what its
+reverse pass reads, and a loop keeps one such record per iteration. A loop body and a called function
+therefore run once in a first derivative. No operation is recorded, so this is not a gradient tape.
+
+The memory a loop's records take grows with the number of iterations. It is released before the call
+returns.
+
+Three things still run more than once, which changes no result but shows if they print:
+
+- the function given to `.map` or `.zip`, in the reverse pass;
+- a `@no_grad` function that returns a borrow of anything but a tensor or a string;
+- under `order: 2`, a function called from the body, once more for each level of calls it is nested in.
+
+[`examples/tensors/gradient_recurrence.nr`](../../examples/tensors/gradient_recurrence.nr) differentiates
+a recurrence of 300 steps and prints a mark from inside the loop to show that the body runs once.
 
 ### Where the path changes
 

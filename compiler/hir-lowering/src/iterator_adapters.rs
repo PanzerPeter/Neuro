@@ -38,7 +38,7 @@ const ENUMERATE_POSITION_FIELD: &str = "position";
 const STEP_STRIDE_FIELD: &str = "stride";
 const STEP_STARTED_FIELD: &str = "started";
 /// The message a run-time stride below one panics with, the range form's.
-const STEP_NOT_POSITIVE: &str = "range step must be positive";
+pub(crate) const STEP_NOT_POSITIVE: &str = "range step must be positive";
 
 /// Whether `method` names one of the adapters an `Iterator` value is given.
 pub(crate) fn is_iterator_adapter(method: &str) -> bool {

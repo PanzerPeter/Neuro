@@ -1,11 +1,12 @@
 //! One derivative per callee, chained at every call site.
 //!
-//! A call in a `@grad` body is not copied into the caller's tape. The callee gets two
-//! generated functions per signature it is called at, shared by every call site:
+//! A call in a `@grad` body is not copied into the caller's tape. The callee gets a pair of
+//! generated functions per signature and set of active inputs it is called at, shared by
+//! every call site:
 //!
 //! ```text
-//! __ad_fwd<N>(<inputs>) -> R                       its forward replay
-//! __ad_rev<N>(<inputs>, seed: R) -> A | (A, ...)   its reverse pass, per set of active inputs
+//! __ad_fwd<N>(<inputs>) -> (R, Record)                    its forward pass
+//! __ad_rev<N>(<inputs>, Record, <seeds>) -> A | (A, ...)  its reverse pass
 //! ```
 //!
 //! The inputs are the call's arguments followed by a closure's captures. A function value
@@ -14,33 +15,50 @@
 //! callee's own. A tensor, struct or
 //! array is passed by shared borrow, a reference as it is, and a number by value, so the
 //! caller keeps every value its own reverse pass reads again. The reverse function takes the
-//! adjoint of the result and returns one adjoint per active input, in input order.
+//! adjoint of the result, or one per float element of a tuple, and returns one adjoint per
+//! active input, in input order.
 //!
-//! The caller's forward pass calls `__ad_fwd<N>`; its reverse pass calls `__ad_rev<N>`,
-//! which replays the callee's forward computation before sweeping it. That is Tapenade's
-//! joint mode: each call is a checkpoint, nothing the callee computes outlives the call,
-//! and the code grows with the call graph rather than the call tree. A recursive callee
-//! calls its own generated functions, so recursion differentiates like any other call.
+//! The record is a generated struct holding what the reverse function reads of the forward
+//! computation, so that runs once. The caller stores it like any other value of its own.
+//! The reverse function is passed only the inputs it reads, and a callee that keeps nothing
+//! has no record. Both are known because a pair is built before the caller's own passes are
+//! emitted. A recursive call reaches a pair still being built, so it assumes every input is
+//! read and a record behind a `Vec`, without which the struct would hold itself.
+//!
+//! Two other functions come from the same tape. A call no adjoint reaches runs the forward
+//! pass alone. A *joint* function runs both passes in one, keeping everything in its own
+//! frame: a traversal calls one per element, and so does the first derivative under
+//! `order: 2`, whose body the second derivative has to read back.
 
 use std::collections::HashMap;
 
 use neuro_hir::{
-    HirCapture, HirClosure, HirExpr, HirExprKind, HirFunction, HirItem, HirParam, HirStmt,
-    HirTarget, HirType,
+    HirCapture, HirClosure, HirCollectionKind, HirExpr, HirExprKind, HirField, HirFieldInit,
+    HirFunction, HirItem, HirParam, HirStmt, HirStruct, HirTarget, HirType,
 };
 use shared_types::Span;
 
 use crate::{LoweringError, is_numeric};
 
 use super::emit::{self, Emitter};
+use super::names::Reads;
 use super::rules::Adjoints;
-use super::sweep;
-use super::tape::{self, Functions, Leaf, is_place_type};
+use super::sweep::{self, Sweep};
+use super::tape::{self, Functions, Leaf, Tape, is_float_valued, is_place_type};
 
 /// The prefixes of the generated functions. No user name contains `__`.
 const FORWARD_PREFIX: &str = "__ad_fwd";
 const REVERSE_PREFIX: &str = "__ad_rev";
+const JOINT_PREFIX: &str = "__ad_joint";
 const CLOSURE_PREFIX: &str = "__ad_lambda";
+
+/// The prefixes of the generated types: a pair's record, and a branch's.
+const RECORD_PREFIX: &str = "__ad_record";
+const ARMS_PREFIX: &str = "__ad_arms";
+
+/// The reverse function's parameter holding the record, and the record's fields.
+const RECORD: &str = "__ad_kept";
+const FIELD_PREFIX: &str = "kept";
 
 /// Starts the reverse function's last parameter, the adjoint of the callee's result. It
 /// ends in the parameter's position, so the reverse function of a reverse function, which
@@ -80,8 +98,15 @@ pub(super) fn passed_type(leaf: &Leaf) -> Option<HirType> {
 }
 
 /// Whether a callee returning `ty` can be chained: a number, a `bool`, a `char` or a
-/// tensor, each a value the generated functions return as they are.
+/// tensor, each a value the generated functions return as they are, or a tuple of them.
 pub(super) fn is_returned(ty: &HirType) -> bool {
+    match ty {
+        HirType::Tuple(elements) => elements.iter().all(is_returned_element),
+        _ => is_returned_element(ty),
+    }
+}
+
+fn is_returned_element(ty: &HirType) -> bool {
     is_numeric(ty) || matches!(ty, HirType::Bool | HirType::Char | HirType::Tensor { .. })
 }
 
@@ -113,28 +138,57 @@ pub(super) struct Target {
     pub(super) captures: Vec<String>,
 }
 
-/// What a generated pair is generated for: the callee, the function values it is called
+/// What a generated function is generated for: the callee, the function values it is called
 /// with, and the types of the inputs it is passed and of its result.
-pub(super) struct Signature<'s> {
-    pub(super) target: &'s str,
-    pub(super) targets: &'s [Target],
-    pub(super) inputs: &'s [HirType],
-    pub(super) result: &'s HirType,
+#[derive(Debug, Clone)]
+pub(super) struct Signature {
+    pub(super) target: String,
+    pub(super) targets: Vec<Target>,
+    pub(super) inputs: Vec<HirType>,
+    pub(super) result: HirType,
 }
 
-/// One generated function: its name, the callee and the types it is called at, and the
-/// active inputs for a reverse function (`None` for a forward one).
+impl Signature {
+    /// What tells two signatures apart. Where a closure's captures come from does not.
+    fn key(&self) -> String {
+        let bound: Vec<(usize, &str)> = self
+            .targets
+            .iter()
+            .map(|bound| (bound.param, bound.target.as_str()))
+            .collect();
+        format!(
+            "{} {bound:?} {:?} {:?}",
+            self.target, self.inputs, self.result
+        )
+    }
+}
+
+/// A callee's forward and reverse functions.
+#[derive(Debug, Clone)]
+pub(super) struct Pair {
+    pub(super) forward: String,
+    pub(super) reverse: String,
+    /// Whether the reverse function takes each input.
+    pub(super) reads: Vec<bool>,
+    /// The type of the record passed between the two, when there is one.
+    pub(super) record: Option<HirType>,
+}
+
+/// A pair asked for: built, or being built and `asked` for from inside itself.
+enum Building {
+    Done(Pair),
+    Open { pair: Pair, asked: bool },
+}
+
+/// One generated function still to build: its name, what it is generated for, and the
+/// active inputs of a joint one (`None` for a forward pass alone).
 struct Request {
     name: String,
     /// The `@grad` function whose body first called it, which a refusal names.
     root: String,
-    target: String,
-    targets: Vec<Target>,
-    inputs: Vec<HirType>,
-    result: HirType,
+    signature: Signature,
     active: Option<Vec<usize>>,
-    /// Whether the body's own calls take one reverse function per active input, as a body
-    /// a second derivative is taken of must.
+    /// Whether a second derivative reads its body back.
     split: bool,
     /// The first call asking for it, standing for a closure's position.
     span: Span,
@@ -144,33 +198,47 @@ struct Request {
 #[derive(Default)]
 pub(crate) struct Calls {
     names: HashMap<String, String>,
+    pairs: HashMap<String, Building>,
     pending: Vec<Request>,
-    /// Every function and closure built so far, which a second derivative calls like any
-    /// callee.
+    /// Every item built so far, which a second derivative reads like any other of the
+    /// program's.
     pub(super) built: Vec<HirItem>,
-    /// Generated closures not yet handed out as items.
-    closures: Vec<HirClosure>,
-    /// How many closures were ever generated, which numbers the next.
+    /// Generated items not yet handed out.
+    ready: Vec<HirItem>,
+    /// How many closures and types were ever generated, which numbers the next.
     made: usize,
 }
 
 impl Calls {
-    /// The forward function of a call with `signature`.
-    pub(super) fn forward(&mut self, root: &str, signature: &Signature<'_>, span: Span) -> String {
+    /// The forward pass of a call with `signature`, for a call no adjoint reaches.
+    pub(super) fn forward(&mut self, root: &str, signature: &Signature, span: Span) -> String {
         self.name(FORWARD_PREFIX, (root, span), signature, None, false)
     }
 
-    /// The reverse function of a call with `signature`, the inputs at `active` active, its
-    /// own calls split per active input when `split` is set.
-    pub(super) fn reverse(
+    /// Both passes of a call with `signature` in one function, the inputs at `active`
+    /// active. With `split`, a second derivative reads its body back.
+    pub(super) fn joint(
         &mut self,
         root: &str,
-        signature: &Signature<'_>,
+        signature: &Signature,
         active: &[usize],
         split: bool,
         span: Span,
     ) -> String {
-        self.name(REVERSE_PREFIX, (root, span), signature, Some(active), split)
+        self.name(JOINT_PREFIX, (root, span), signature, Some(active), split)
+    }
+
+    /// The name of a new enum, a branch's record, that `declare` gives the item of.
+    pub(super) fn arms(&mut self, declare: impl FnOnce(String) -> HirItem) -> String {
+        let name = format!("{ARMS_PREFIX}{}", self.made);
+        self.made += 1;
+        self.add(declare(name.clone()));
+        name
+    }
+
+    fn add(&mut self, item: HirItem) {
+        self.built.push(item.clone());
+        self.ready.push(item);
     }
 
     /// Lift a closure with `params`, returning `ret` by `body`, capturing `captures`.
@@ -192,8 +260,7 @@ impl Calls {
             body: vec![HirStmt::Expr(body)],
             span,
         };
-        self.built.push(HirItem::Closure(closure.clone()));
-        self.closures.push(closure);
+        self.add(HirItem::Closure(closure));
         name
     }
 
@@ -201,21 +268,11 @@ impl Calls {
         &mut self,
         prefix: &str,
         (root, span): (&str, Span),
-        signature: &Signature<'_>,
+        signature: &Signature,
         active: Option<&[usize]>,
         split: bool,
     ) -> String {
-        let Signature {
-            target,
-            targets,
-            inputs,
-            result,
-        } = signature;
-        let bound: Vec<(usize, &str)> = targets
-            .iter()
-            .map(|bound| (bound.param, bound.target.as_str()))
-            .collect();
-        let key = format!("{prefix} {target} {bound:?} {inputs:?} {result:?} {active:?} {split}");
+        let key = format!("{prefix} {} {active:?} {split}", signature.key());
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
@@ -224,10 +281,7 @@ impl Calls {
         self.pending.push(Request {
             name: name.clone(),
             root: root.to_string(),
-            target: target.to_string(),
-            targets: targets.to_vec(),
-            inputs: inputs.to_vec(),
-            result: (*result).clone(),
+            signature: signature.clone(),
             active: active.map(<[usize]>::to_vec),
             split,
             span,
@@ -237,171 +291,453 @@ impl Calls {
 }
 
 /// Build every generated function the tapes asked for, and those their bodies ask for in
-/// turn, until none is left.
+/// turn, until none is left, and hand out everything generated since the last time.
 pub(super) fn derive_callees(functions: &Functions<'_>) -> Result<Vec<HirItem>, LoweringError> {
-    let mut items = Vec::new();
     loop {
         let mut calls = functions.calls.borrow_mut();
         let Some(request) = calls.pending.pop() else {
-            items.extend(calls.closures.drain(..).map(HirItem::Closure));
-            return Ok(items);
+            return Ok(std::mem::take(&mut calls.ready));
         };
         drop(calls);
         let function = generate(functions, &request)?;
-        let built = HirItem::Function(function.clone());
-        functions.calls.borrow_mut().built.push(built);
-        items.push(HirItem::Function(function));
+        functions
+            .calls
+            .borrow_mut()
+            .add(HirItem::Function(function));
     }
 }
 
-fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction, LoweringError> {
-    let Some(callee) = functions.callee(&request.target) else {
-        return Err(LoweringError::Malformed {
-            detail: format!(
-                "a call chained to '{}', which names no function",
-                request.target
-            ),
-        });
-    };
-    let span = functions
-        .function(&request.target)
-        .map_or(request.span, |function| function.span);
-    // The callee's parameters other than those bound to a function value, then its own
-    // captures, then each bound function value's captures, as the call passes them.
-    let mut names: Vec<String> = Vec::with_capacity(request.inputs.len());
-    let mut bound = HashMap::with_capacity(request.inputs.len());
-    for (index, param) in callee.params.iter().enumerate() {
-        if !request.targets.iter().any(|bound| bound.param == index) {
-            names.push(param.name.clone());
-        }
-    }
-    names.extend(callee.captures.iter().map(|capture| capture.name.clone()));
-    let mut types = request.inputs.iter().skip(names.len());
-    for target in &request.targets {
-        let Some(param) = callee.params.get(target.param) else {
+/// The callee of a generated function as a tape reads it.
+struct Prepared {
+    primal: HirFunction,
+    /// What each parameter is read as, and the target of each function-typed one.
+    bound: HashMap<String, Leaf>,
+}
+
+impl Prepared {
+    fn of(
+        functions: &Functions<'_>,
+        root: &str,
+        signature: &Signature,
+        span: Span,
+    ) -> Result<Self, LoweringError> {
+        let Some(callee) = functions.callee(&signature.target) else {
             return Err(LoweringError::Malformed {
-                detail: "a function value bound past its callee's parameters".to_string(),
+                detail: format!(
+                    "a call chained to '{}', which names no function",
+                    signature.target
+                ),
             });
         };
-        let mut captures = Vec::with_capacity(target.captures.len());
-        for capture in &target.captures {
-            let name = format!("{CAPTURE_PREFIX}{}", names.len());
-            let Some(ty) = types.next() else {
+        let span = functions
+            .function(&signature.target)
+            .map_or(span, |function| function.span);
+        // The callee's parameters other than those bound to a function value, then its own
+        // captures, then each bound function value's captures, as the call passes them.
+        let mut names: Vec<String> = Vec::with_capacity(signature.inputs.len());
+        let mut bound = HashMap::with_capacity(signature.inputs.len());
+        for (index, param) in callee.params.iter().enumerate() {
+            if !signature.targets.iter().any(|bound| bound.param == index) {
+                names.push(param.name.clone());
+            }
+        }
+        names.extend(callee.captures.iter().map(|capture| capture.name.clone()));
+        let mut types = signature.inputs.iter().skip(names.len());
+        for target in &signature.targets {
+            let Some(param) = callee.params.get(target.param) else {
                 return Err(LoweringError::Malformed {
-                    detail: "a function value's capture has no input".to_string(),
+                    detail: "a function value bound past its callee's parameters".to_string(),
                 });
             };
+            let mut captures = Vec::with_capacity(target.captures.len());
+            for capture in &target.captures {
+                let name = format!("{CAPTURE_PREFIX}{}", names.len());
+                let Some(ty) = types.next() else {
+                    return Err(LoweringError::Malformed {
+                        detail: "a function value's capture has no input".to_string(),
+                    });
+                };
+                let leaf = Leaf::Var {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                };
+                captures.push((capture.clone(), leaf));
+                names.push(name);
+            }
+            let leaf = Leaf::Function {
+                target: target.target.clone(),
+                captures,
+                ty: param.ty.clone(),
+            };
+            let _ = bound.insert(param.name.clone(), leaf);
+        }
+        let mut params = Vec::with_capacity(signature.inputs.len());
+        for (name, ty) in names.into_iter().zip(&signature.inputs) {
             let leaf = Leaf::Var {
                 name: name.clone(),
                 ty: ty.clone(),
             };
-            captures.push((capture.clone(), leaf));
-            names.push(name);
-        }
-        let leaf = Leaf::Function {
-            target: target.target.clone(),
-            captures,
-            ty: param.ty.clone(),
-        };
-        let _ = bound.insert(param.name.clone(), leaf);
-    }
-    let mut params = Vec::with_capacity(request.inputs.len() + 1);
-    for (name, ty) in names.into_iter().zip(&request.inputs) {
-        let leaf = Leaf::Var {
-            name: name.clone(),
-            ty: ty.clone(),
-        };
-        let _ = bound.insert(name.clone(), leaf);
-        params.push(HirParam {
-            name,
-            ty: ty.clone(),
-            span,
-        });
-    }
-    // Named as the `@grad` function that reached it, so a refusal inside says where from.
-    let primal = HirFunction {
-        result_extents: Vec::new(),
-        name: request.root.clone(),
-        params: params.clone(),
-        return_type: request.result.clone(),
-        body: callee.body.to_vec(),
-        target: HirTarget::Host,
-        span,
-    };
-    let active = request.active.as_deref().unwrap_or_default();
-    let differentiated: Vec<&str> = active
-        .iter()
-        .map(|index| params[*index].name.as_str())
-        .collect();
-    let tape = tape::linearize(
-        &primal,
-        &differentiated,
-        functions,
-        &bound,
-        &[],
-        request.split,
-    )?;
-    // A split body is one a second derivative is taken of, which cannot read back the
-    // element store a run-time read's adjoint is.
-    if let (true, Some(span)) = (request.split, tape::run_time_read(&tape.nodes)) {
-        return Err(super::run_time_read(&request.root, span));
-    }
-    let mut em = Emitter::new(span);
-    sweep::forward(&mut em, &tape.nodes)?;
-
-    let (value, return_type) = match &request.active {
-        None => (owned(&mut em, &tape.loss)?, request.result.clone()),
-        Some(active) => {
-            let name = format!("{SEED}{}", params.len());
-            let seed = Leaf::Var {
-                name: name.clone(),
-                ty: request.result.clone(),
-            };
+            let _ = bound.insert(name.clone(), leaf);
             params.push(HirParam {
                 name,
-                ty: request.result.clone(),
+                ty: ty.clone(),
                 span,
             });
-            let mut adjoints = Adjoints::default();
-            adjoints.add(&tape.loss, seed);
-            sweep::reverse(&mut em, &tape.nodes, &mut adjoints, &tape.active)?;
+        }
+        // Named as the `@grad` function that reached it, so a refusal inside says where from.
+        let primal = HirFunction {
+            result_extents: Vec::new(),
+            name: root.to_string(),
+            params,
+            return_type: signature.result.clone(),
+            body: callee.body.to_vec(),
+            target: HirTarget::Host,
+            span,
+        };
+        Ok(Self { primal, bound })
+    }
+
+    fn tape(
+        &self,
+        functions: &Functions<'_>,
+        active: &[usize],
+        split: bool,
+    ) -> Result<Tape, LoweringError> {
+        let differentiated: Vec<&str> = active
+            .iter()
+            .map(|index| self.primal.params[*index].name.as_str())
+            .collect();
+        tape::linearize(&self.primal, &differentiated, functions, &self.bound, &[]).and_then(
+            |tape| match (split, tape::run_time_read(&tape.nodes)) {
+                // A second derivative cannot read back the element store a run-time read's
+                // adjoint is.
+                (true, Some(span)) => Err(super::run_time_read(&self.primal.name, span)),
+                _ => Ok(tape),
+            },
+        )
+    }
+
+    fn function(
+        &self,
+        name: String,
+        params: Vec<HirParam>,
+        ret: HirType,
+        body: Vec<HirStmt>,
+    ) -> HirFunction {
+        HirFunction {
+            result_extents: Vec::new(),
+            name,
+            params,
+            return_type: ret,
+            body,
+            target: HirTarget::Host,
+            span: self.primal.span,
+        }
+    }
+
+    /// The parameters taking the adjoints of the result.
+    fn seeds(&self) -> Vec<HirParam> {
+        let types: Vec<HirType> = match &self.primal.return_type {
+            HirType::Tuple(elements) => elements
+                .iter()
+                .filter(|ty| is_float_valued(ty))
+                .cloned()
+                .collect(),
+            ty => vec![ty.clone()],
+        };
+        types
+            .into_iter()
+            .enumerate()
+            .map(|(index, ty)| HirParam {
+                name: format!("{SEED}{}", self.primal.params.len() + index),
+                ty,
+                span: self.primal.span,
+            })
+            .collect()
+    }
+
+    /// The reverse pass of `tape` from `seeds`, ending in the return of the adjoint of each
+    /// input at `active`, and the type it returns.
+    fn reverse(
+        &self,
+        sweep: &mut Sweep<'_, '_>,
+        em: &mut Emitter,
+        tape: &Tape,
+        seeds: &[HirParam],
+        active: &[usize],
+    ) -> Result<(Vec<HirStmt>, HirType), LoweringError> {
+        let results: Vec<&Leaf> = match &tape.loss {
+            Leaf::Built { parts, ty } => match ty {
+                HirType::Tuple(elements) => parts
+                    .iter()
+                    .zip(elements)
+                    .filter(|(_, ty)| is_float_valued(ty))
+                    .map(|((_, part), _)| part)
+                    .collect(),
+                _ => Vec::new(),
+            },
+            loss => vec![loss],
+        };
+        let mut adjoints = Adjoints::default();
+        for (result, seed) in results.into_iter().zip(seeds) {
+            let seed = Leaf::Var {
+                name: seed.name.clone(),
+                ty: seed.ty.clone(),
+            };
+            adjoints.add(result, seed);
+        }
+        let span = em.span();
+        em.nested(|em| {
+            sweep.reverse(em, &tape.nodes, &mut adjoints)?;
             let mut values = Vec::with_capacity(active.len());
             let mut types = Vec::with_capacity(active.len());
             for index in active {
-                let param = &params[*index];
+                let param = &self.primal.params[*index];
                 let ty = param.ty.referent().clone();
-                let adjoint = match adjoints.materialize(&mut em, &param.name, &ty)? {
+                let adjoint = match adjoints.materialize(em, &param.name, &ty)? {
                     Some(adjoint) => adjoint,
                     None if emit::tensor_parts(&ty).is_some() => em.zeros(&ty),
                     None => em.float(0.0, &ty),
                 };
-                values.push(owned(&mut em, &adjoint)?);
+                values.push(owned(em, &adjoint)?);
                 types.push(ty);
             }
-            match (values.len(), types.len()) {
+            let (value, ty) = match (values.len(), types.len()) {
                 (1, 1) => (values.remove(0), types.remove(0)),
                 _ => {
                     let ty = HirType::Tuple(types);
                     let tuple = HirExprKind::TupleLiteral { elements: values };
                     (HirExpr::new(tuple, ty.clone(), span), ty)
                 }
-            }
-        }
+            };
+            em.push(HirStmt::Return {
+                value: Some(value),
+                span,
+            });
+            Ok(ty)
+        })
+    }
+}
+
+/// Build the forward pass or the joint function `request` asks for.
+fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction, LoweringError> {
+    let callee = Prepared::of(functions, &request.root, &request.signature, request.span)?;
+    let active = request.active.as_deref().unwrap_or_default();
+    let tape = callee.tape(functions, active, request.split)?;
+    let span = callee.primal.span;
+    let mut em = Emitter::new(span);
+    let mut sweep = Sweep::new(functions, &request.root, request.split, &tape.active);
+    let mut params = callee.primal.params.clone();
+    let (reverse, ty) = if request.active.is_some() {
+        let seeds = callee.seeds();
+        let reverse = callee.reverse(&mut sweep, &mut em, &tape, &seeds, active)?;
+        params.extend(seeds);
+        reverse
+    } else {
+        (Vec::new(), callee.primal.return_type.clone())
     };
-    let mut body = em.stmts;
-    body.push(HirStmt::Return {
+    sweep.forward(&mut em, &tape.nodes)?;
+    if request.active.is_none() {
+        let value = result(&mut em, &tape.loss, &[])?;
+        em.push(HirStmt::Return {
+            value: Some(value),
+            span,
+        });
+    }
+    em.finish(&sweep, reverse);
+    Ok(callee.function(request.name.clone(), params, ty, em.stmts))
+}
+
+/// The pair for a call with `signature` whose inputs at `active` are active, built now if no
+/// other call has asked for it.
+pub(super) fn pair(
+    functions: &Functions<'_>,
+    root: &str,
+    signature: &Signature,
+    active: &[usize],
+    span: Span,
+) -> Result<Pair, LoweringError> {
+    let key = format!("{} {active:?}", signature.key());
+    let mut calls = functions.calls.borrow_mut();
+    match calls.pairs.get_mut(&key) {
+        Some(Building::Done(pair)) => return Ok(pair.clone()),
+        Some(Building::Open { pair, asked }) => {
+            *asked = true;
+            return Ok(pair.clone());
+        }
+        None => {}
+    }
+    let number = calls.pairs.len();
+    let record = format!("{RECORD_PREFIX}{number}");
+    let mut pair = Pair {
+        forward: format!("{FORWARD_PREFIX}_kept{number}"),
+        reverse: format!("{REVERSE_PREFIX}{number}"),
+        reads: vec![true; signature.inputs.len()],
+        record: Some(HirType::Collection {
+            kind: HirCollectionKind::Vec,
+            args: vec![HirType::Struct(record.clone())],
+        }),
+    };
+    let open = Building::Open {
+        pair: pair.clone(),
+        asked: false,
+    };
+    let _ = calls.pairs.insert(key.clone(), open);
+    drop(calls);
+
+    let callee = Prepared::of(functions, root, signature, span)?;
+    let tape = callee.tape(functions, active, false)?;
+    let span = callee.primal.span;
+    let mut em = Emitter::new(span);
+    let mut sweep = Sweep::new(functions, root, false, &tape.active);
+    let seeds = callee.seeds();
+    let (mut reverse, adjoint_ty) = callee.reverse(&mut sweep, &mut em, &tape, &seeds, active)?;
+    sweep.forward(&mut em, &tape.nodes)?;
+    let kept = sweep.kept(&em, &tape.nodes, &sweep.stacks, &mut reverse);
+
+    let mut calls = functions.calls.borrow_mut();
+    let recursive = matches!(
+        calls.pairs.get(&key),
+        Some(Building::Open { asked: true, .. })
+    );
+    if !recursive {
+        let reads = Reads::of(&mut reverse);
+        for (param, read) in callee.primal.params.iter().zip(&mut pair.reads) {
+            *read = reads.names.contains(&param.name);
+        }
+        pair.record = (!kept.is_empty()).then(|| HirType::Struct(record.clone()));
+    }
+
+    let mut value = result(&mut em, &tape.loss, &kept)?;
+    let mut forward_ty = callee.primal.return_type.clone();
+    let mut params: Vec<HirParam> = callee
+        .primal
+        .params
+        .iter()
+        .zip(&pair.reads)
+        .filter(|(_, read)| **read)
+        .map(|(param, _)| param.clone())
+        .collect();
+    let mut undone = Vec::new();
+    if let Some(ty) = &pair.record {
+        let struct_ty = HirType::Struct(record.clone());
+        let field = |index: usize| format!("{FIELD_PREFIX}{index}");
+        calls.add(HirItem::Struct(HirStruct {
+            name: record.clone(),
+            written_name: record.clone(),
+            fields: kept
+                .iter()
+                .enumerate()
+                .map(|(index, kept)| HirField {
+                    name: field(index),
+                    ty: kept.ty.clone(),
+                    span,
+                })
+                .collect(),
+            span,
+        }));
+        let built = HirExprKind::StructLiteral {
+            name: record,
+            fields: kept
+                .iter()
+                .enumerate()
+                .map(|(index, kept)| HirFieldInit {
+                    name: field(index),
+                    value: Box::new(sweep::given(kept, false, &em)),
+                    span,
+                })
+                .collect(),
+            base: None,
+        };
+        let mut built = HirExpr::new(built, struct_ty.clone(), span);
+        if recursive {
+            // The result is taken first: it may be a value the record is about to hold.
+            let held = em.fresh();
+            let ty_of = value.ty.clone();
+            em.declare(held.clone(), value);
+            value = HirExpr::new(HirExprKind::Variable(held), ty_of, span);
+            let boxed = em.fresh();
+            em.declare_stack(&boxed, ty);
+            em.push_whole(&boxed, ty, built);
+            built = HirExpr::new(HirExprKind::Variable(boxed), ty.clone(), span);
+        }
+        forward_ty = HirType::Tuple(vec![forward_ty, ty.clone()]);
+        let both = HirExprKind::TupleLiteral {
+            elements: vec![value, built],
+        };
+        value = HirExpr::new(both, forward_ty.clone(), span);
+
+        params.push(HirParam {
+            name: RECORD.to_string(),
+            ty: ty.clone(),
+            span,
+        });
+        let (taken, ()) = em.nested(|em| {
+            let whole = match recursive {
+                true => em.take_last(RECORD, ty),
+                false => Leaf::Var {
+                    name: RECORD.to_string(),
+                    ty: struct_ty.clone(),
+                },
+            };
+            for (index, kept) in kept.iter().enumerate() {
+                em.declare_field(&kept.name, &whole, field(index), &kept.ty);
+            }
+            Ok(())
+        })?;
+        undone = taken;
+    }
+    em.push(HirStmt::Return {
         value: Some(value),
         span,
     });
-    Ok(HirFunction {
-        result_extents: Vec::new(),
-        name: request.name.clone(),
-        params,
-        return_type,
-        body,
-        target: HirTarget::Host,
-        span,
-    })
+    params.extend(seeds);
+    let (adjoint_stacks, ()) = em.nested(|em| {
+        sweep.adjoint_stacks(em);
+        Ok(())
+    })?;
+    undone.extend(adjoint_stacks);
+    undone.extend(reverse);
+    em.prepend_stacks(&sweep.stacks);
+    let forward = callee.function(
+        pair.forward.clone(),
+        callee.primal.params.clone(),
+        forward_ty,
+        em.stmts,
+    );
+    let reverse = callee.function(pair.reverse.clone(), params, adjoint_ty, undone);
+    calls.add(HirItem::Function(forward));
+    calls.add(HirItem::Function(reverse));
+    let _ = calls.pairs.insert(key, Building::Done(pair.clone()));
+    Ok(pair)
+}
+
+/// What a forward function returns for `loss`: each part moved out, unless it is borrowed,
+/// held twice, or `kept` for the reverse pass, when it is a copy.
+fn result(em: &mut Emitter, loss: &Leaf, kept: &[sweep::Kept]) -> Result<HirExpr, LoweringError> {
+    let Leaf::Built { parts, ty } = loss else {
+        if loss
+            .var_name()
+            .is_some_and(|name| kept.iter().any(|kept| kept.name == name))
+        {
+            return Ok(emit::copied(loss, em.span()));
+        }
+        return owned(em, loss);
+    };
+    let mut elements: Vec<HirExpr> = Vec::with_capacity(parts.len());
+    for (index, (_, part)) in parts.iter().enumerate() {
+        let again = part.var_name().is_some_and(|name| {
+            let named = |other: &Leaf| other.var_name() == Some(name);
+            kept.iter().any(|kept| kept.name == name)
+                || parts[index + 1..].iter().any(|(_, later)| named(later))
+        });
+        elements.push(match again {
+            true => emit::copied(part, em.span()),
+            false => owned(em, part)?,
+        });
+    }
+    let kind = HirExprKind::TupleLiteral { elements };
+    Ok(HirExpr::new(kind, ty.clone(), em.span()))
 }
 
 /// `leaf` as a value the function owns and may return: a borrowed input is copied.

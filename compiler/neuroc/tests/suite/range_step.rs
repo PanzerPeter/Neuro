@@ -4,7 +4,7 @@
 // for a stride the language does not define.
 use std::process::Command;
 
-use crate::compile_harness::CompileTest;
+use crate::compile_harness::{CompileTest, stdout_of};
 
 /// BUG-031: the method was specified and did not exist, so this failed to compile.
 #[test]
@@ -218,28 +218,89 @@ func main() -> i32 {
     assert_eq!(exit, 1111 % 256);
 }
 
-/// The replay has no run-time guard for a zero stride, so a `@grad` body takes only a
-/// literal one and names the construct it refuses.
+/// A stride from a parameter and one from a `const` walk the positions the literal does.
+/// `loss` is `w[0] + w[2]` times itself: at `[1, 2, 3, 4]` it is 16 with gradient 8 at the
+/// two positions visited. The reversed inclusive `u8` head stops short of wrapping past 0
+/// and of 255, giving `s * w[1]` for 255 and 252: value `w[0] * w[1]^2`.
 #[test]
-fn a_run_time_stride_in_a_grad_body_is_refused() {
+fn a_run_time_stride_in_a_grad_body_is_walked_back() {
+    let source = r#"
+const STRIDE: i32 = 2
+
+@grad
+func by_parameter(w: &mut Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
+    mut s = 0.0f32
+    for i in (0..4).step(k) { s = s + w[i as u64] }
+    Tensor::scalar(s * s)
+}
+
+@grad
+func by_const(w: &mut Tensor<f32, [4]>) -> Tensor<f32, []> {
+    mut s = 0.0f32
+    for i in (0..4).step(STRIDE) { s = s + w[i as u64] }
+    Tensor::scalar(s * s)
+}
+
+@grad
+func at_the_edge(w: &mut Tensor<f32, [4]>, n: u8) -> Tensor<f32, []> {
+    mut s = w[0]
+    for i in (250u8..=255).rev().step(n) { s = s * w[1] }
+    for i in (0u8..=1).rev().step(n) { s = s * w[1] }
+    Tensor::scalar(s)
+}
+
+func show(w: &Tensor<f32, [4]>, l: f32) {
+    val g = w.grad()
+    println("{l} {g[0]} {g[1]} {g[2]} {g[3]}")
+}
+
+func main() -> i32 {
+    mut w: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
+    val a = by_parameter(&mut w, 2)
+    a.backward()
+    show(&w, a.sum())
+    val b = by_const(&mut w)
+    b.backward()
+    show(&w, b.sum())
+    val c = at_the_edge(&mut w, 3u8)
+    c.backward()
+    show(&w, c.sum())
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("step_grad.nr", source),
+        "16.0 8.0 0.0 8.0 0.0\n16.0 8.0 0.0 8.0 0.0\n8.0 8.0 12.0 0.0 0.0\n"
+    );
+}
+
+/// The guard an undifferentiated `for` runs is kept in the derivative's forward pass.
+#[test]
+fn a_zero_stride_panics_in_a_derivative() {
     let test = CompileTest::new();
     let source = r#"
 @grad
 func loss(w: &mut Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
     mut s = 0.0f32
-    for i in (0..4).step(k) { s = s + w[i] }
-    return Tensor::scalar(s)
+    for i in (0..4).step(k) { s = s + w[i as u64] }
+    Tensor::scalar(s)
 }
 
-func main() -> i32 { 0 }
+func main() -> i32 {
+    mut w: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
+    val l = loss(&mut w, 0)
+    0
+}
 "#;
-    let path = test.write_source("step_grad.nr", source);
-    let error = test
-        .compile(&path)
-        .expect_err("a run-time stride in a @grad body should be refused");
+    let exe = test
+        .compile(&test.write_source("step_grad_zero.nr", source))
+        .expect("compile failed");
+    let output = Command::new(exe).output().expect("run failed");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("stride is not an integer literal"),
-        "unexpected diagnostic: {error}"
+        stderr.contains("range step must be positive"),
+        "unexpected panic: {stderr}"
     );
 }
 

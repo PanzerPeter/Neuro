@@ -170,7 +170,7 @@ pub(super) fn local_root(place: &HirExpr) -> Option<&str> {
 }
 
 impl Slot {
-    pub(super) fn leaf(&self) -> Leaf {
+    pub(in crate::autodiff) fn leaf(&self) -> Leaf {
         Leaf::Var {
             name: self.name.clone(),
             ty: self.ty.clone(),

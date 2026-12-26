@@ -249,8 +249,9 @@ them. A generic template is derived per instance. A method's reverse joins the s
 `__method__rev`. User names cannot contain `__`, so generated ones never clash.
 
 **Pipeline.** `tape/` flattens a body into one-operation entries and marks activity. Every branch is a
-`Branch`, every loop a `Loop`, and nothing on the tape jumps. `sweep.rs` replays it forward and sweeps it in reverse. `rules.rs`
-holds each adjoint. `emit.rs` binds every expression to a fresh `val`, so no nested owned temporary
+`Branch`, every loop a `Loop`, and nothing on the tape jumps. `sweep.rs` emits the reverse
+pass first, then a forward pass that stores what the reverse one turned out to read. `rules.rs` holds
+each adjoint. `emit.rs` binds every expression to a fresh `val`, so no nested owned temporary
 exists. `callee.rs` handles calls.
 
 **Rules that keep it sound**
@@ -275,14 +276,27 @@ exists. `callee.rs` handles calls.
   binding for drop, so the payload would be freed twice.
 - An array element at a run-time position is a branch per halving when the array is `Built` or reaches
   `wrt:`. A plain place read would lose the gradient without an error.
-- A loop's reverse pass rebuilds each iteration by replaying the earlier ones: O(n²) body evaluations
-  and no stored values.
+- **What is stored is never listed by a rule.** `names.rs` collects the names the reverse statements read,
+  and the ones a branch, loop or callee binds itself are its record. A new rule may read any forward
+  value, but only by name: a name that visitor misses is unbound in the generated function.
+- A loop pushes one tuple per iteration on a function-level `Vec` that nested loops share, taken last
+  first through `Vec.__take_last`, which tests nothing. A path that pushed without popping would read
+  another iteration's record. A branch stores an enum with an `Empty` variant, because the LLVM backend
+  binds nothing for a `VarDecl` without an initializer.
+- A borrow is taken again in the reverse pass, not stored. One that a `@no_grad` call returned cannot be
+  taken without calling again, so the tensor or string it lends is copied (`lent_by_a_call`).
+- A value a closure captured cannot be renamed to the slot it moved into, since the lifted body reads the
+  old name, so it is cloned.
 - Where control flow makes a kink, the derivative is the executed path's. That is the language's
   ruling.
 
 **Calls**
 - **Chained** by default: a generated pair `__ad_fwd<N>` / `__ad_rev<N>` per callee, function targets,
-  input types and active inputs, shared by every matching call site. Recursion calls its own pair.
+  input types and active inputs, shared by every matching call site. The forward half returns the record
+  the reverse half takes. A pair is built before its caller's passes, which need to know what it reads.
+  Recursion meets its own pair unfinished, so it passes every input and holds the record in a `Vec`.
+- **Joint** (`__ad_joint<N>`, both passes in one function) where no record can travel: once per element in
+  a traversal, and for the first derivative's calls under `order: 2`.
 - **Inlined** when a pair cannot take an input (a function-valued capture, an aggregate the body built,
   one holding a `wrt:` field) or return the result. Recursion through an inlined call is refused.
 - A `&mut self` method on a local aggregate is inlined and the receiver it leaves is written back. That
@@ -290,20 +304,22 @@ exists. `callee.rs` handles calls.
 - A function value is a compile-time target (`Leaf::Function`), so pairs are specialized on it. A
   `@grad` function with a function-typed parameter is derived only per call site
   (`grad_specializations`); a `@grad` method's such parameter is never bound.
-- `.map` / `.zip` replay through a generated closure. `.reduce`, and a traversal that rule cannot take,
+- `.map` / `.zip` run through a generated closure. `.reduce`, and a traversal that rule cannot take,
   is unrolled up to `MAX_UNROLLED_ELEMENTS`.
 - A call to a `@gpu` or `@kernel` function is refused: its derivative would run on the host.
 
-**Constants.** `.detach()` and a `@no_grad` call are fences (`Op::Constant`). Detach replays on a clone
+**Constants.** `.detach()` and a `@no_grad` call are fences (`Op::Constant`). Detach runs on a clone
 of its receiver, so a second pass still meets the fence. A `@no_grad` call runs as written, by-value
 arguments copied, since the reverse pass reads them again; one that cannot be copied is refused. The
 receiver of a method is a constant except for its `wrt:` paths: an entry seeds the activity set while
 staying inactive, so the sweep leaves its adjoint for the bundle.
 
 **`order: 2`** applies the transform twice. Each differentiated parameter gets a Hessian-vector product,
-and `assemble_hessian` calls it once per element. The first derivative's calls are in **split** mode,
-one reverse function per active input, so no call returns a tuple. The tape must be able to read its
-own output back, which is why it accepts `loop { C; if !t { break }; B }`. It cannot read an element
+and `assemble_hessian` calls it once per element. The first derivative's calls are **joint**,
+so no record crosses a call and none needs an adjoint type. The tape must be able to read its
+own output back, which is why it accepts `loop { C; if !t { break }; B }`, reads one part of a
+tuple-returning call (`Op::Part`) and has `Push` and `Pop` nodes, each the other's adjoint through an
+adjoint stack (`tape/stacks.rs`). It cannot read an element
 store, so a run-time element or slice read is refused under `order: 2`.
 
 **`.backward()`** never reaches a backend. `lower_stmt_into` pairs it with the `val loss = f(...)` in the
@@ -315,7 +331,7 @@ included; the signature rules are the checker's. Points that are easy to get wro
 - `for` over a range becomes a counted `while`, and one over a collection the same loop over its
   positions. The counter advances after the body, not in it, so a `continue` cannot skip it. An
   inclusive range stops on a flag rather than stepping past its end, and a `.step(n)` test is formed so
-  it cannot overflow. The stride must be a literal, since nothing would stop a zero one.
+  it cannot overflow. The backend's guard on a stride covers only a `for`, so the tape emits its own.
 - `clamp`'s bounds and `pow`'s exponent are not differentiated. `clamp` passes the adjoint where the
   result equals the input.
 

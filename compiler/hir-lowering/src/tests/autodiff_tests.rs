@@ -218,6 +218,54 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     assert!(chained_calls(&callee.body).contains(&rev));
 }
 
+/// The callee's forward pass runs in the forward function alone: what the reverse function
+/// reads of it travels in a record, and a callee it reads nothing of has none.
+#[test]
+fn a_callee_that_keeps_nothing_has_no_record() {
+    let program = lower(
+        r#"
+func scaled(x: f32) -> f32 { x * 2.0 }
+func curved(x: f32) -> f32 {
+    val y = x.sin()
+    y * y
+}
+
+@grad
+func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    Tensor::scalar(scaled(w[0]) + curved(w[1]))
+}
+"#,
+    );
+    let records = program
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(item, neuro_hir::HirItem::Struct(s) if s.name.starts_with("__ad_record"))
+        })
+        .count();
+    assert_eq!(records, 1, "only `curved` has something to keep");
+}
+
+/// Under `order: 2` a call with two active inputs is one reverse call returning both
+/// adjoints, not one sweep per input.
+#[test]
+fn an_order_two_call_is_swept_once_for_all_its_inputs() {
+    let program = lower(
+        r#"
+func mix(a: f32, b: f32) -> f32 { a * a * b }
+
+@grad(order: 2)
+func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    Tensor::scalar(mix(w[0], w[1]))
+}
+"#,
+    );
+    let reverse = item_function(&program, "__loss__rev");
+    let called = chained_calls(&reverse.body);
+    let sweeps = called.iter().filter(|name| !name.starts_with("__ad_fwd"));
+    assert_eq!(sweeps.count(), 1, "{called:?}");
+}
+
 #[test]
 fn a_callee_writing_through_its_mut_parameter_is_refused_there() {
     refusal_at(
@@ -251,11 +299,17 @@ fn all_stmts(body: &[HirStmt]) -> Vec<&HirStmt> {
                 found.extend(all_stmts(else_block.as_deref().unwrap_or_default()));
             }
             HirStmt::While { body, .. } => found.extend(all_stmts(body)),
-            HirStmt::Expr(expr) => {
-                if let HirExprKind::Loop { body, .. } = &expr.kind {
-                    found.extend(all_stmts(body));
+            HirStmt::Expr(expr) => match &expr.kind {
+                HirExprKind::Loop { body, .. } => found.extend(all_stmts(body)),
+                HirExprKind::Match { arms, .. } => {
+                    for arm in arms {
+                        if let HirExprKind::Block { stmts, .. } = &arm.body.kind {
+                            found.extend(all_stmts(stmts));
+                        }
+                    }
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -298,10 +352,9 @@ fn a_while_loop_is_counted_forward_and_undone_iteration_by_iteration() {
         .iter()
         .filter(|stmt| matches!(stmt, HirStmt::While { .. }))
         .count();
-    // One forward loop, then the backward walk and, inside it, the replay that rebuilds
-    // each iteration's carried values: no value is kept per iteration.
+    // One forward loop and one backward walk over what it kept: no iteration is replayed.
     assert_eq!(forward_loops, 1);
-    assert_eq!(counted_loops, 2);
+    assert_eq!(counted_loops, 1);
 }
 
 #[test]
@@ -432,7 +485,7 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
             .iter()
             .filter(|stmt| matches!(stmt, HirStmt::While { .. }))
             .count(),
-        2
+        1
     );
 }
 

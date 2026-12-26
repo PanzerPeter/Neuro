@@ -158,6 +158,11 @@ fn scatter(
     Ok(em.literal(&slots, ty))
 }
 
+/// What the adjoint of element `index` of the tuple `name` is collected under.
+pub(super) fn part_name(name: &str, index: usize) -> String {
+    format!("{name}.{index}")
+}
+
 /// Send `adjoint`, the adjoint of `entry`'s value, back to each active operand.
 pub(super) fn propagate(
     em: &mut Emitter,
@@ -278,36 +283,18 @@ pub(super) fn propagate(
             }
             Ok(())
         }
-        Op::Call {
-            inputs,
-            derivatives,
-            ..
-        } => {
-            // Each call moves its seed in, so every call but the last gets a copy.
-            let last = derivatives.len().saturating_sub(1);
-            for (call, (derivative, active)) in derivatives.iter().enumerate() {
-                let seed = match adjoint.ty() {
-                    HirType::Tensor { .. } if call < last => em.copy(adjoint)?,
-                    _ => adjoint.clone(),
+        Op::Part { of, index } => {
+            if let Some(name) = of.var_name() {
+                let part = Leaf::Var {
+                    name: part_name(name, *index),
+                    ty: entry.ty.clone(),
                 };
-                let adjoint = &seed;
-                let types: Vec<HirType> = active
-                    .iter()
-                    .map(|index| inputs[*index].value_ty().clone())
-                    .collect();
-                if let [ty] = types.as_slice() {
-                    let contribution = em.call(derivative, inputs, adjoint, ty.clone());
-                    adjoints.add(&inputs[active[0]], contribution);
-                    continue;
-                }
-                let tuple = em.call(derivative, inputs, adjoint, HirType::Tuple(types.clone()));
-                for (field, (index, ty)) in active.iter().zip(types).enumerate() {
-                    let contribution = em.tuple_field(&tuple, field, ty);
-                    adjoints.add(&inputs[*index], contribution);
-                }
+                adjoints.add(&part, adjoint.clone());
             }
             Ok(())
         }
+        // The sweep undoes a call: what it needs is the record of its forward function.
+        Op::Call(_) => Ok(()),
         // The partial of a `.map` input already carries its adjoint element; a `.zip`'s is
         // scaled by it. A capture's adjoint sums its partials over every element.
         Op::Traverse(traversal) => {

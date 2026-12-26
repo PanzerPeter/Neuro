@@ -95,6 +95,8 @@ fn names_of(nodes: &[Node]) -> HashSet<String> {
             Node::Loop(looped) => {
                 names.extend(looped.carried.iter().map(|c| c.slot.name.clone()));
             }
+            Node::Push { .. } => {}
+            Node::Pop { taken, .. } => names.extend(taken.iter().map(|s| s.name.clone())),
         }
     }
     names
@@ -139,6 +141,7 @@ impl<'f> Linearizer<'f> {
             return Ok(value);
         }
         let [then_outs, otherwise_outs] = merge.outs;
+        let record = self.fresh();
         self.nodes.push(Node::Branch(Branch {
             condition: merge.condition,
             merges: merge.merges,
@@ -152,6 +155,7 @@ impl<'f> Linearizer<'f> {
                     outs: otherwise_outs,
                 },
             ],
+            record,
             span,
         }));
         Ok(value)

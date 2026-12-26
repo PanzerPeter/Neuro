@@ -13,6 +13,28 @@ means.
 
 ---
 
+## [6.7.0] - 2026-12-26
+
+### Added
+
+- `.step(n)` in a `@grad` body takes any stride, a parameter or a `const` included. One that is not
+  positive panics, as it does outside a `@grad` body.
+- A `grad_loop` benchmark: the gradient of a recurrence, against C++ and PyTorch.
+
+### Changed
+
+- A derivative stores the values its reverse pass reads instead of computing them again. A loop body used
+  to run about `n²/2` extra times for `n` iterations, and a called function once more per level of nesting.
+  Both now run once. The `grad_loop` benchmark went from 10.9 s to 0.39 s, against 0.47 s for
+  `clang++ -O3`. The records of a loop take memory that grows with its iterations and is released before
+  the call returns.
+- Under `order: 2`, a call with several differentiated inputs runs one reverse pass instead of one per
+  input. A called function still runs again once per level of nesting there.
+- A function that returns a tuple of numbers or tensors gets a derivative of its own when a `@grad` body
+  calls it, instead of being copied into the caller.
+
+---
+
 ## [6.6.0] - 2026-12-23
 
 ### Added

@@ -52,6 +52,7 @@
 mod backward;
 mod callee;
 mod emit;
+mod names;
 mod rules;
 mod sweep;
 mod tape;
@@ -68,6 +69,7 @@ use shared_types::{Literal, Span};
 use crate::LoweringError;
 use emit::Emitter;
 use rules::Adjoints;
+use sweep::Sweep;
 use tape::{Functions, Leaf};
 
 pub(crate) use callee::Calls;
@@ -634,30 +636,19 @@ fn differentiate(
         .iter()
         .map(|param| param.name.as_str())
         .collect();
-    let tape = tape::linearize(primal, &names, functions, bound, fields, split)?;
+    let tape = tape::linearize(primal, &names, functions, bound, fields)?;
 
-    let mut em = Emitter::new(primal.span);
-    sweep::forward(&mut em, &tape.nodes)?;
-
-    let Leaf::Var { name, ty: loss_ty } = &tape.loss else {
+    let Leaf::Var { ty: loss_ty, .. } = &tape.loss else {
         return Err(LoweringError::Malformed {
             detail: format!("`@grad` function '{}' returns a constant", primal.name),
         });
     };
-    // Taken before the sweep, which rebuilds a loop's carried values in place. A borrowed
-    // loss (a field read as the result) is copied, since the bundle returns it owned.
+    let mut em = Emitter::new(primal.span);
+    let mut sweep = Sweep::new(functions, &primal.name, split, &tape.active);
+    // A borrowed loss (a field read as the result) is copied, since the bundle returns it
+    // owned.
     let borrowed = matches!(loss_ty, HirType::Reference { .. });
     let loss_ty = loss_ty.referent();
-    let loss = if tape.slots.contains(name) || borrowed {
-        em.snapshot(&tape.loss)?
-    } else {
-        tape.loss.clone()
-    };
-    let mut adjoints = Adjoints::default();
-    let one = em.float(1.0, emit::element_type(loss_ty));
-    let seed = em.literal(&[one], loss_ty);
-    adjoints.add(&tape.loss, seed);
-    sweep::reverse(&mut em, &tape.nodes, &mut adjoints, &tape.active)?;
 
     // Each gradient as (bundle field, the tape value it is the adjoint of, its tensor type,
     // where it was named).
@@ -682,19 +673,34 @@ fn differentiate(
         ));
     }
 
-    let mut gradients = Vec::with_capacity(targets.len());
-    for (field, target, ty, span) in targets {
-        let value = match adjoints.materialize(&mut em, target, &ty)? {
-            Some(gradient) => gradient,
-            None => em.zeros(&ty),
-        };
-        gradients.push(Gradient {
-            field: field.to_string(),
-            value,
-            ty,
-            span,
-        });
-    }
+    let (reverse, gradients) = em.nested(|em| {
+        let mut adjoints = Adjoints::default();
+        let one = em.float(1.0, emit::element_type(loss_ty));
+        let seed = em.literal(&[one], loss_ty);
+        adjoints.add(&tape.loss, seed);
+        sweep.reverse(em, &tape.nodes, &mut adjoints)?;
+        let mut gradients = Vec::with_capacity(targets.len());
+        for (field, target, ty, span) in targets {
+            let value = match adjoints.materialize(em, target, &ty)? {
+                Some(gradient) => gradient,
+                None => em.zeros(&ty),
+            };
+            gradients.push(Gradient {
+                field: field.to_string(),
+                value,
+                ty,
+                span,
+            });
+        }
+        Ok(gradients)
+    })?;
+    sweep.forward(&mut em, &tape.nodes)?;
+    let loss = if borrowed {
+        em.snapshot(&tape.loss)?
+    } else {
+        tape.loss.clone()
+    };
+    em.finish(&sweep, reverse);
     Ok(Derivative {
         em,
         loss,
@@ -720,8 +726,8 @@ fn derive_reverse(
     grad: &GradParams,
     fields: &[WrtField],
 ) -> Result<Vec<HirItem>, LoweringError> {
-    // A second derivative linearizes the first one's body, so its calls are split: a tuple
-    // of adjoints returned by a generated reverse function is something no tape reads.
+    // A second derivative linearizes the first one's body, so its calls are split: a record
+    // crossing a call is something no tape reads.
     let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, grad.hessian)?;
     let span = primal.span;
     let mut hessians = Vec::new();

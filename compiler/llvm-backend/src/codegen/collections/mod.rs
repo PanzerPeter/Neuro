@@ -117,6 +117,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 result_ty,
                 args,
             )?)),
+            (CollectionKind::Vec, "__take_last") => Ok(Some(
+                self.codegen_vec_take_last(header, &collection_arg(&params, 0)?)?,
+            )),
             (CollectionKind::Vec, "remove" | "swap_remove") => Ok(Some(self.codegen_vec_remove(
                 header,
                 &collection_arg(&params, 0)?,

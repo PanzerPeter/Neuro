@@ -1511,8 +1511,8 @@ func abs_at_zero(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         lambda x, y: (0.0, -2.0),
     ),
     TensorCase(
-        # Math whose own value its rule reads (`tanh`, `exp`), inside a loop the reverse pass
-        # replays and a branch it re-runs, so the value has to be rebuilt where it is read.
+        # Math whose own value its rule reads (`tanh`, `exp`), inside a loop and a
+        # branch, so the reverse pass reads the value out of the record the arm that ran left.
         "math_in_control_flow",
         """
 @grad

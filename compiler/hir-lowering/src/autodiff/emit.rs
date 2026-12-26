@@ -14,11 +14,16 @@ use neuro_hir::{
 use shared_types::{Literal, Span};
 
 use super::callee;
+use super::sweep::{Kept, Sweep};
 use super::tape::{CLONE_METHOD, Lambda, Leaf};
 use crate::{LoweringError, is_full_float, is_integer};
 
 /// The prefix of a reverse-pass temporary, distinct from the tape's own entries.
 const TEMP_PREFIX: &str = "__ad_t";
+
+/// The steps of a generated stack. The second is the backend's own: it tests nothing.
+pub(super) const STACK_PUSH: &str = "push";
+pub(super) const STACK_TAKE: &str = "__take_last";
 
 /// The operand expression that reads `leaf` without consuming it: an owned tensor binding
 /// is borrowed, a borrowed parameter and a scalar are read as they are.
@@ -129,6 +134,14 @@ fn cloned(leaf: &Leaf, span: Span) -> HirExpr {
     HirExpr::new(call, ty, span)
 }
 
+/// `leaf` as a value the reader may keep while `leaf` goes on being read.
+pub(super) fn copied(leaf: &Leaf, span: Span) -> HirExpr {
+    match leaf.value_ty() {
+        HirType::Tensor { .. } | HirType::String => cloned(leaf, span),
+        _ => operand_owned(leaf, span),
+    }
+}
+
 /// The zero of `ty`: the placeholder a slot starts from and the adjoint of a value
 /// nothing reached.
 pub(super) fn zero(ty: &HirType, span: Span) -> Result<HirExpr, LoweringError> {
@@ -153,11 +166,11 @@ pub(super) fn zero(ty: &HirType, span: Span) -> Result<HirExpr, LoweringError> {
 }
 
 /// A call of the generated function `function` on `inputs`, each passed as
-/// [`callee::pass`] passes it, and then `seed` moved in when it is given.
+/// [`callee::pass`] passes it, and then the values `moved` into it.
 pub(super) fn call(
     function: &str,
     inputs: &[Leaf],
-    seed: Option<&Leaf>,
+    moved: Vec<HirExpr>,
     ty: &HirType,
     span: Span,
 ) -> HirExpr {
@@ -169,10 +182,8 @@ pub(super) fn call(
         .iter()
         .map(|input| callee::pass(input, span))
         .collect();
-    if let Some(seed) = seed {
-        params.push(seed.value_ty().clone());
-        args.push(operand_owned(seed, span));
-    }
+    params.extend(moved.iter().map(|value| value.ty.clone()));
+    args.extend(moved);
     let callee = HirExpr::new(
         HirExprKind::Variable(function.to_string()),
         HirType::Function {
@@ -186,6 +197,29 @@ pub(super) fn call(
         args,
     };
     HirExpr::new(kind, ty.clone(), span)
+}
+
+/// `stack.method(args)`, a step of a generated stack.
+fn stack_step(stack: &str, ty: &HirType, method: &str, args: Vec<HirExpr>, span: Span) -> HirExpr {
+    let element = match ty {
+        HirType::Collection { args, .. } => args.first().cloned().unwrap_or(HirType::Void),
+        _ => HirType::Void,
+    };
+    let result = if args.is_empty() {
+        element
+    } else {
+        HirType::Void
+    };
+    let object = HirExprKind::Variable(stack.to_string());
+    let method = HirExprKind::FieldAccess {
+        object: Box::new(HirExpr::new(object, ty.clone(), span)),
+        field: method.to_string(),
+    };
+    let kind = HirExprKind::Call {
+        callee: Box::new(HirExpr::new(method, result.clone(), span)),
+        args,
+    };
+    HirExpr::new(kind, result, span)
 }
 
 /// `receiver.map(f)` or `receiver.zip(other, f)` of the generated closure `lambda`, every
@@ -397,6 +431,106 @@ impl Emitter {
         }
     }
 
+    /// A fresh binding `leaf`'s value is moved to, for a binding about to be given another.
+    pub(super) fn take(&mut self, leaf: &Leaf) -> Leaf {
+        match leaf {
+            Leaf::Var { ty, .. } => {
+                let moved = operand_owned(leaf, self.span);
+                self.bind(moved.kind, ty.clone())
+            }
+            _ => leaf.clone(),
+        }
+    }
+
+    /// `name = name + value`, on the buffer `name` holds when it is a tensor.
+    pub(super) fn add_into(
+        &mut self,
+        name: &str,
+        ty: &HirType,
+        value: &Leaf,
+    ) -> Result<(), LoweringError> {
+        if tensor_parts(ty).is_none() {
+            let held = Leaf::Var {
+                name: name.to_string(),
+                ty: ty.clone(),
+            };
+            let total = self.binary(BinaryOp::Add, &held, value)?;
+            self.assign(name, ty, operand_owned(&total, self.span));
+            return Ok(());
+        }
+        self.stmts.push(HirStmt::TensorCompoundAssign {
+            place: HirPlace::Var {
+                name: name.to_string(),
+                ty: ty.clone(),
+            },
+            op: BinaryOp::Add,
+            value: operand(value, self.span),
+            ty: ty.clone(),
+            span: self.span,
+        });
+        Ok(())
+    }
+
+    /// Declare the empty stack `name` of type `ty`, a `Vec` of tuples.
+    pub(super) fn declare_stack(&mut self, name: &str, ty: &HirType) {
+        let empty = HirExprKind::CollectionNew { capacity: None };
+        self.declare_mut(name.to_string(), HirExpr::new(empty, ty.clone(), self.span));
+    }
+
+    /// Push the tuple of `parts` onto `stack`.
+    pub(super) fn push_onto(&mut self, stack: &str, ty: &HirType, parts: Vec<HirExpr>) {
+        let element = HirType::Tuple(parts.iter().map(|part| part.ty.clone()).collect());
+        let record = HirExprKind::TupleLiteral { elements: parts };
+        let record = HirExpr::new(record, element, self.span);
+        self.push_whole(stack, ty, record);
+    }
+
+    /// Push `value` onto `stack`.
+    pub(super) fn push_whole(&mut self, stack: &str, ty: &HirType, value: HirExpr) {
+        let push = stack_step(stack, ty, STACK_PUSH, vec![value], self.span);
+        self.stmts.push(HirStmt::Expr(push));
+    }
+
+    /// Declare `stacks` ahead of everything emitted so far.
+    pub(super) fn prepend_stacks(&mut self, stacks: &[Kept]) {
+        let body = std::mem::take(&mut self.stmts);
+        for stack in stacks {
+            self.declare_stack(&stack.name, &stack.ty);
+        }
+        self.stmts.extend(body);
+    }
+
+    /// Close a function holding both passes: the forward one is what was emitted so far.
+    pub(super) fn finish(&mut self, sweep: &Sweep<'_, '_>, reverse: Vec<HirStmt>) {
+        self.prepend_stacks(&sweep.stacks);
+        sweep.adjoint_stacks(self);
+        self.stmts.extend(reverse);
+    }
+
+    /// The last record pushed onto `stack`, moved out of it.
+    pub(super) fn take_last(&mut self, stack: &str, ty: &HirType) -> Leaf {
+        let taken = stack_step(stack, ty, STACK_TAKE, Vec::new(), self.span);
+        self.bind(taken.kind, taken.ty)
+    }
+
+    /// Declare `name` as element `index` of the tuple `whole`, moved out of it.
+    pub(super) fn declare_part(&mut self, name: &str, whole: &Leaf, index: usize, ty: &HirType) {
+        let kind = HirExprKind::TupleIndex {
+            object: Box::new(operand_owned(whole, self.span)),
+            index,
+        };
+        self.declare_mut(name.to_string(), HirExpr::new(kind, ty.clone(), self.span));
+    }
+
+    /// Declare `name` as the field `field` of the struct `whole`, moved out of it.
+    pub(super) fn declare_field(&mut self, name: &str, whole: &Leaf, field: String, ty: &HirType) {
+        let kind = HirExprKind::FieldAccess {
+            object: Box::new(operand_owned(whole, self.span)),
+            field,
+        };
+        self.declare_mut(name.to_string(), HirExpr::new(kind, ty.clone(), self.span));
+    }
+
     pub(super) fn zero(&self, ty: &HirType) -> Result<HirExpr, LoweringError> {
         zero(ty, self.span)
     }
@@ -498,15 +632,16 @@ impl Emitter {
         self.binary(BinaryOp::Multiply, tensor, &one)
     }
 
-    /// The reverse function `function` called on `inputs` with the result's adjoint `seed`.
+    /// The reverse function `function` called on `inputs`, with a record and the result's
+    /// adjoints `moved` into it.
     pub(super) fn call(
         &mut self,
         function: &str,
         inputs: &[Leaf],
-        seed: &Leaf,
+        moved: Vec<HirExpr>,
         ty: HirType,
     ) -> Leaf {
-        let call = call(function, inputs, Some(seed), &ty, self.span);
+        let call = call(function, inputs, moved, &ty, self.span);
         self.bind(call.kind, ty)
     }
 
