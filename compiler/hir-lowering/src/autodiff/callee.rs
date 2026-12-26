@@ -44,7 +44,7 @@ use super::emit::{self, Emitter};
 use super::names::Reads;
 use super::rules::Adjoints;
 use super::sweep::{self, Sweep};
-use super::tape::{self, Functions, Leaf, Tape, is_float_valued, is_place_type};
+use super::tape::{self, Functions, Leaf, Rerun, Tape, is_float_valued, is_place_type};
 
 /// The prefixes of the generated functions. No user name contains `__`.
 const FORWARD_PREFIX: &str = "__ad_fwd";
@@ -402,19 +402,26 @@ impl Prepared {
         functions: &Functions<'_>,
         active: &[usize],
         split: bool,
+        rerun: Rerun,
     ) -> Result<Tape, LoweringError> {
         let differentiated: Vec<&str> = active
             .iter()
             .map(|index| self.primal.params[*index].name.as_str())
             .collect();
-        tape::linearize(&self.primal, &differentiated, functions, &self.bound, &[]).and_then(
-            |tape| match (split, tape::run_time_read(&tape.nodes)) {
-                // A second derivative cannot read back the element store a run-time read's
-                // adjoint is.
-                (true, Some(span)) => Err(super::run_time_read(&self.primal.name, span)),
-                _ => Ok(tape),
-            },
+        tape::linearize(
+            &self.primal,
+            &differentiated,
+            functions,
+            &self.bound,
+            &[],
+            rerun,
         )
+        .and_then(|tape| match (split, tape::run_time_read(&tape.nodes)) {
+            // A second derivative cannot read back the element store a run-time read's
+            // adjoint is.
+            (true, Some(span)) => Err(super::run_time_read(&self.primal.name, span)),
+            _ => Ok(tape),
+        })
     }
 
     fn function(
@@ -523,7 +530,17 @@ impl Prepared {
 fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction, LoweringError> {
     let callee = Prepared::of(functions, &request.root, &request.signature, request.span)?;
     let active = request.active.as_deref().unwrap_or_default();
-    let tape = callee.tape(functions, active, request.split)?;
+    let marked = functions
+        .marks
+        .checkpoint
+        .contains(&request.signature.target);
+    let rerun = match &request.active {
+        None => Rerun::Nothing,
+        Some(_) if request.split => Rerun::Nothing,
+        Some(_) if marked => Rerun::Loops,
+        Some(_) => Rerun::Inlined,
+    };
+    let tape = callee.tape(functions, active, request.split, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span);
     let mut sweep = Sweep::new(functions, &request.root, request.split, &tape.active);
@@ -586,7 +603,11 @@ pub(super) fn pair(
     drop(calls);
 
     let callee = Prepared::of(functions, root, signature, span)?;
-    let tape = callee.tape(functions, active, false)?;
+    let rerun = match functions.marks.checkpoint.contains(&signature.target) {
+        true => Rerun::Body,
+        false => Rerun::Inlined,
+    };
+    let tape = callee.tape(functions, active, false, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span);
     let mut sweep = Sweep::new(functions, root, false, &tape.active);

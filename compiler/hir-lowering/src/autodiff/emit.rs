@@ -134,6 +134,12 @@ fn cloned(leaf: &Leaf, span: Span) -> HirExpr {
     HirExpr::new(call, ty, span)
 }
 
+/// The value at `place`, part of a generated stack, as one the reader may keep.
+pub(super) fn copied_place(place: HirExpr) -> HirExpr {
+    let span = place.span;
+    copied(&Leaf::Const(place), span)
+}
+
 /// `leaf` as a value the reader may keep while `leaf` goes on being read.
 pub(super) fn copied(leaf: &Leaf, span: Span) -> HirExpr {
     match leaf.value_ty() {
@@ -581,6 +587,63 @@ impl Emitter {
             HirType::Bool,
             self.span,
         )
+    }
+
+    /// `left op right` on two `i64` values.
+    pub(super) fn integer(&self, op: BinaryOp, left: HirExpr, right: HirExpr) -> HirExpr {
+        self.applied(op, left, right, HirType::I64)
+    }
+
+    /// The comparison `left op right`.
+    pub(super) fn test(&self, op: BinaryOp, left: HirExpr, right: HirExpr) -> HirExpr {
+        self.applied(op, left, right, HirType::Bool)
+    }
+
+    fn applied(&self, op: BinaryOp, left: HirExpr, right: HirExpr, ty: HirType) -> HirExpr {
+        let kind = HirExprKind::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        HirExpr::new(kind, ty, self.span)
+    }
+
+    /// How many records `stack` holds, as an `i64`.
+    pub(super) fn stack_length(&self, stack: &str, ty: &HirType) -> HirExpr {
+        let object = HirExprKind::Variable(stack.to_string());
+        let method = HirExprKind::FieldAccess {
+            object: Box::new(HirExpr::new(object, ty.clone(), self.span)),
+            field: "len".to_string(),
+        };
+        let call = HirExprKind::Call {
+            callee: Box::new(HirExpr::new(method, HirType::U64, self.span)),
+            args: Vec::new(),
+        };
+        let value = Box::new(HirExpr::new(call, HirType::U64, self.span));
+        HirExpr::new(HirExprKind::Cast { value }, HirType::I64, self.span)
+    }
+
+    /// The place of part `part` of the record of `stack` at the position the counter `at`
+    /// holds.
+    pub(super) fn stack_part(&self, stack: &str, ty: &HirType, at: &str, part: usize) -> HirExpr {
+        let record = match ty {
+            HirType::Collection { args, .. } => args.first().cloned().unwrap_or(HirType::Void),
+            _ => HirType::Void,
+        };
+        let part_ty = match &record {
+            HirType::Tuple(parts) => parts.get(part).cloned().unwrap_or(HirType::Void),
+            _ => HirType::Void,
+        };
+        let object = HirExprKind::Variable(stack.to_string());
+        let kind = HirExprKind::Index {
+            object: Box::new(HirExpr::new(object, ty.clone(), self.span)),
+            index: self.counter(at),
+        };
+        let kind = HirExprKind::TupleIndex {
+            object: Box::new(HirExpr::new(kind, record, self.span)),
+            index: part,
+        };
+        HirExpr::new(kind, part_ty, self.span)
     }
 
     fn read(&self, leaf: &Leaf) -> Box<HirExpr> {

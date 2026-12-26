@@ -491,6 +491,8 @@ struct Lowerer {
     /// Lowered name of each `@grad` function, generic instances included → its parameter
     /// names in order and what it differentiates.
     grad_params: HashMap<String, autodiff::GradParams>,
+    /// The `@no_grad` and `@checkpoint` functions lowered so far.
+    marks: autodiff::Marks,
     /// The derivatives `.backward()` calls passing function values asked for, one per
     /// `@grad` function and distinct set of targets; derived once everything is lowered.
     grad_specializations: Vec<autodiff::Specialization>,
@@ -721,6 +723,7 @@ impl Lowerer {
             rev_head: None,
             flat_counter: 0,
             grad_params: HashMap::new(),
+            marks: autodiff::Marks::default(),
             grad_specializations: Vec::new(),
             backward_counter: 0,
         }

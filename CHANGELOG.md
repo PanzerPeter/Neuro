@@ -13,6 +13,20 @@ means.
 
 ---
 
+## [6.8.0] - 2026-12-26
+
+### Added
+
+- `@checkpoint` on a function or a method makes a derivative through it use less memory, for one more
+  run of its body. A loop of `n` iterations holds its state about every `√n` of them instead of a record
+  for each, nested loops included, and no iteration runs more than twice. The loss and the gradient are
+  the same to the bit. A loop of 400,000 iterations over a 64-element state peaks at 11 MB instead of
+  175 MB. Under `order: 2` the attribute is accepted and saves nothing yet.
+- A `grad_checkpoint` benchmark: the gradient of a 20,000-step recurrence with checkpoints, against C++
+  and PyTorch.
+
+---
+
 ## [6.7.0] - 2026-12-26
 
 ### Added

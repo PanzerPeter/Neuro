@@ -1856,6 +1856,9 @@ pub enum TypeError {
     #[error("`@no_grad` {problem}")]
     NoGradForm { problem: String, span: Span },
 
+    #[error("`@checkpoint` {problem}")]
+    CheckpointForm { problem: String, span: Span },
+
     #[error("`@gpu` {problem}")]
     GpuForm { problem: String, span: Span },
 
@@ -2182,6 +2185,7 @@ impl TypeError {
             | Self::GradFormUnsupported { span, .. }
             | Self::GradOrderUnsupported { span, .. }
             | Self::NoGradForm { span, .. }
+            | Self::CheckpointForm { span, .. }
             | Self::GpuForm { span, .. }
             | Self::KernelForm { span, .. }
             | Self::NamedArgument { span, .. }

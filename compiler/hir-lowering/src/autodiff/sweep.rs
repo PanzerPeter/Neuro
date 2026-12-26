@@ -26,6 +26,8 @@
 //! [`Node::Push`] and [`Node::Pop`]. Each is the other's adjoint: undoing a pop pushes the
 //! adjoints of what it took onto a stack of adjoints, and undoing the push takes them off.
 
+mod checkpoint;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
@@ -42,6 +44,7 @@ use super::tape::{
     Branch, ChainedCall, Entry, Functions, Leaf, Loop, Node, Op, Slot, Traversal, is_float_valued,
 };
 use crate::LoweringError;
+use checkpoint::{Clock, Pass};
 
 /// The variants of a branch's record: nothing yet, then one per arm.
 const VARIANTS: [&str; 3] = ["Empty", "Then", "Else"];
@@ -72,6 +75,8 @@ enum Record {
     /// What each iteration pushes.
     Loop(Vec<Kept>),
     Call(Pair),
+    /// A block run again has a reverse pass, for which its loops keep states.
+    Checkpoint,
 }
 
 /// A stack of adjoints: its name, and the type of each value a push holds.
@@ -91,6 +96,13 @@ pub(super) struct Sweep<'s, 'f> {
     pub(super) stacks: Vec<Kept>,
     /// The adjoint stack of each stack of the tape that a pop has pushed onto.
     adjoints: HashMap<String, AdjointStack>,
+    pass: Pass,
+    /// The clock of the outermost loop being run with states.
+    clock: Option<Clock>,
+    /// Whether the code being undone was just run again, so its loops may have states.
+    reruns: bool,
+    /// The loops that may have states, by record name.
+    segmented: HashSet<String>,
 }
 
 /// A value bound by a tape at its own level.
@@ -121,6 +133,10 @@ impl<'s, 'f> Sweep<'s, 'f> {
             records: HashMap::new(),
             stacks: Vec::new(),
             adjoints: HashMap::new(),
+            pass: Pass::Records,
+            clock: None,
+            reruns: false,
+            segmented: HashSet::new(),
         }
     }
 
@@ -207,8 +223,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     for slot in &branch.merges {
                         bind(&slot.name, &slot.ty, None);
                     }
-                    if let Some(Record::Branch(name, _)) = self.records.get(&branch.record) {
-                        bind(&branch.record, &HirType::Enum(name.clone()), None);
+                    match self.records.get(&branch.record) {
+                        Some(Record::Branch(name, _)) => {
+                            bind(&branch.record, &HirType::Enum(name.clone()), None);
+                        }
+                        Some(Record::Checkpoint) => {
+                            for states in checkpoint::states(self, branch) {
+                                bind(&states.name, &states.ty, None);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 Node::Loop(looped) => {
@@ -216,6 +240,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
                         bind(&carried.slot.name, &carried.slot.ty, None);
                     }
                     bind(&looped.count, &HirType::I64, None);
+                    for name in self.run_names(looped) {
+                        bind(&name, &HirType::I64, None);
+                    }
                 }
                 Node::Push { .. } => {}
                 Node::Pop { taken, .. } => {
@@ -249,6 +276,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
                         em.declare(entry.name.clone(), init);
                     }
                 },
+                Node::Branch(branch) if branch.checkpoint => {
+                    self.forward_checkpoint(em, branch)?;
+                }
                 Node::Branch(branch) => self.forward_branch(em, branch)?,
                 Node::Loop(looped) => self.forward_loop(em, looped)?,
                 Node::Push { stack, values, .. } => {
@@ -276,9 +306,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
         Ok(())
     }
 
+    /// What the pass being emitted keeps under `name`.
+    fn record(&self, name: &str) -> Option<&Record> {
+        self.records
+            .get(name)
+            .filter(|_| self.pass == Pass::Records)
+    }
+
     fn forward_call(&mut self, em: &mut Emitter, entry: &Entry, call: &ChainedCall) {
         let span = entry.span;
-        let Some(Record::Call(pair)) = self.records.get(&entry.name) else {
+        let Some(Record::Call(pair)) = self.record(&entry.name) else {
             let mut calls = self.functions.calls.borrow_mut();
             let forward = calls.forward(self.root, &call.signature, span);
             let value = emit::call(&forward, &call.inputs, Vec::new(), &entry.ty, span);
@@ -307,7 +344,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             let placeholder = em.zero(&slot.ty)?;
             em.declare_mut(slot.name.clone(), placeholder);
         }
-        let record = match self.records.get(&branch.record) {
+        let record = match self.record(&branch.record) {
             Some(Record::Branch(name, kept)) => Some((name.clone(), kept.clone())),
             _ => None,
         };
@@ -346,21 +383,41 @@ impl<'s, 'f> Sweep<'s, 'f> {
         push_if(em, &branch.condition, blocks, branch.span)
     }
 
-    fn forward_loop(&mut self, em: &mut Emitter, looped: &Loop) -> Result<(), LoweringError> {
-        let span = em.span();
+    /// Declare `looped`'s slots, holding what they do before the loop, and its counter.
+    fn enter_loop(&self, em: &mut Emitter, looped: &Loop) -> Result<(), LoweringError> {
         for carried in &looped.carried {
             let initial = em.snapshot(&carried.entry)?;
             em.declare_mut(
                 carried.slot.name.clone(),
-                emit::operand_owned(&initial, span),
+                emit::operand_owned(&initial, em.span()),
             );
         }
         em.declare_mut(looped.count.clone(), em.count(0));
-        let slots: Vec<&Slot> = looped.carried.iter().map(|carried| &carried.slot).collect();
-        let kept = match self.records.get(&looped.record) {
+        Ok(())
+    }
+
+    fn forward_loop(&mut self, em: &mut Emitter, looped: &Loop) -> Result<(), LoweringError> {
+        self.enter_loop(em, looped)?;
+        let kept = match self.record(&looped.record) {
             Some(Record::Loop(kept)) => kept.clone(),
             _ => Vec::new(),
         };
+        if self.pass != Pass::Alone && self.segmented.contains(&looped.record) {
+            return self.forward_segments(em, looped, &kept);
+        }
+        self.run_loop(em, looped, &kept, Vec::new())
+    }
+
+    /// `loop { condition; if !test { break }; first; iteration }`, each iteration pushing
+    /// `kept`.
+    fn run_loop(
+        &mut self,
+        em: &mut Emitter,
+        looped: &Loop,
+        kept: &[Kept],
+        first: Vec<HirStmt>,
+    ) -> Result<(), LoweringError> {
+        let span = em.span();
         let (body, ()) = em.nested(|em| {
             self.forward(em, &looped.condition)?;
             let stop = HirStmt::Break {
@@ -383,7 +440,28 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 else_block: None,
                 span,
             });
-            self.forward(em, &looped.body)?;
+            em.stmts.extend(first);
+            self.run_iteration(em, looped, kept)
+        })?;
+        em.push(HirStmt::Expr(HirExpr::new(
+            HirExprKind::Loop { label: None, body },
+            HirType::Void,
+            looped.span,
+        )));
+        Ok(())
+    }
+
+    /// One iteration of `looped`: its body, `kept` pushed, and the slots given their next
+    /// values.
+    fn run_iteration(
+        &mut self,
+        em: &mut Emitter,
+        looped: &Loop,
+        kept: &[Kept],
+    ) -> Result<(), LoweringError> {
+        let slots: Vec<&Slot> = looped.carried.iter().map(|carried| &carried.slot).collect();
+        let (body, ()) = em.nested(|em| self.forward(em, &looped.body))?;
+        let (mut left, ()) = em.nested(|em| {
             let settled = settle(em, &slots, &looped.outs, &looped.body)?;
             if !kept.is_empty() {
                 // A slot about to be given its next value hands over the one it holds.
@@ -408,11 +486,14 @@ impl<'s, 'f> Sweep<'s, 'f> {
             em.step(&looped.count, 1);
             Ok(())
         })?;
-        em.push(HirStmt::Expr(HirExpr::new(
-            HirExprKind::Loop { label: None, body },
-            HirType::Void,
-            looped.span,
-        )));
+        // A second run is for its records and slots alone.
+        em.stmts.extend(
+            match self.pass == Pass::Records && self.segmented.contains(&looped.record) {
+                true => checkpoint::read_only(body, &mut left),
+                false => body,
+            },
+        );
+        em.stmts.extend(left);
         Ok(())
     }
 
@@ -437,6 +518,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     rules::propagate(em, entry, &adjoint, self.active, adjoints)?;
                 }
                 Node::Entry(_) => {}
+                Node::Branch(branch) if branch.checkpoint => {
+                    self.reverse_checkpoint(em, branch, adjoints)?;
+                }
                 Node::Branch(branch) => self.reverse_branch(em, branch, adjoints)?,
                 Node::Loop(looped) => self.reverse_loop(em, looped, adjoints)?,
                 Node::Push {
@@ -805,7 +889,19 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .map(|carried| Kept::new(&carried.slot.name, &carried.slot.ty))
             .collect();
         let kept = self.kept(em, &looped.body, &slots, &mut body);
+        let _ = self
+            .records
+            .insert(looped.record.clone(), Record::Loop(kept.clone()));
+        let from = if self.reruns {
+            let _ = self.segmented.insert(looped.record.clone());
+            Some(self.begin_segments(em, looped)?)
+        } else {
+            None
+        };
         let (mut undone, ()) = em.nested(|em| {
+            if let Some(from) = &from {
+                self.refill(em, looped, &kept, (&countdown, from))?;
+            }
             em.step(&countdown, -1);
             if !kept.is_empty() {
                 let ty = stacked(kept.iter().map(|kept| kept.ty.clone()));
@@ -818,9 +914,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
             Ok(())
         })?;
         undone.extend(body);
-        let _ = self
-            .records
-            .insert(looped.record.clone(), Record::Loop(kept));
         sums.declare(em)?;
         em.push(HirStmt::While {
             label: None,

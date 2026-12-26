@@ -287,6 +287,16 @@ exists. `callee.rs` handles calls.
   taken without calling again, so the tensor or string it lends is copied (`lent_by_a_call`).
 - A value a closure captured cannot be renamed to the slot it moved into, since the lifted body reads the
   old name, so it is cloned.
+- **`@checkpoint` code is a one-armed `Branch`** marked so, whose reverse block runs it again. Whole-body
+  for a callee's pair and for an inlined call. In a function that holds both passes only its loops are
+  wrapped, since its other values would be recomputed while the first copy is still alive.
+- A loop there keeps *states* (`sweep/checkpoint.rs`), read by position when an outer segment is run
+  again and popped when undone. A state of an outer loop holds the cursors of every loop inside it: one
+  left out makes the rerun read another run's state. Popping inner states during the rerun, the simpler
+  design, meets them in the wrong order, and rerunning the inner loop instead runs it a third time.
+- States belong to one run of the block and travel in the enclosing record like any other local. Record
+  stacks of such loops are declared inside the reverse block, not at the function's top.
+- Second derivatives form no such block (`Rerun::Nothing`): their tape reads a stack by push and pop only.
 - Where control flow makes a kink, the derivative is the executed path's. That is the language's
   ruling.
 

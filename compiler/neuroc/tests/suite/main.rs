@@ -27,6 +27,7 @@ mod builtin_methods;
 mod char_type;
 mod checked_float_conversion;
 mod checked_tensor_bodies;
+mod checkpoint;
 mod cli_contract;
 mod closure_capture_modes;
 mod closure_inference;

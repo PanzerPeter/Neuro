@@ -2,7 +2,6 @@
 //! generic instances in [`mono`].
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use ast_types::{
     Attribute, ConstDef, EnumDef, Expr, FunctionDef, GenericArg, ImplDef, Item, MethodDef,
@@ -331,9 +330,6 @@ impl Lowerer {
         let mut grads = Vec::new();
         // The `@grad` methods, as (type, method): each gains a derivative method of its own.
         let mut grad_methods = Vec::new();
-        // The `@no_grad` functions, concrete and instantiated: a constant to every
-        // derivative that calls them.
-        let mut no_grad = HashSet::new();
         for item in items {
             match item {
                 // A generic template is not lowered directly; only its concrete
@@ -344,9 +340,7 @@ impl Lowerer {
                     if crate::autodiff::is_grad(&func.attributes) {
                         grads.push(lowered.name.clone());
                     }
-                    if crate::autodiff::is_no_grad(&func.attributes) {
-                        let _ = no_grad.insert(lowered.name.clone());
-                    }
+                    self.marks.add(&lowered.name, &func.attributes);
                     hir_items.push(HirItem::Function(lowered));
                 }
                 // Generic struct / impl templates are likewise never lowered directly;
@@ -459,9 +453,7 @@ impl Lowerer {
                 if crate::autodiff::is_grad(attributes) {
                     grads.push(hir_fn.name.clone());
                 }
-                if crate::autodiff::is_no_grad(attributes) {
-                    let _ = no_grad.insert(hir_fn.name.clone());
-                }
+                self.marks.add(&hir_fn.name, attributes);
                 self.mono_items.push(HirItem::Function(hir_fn));
                 continue;
             }
@@ -483,7 +475,7 @@ impl Lowerer {
             &grads,
             &self.grad_specializations,
             &self.grad_params,
-            &no_grad,
+            &self.marks,
             &mut calls,
         )?;
         hir_items.extend(derived);
@@ -492,7 +484,7 @@ impl Lowerer {
             &grad_methods,
             &self.grad_params,
             &self.structs,
-            &no_grad,
+            &self.marks,
             &mut calls,
         )?;
         // After the derivatives, which are host code of their own and read the operations
@@ -669,6 +661,7 @@ impl Lowerer {
             _ => String::new(),
         };
         let key = format!("{owner}__{}", method.name.name);
+        self.marks.add(&key, &method.attributes);
         let param_types: Vec<HirType> = params.iter().map(|p| p.ty.clone()).collect();
         let return_type = self.method_result_type(&key, self_ty, method, &param_types)?;
         let self_param = method.self_param.as_ref().map(lower_self_param);

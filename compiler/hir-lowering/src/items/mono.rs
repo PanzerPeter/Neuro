@@ -6,6 +6,7 @@ use std::rc::Rc;
 use ast_types::ImplDef;
 use neuro_hir::{HirField, HirFunction, HirImpl, HirItem, HirParam, HirStruct, HirType};
 
+use crate::autodiff::METHOD_SEPARATOR;
 use crate::{ImplSet, Lowerer, LoweringError, MonoInstance};
 
 /// Split a monomorphized instance's positional arguments into a type substitution and a
@@ -962,6 +963,8 @@ impl Lowerer {
                 target: mm.key.clone(),
             })?;
         method.name = mm.name.clone();
+        let key = format!("{}{METHOD_SEPARATOR}{}", template.type_name, mm.name);
+        self.marks.add(&key, &template.def.attributes);
         self.mono_items.push(HirItem::Impl(HirImpl {
             type_name: template.type_name.clone(),
             self_type: template.self_type.clone(),

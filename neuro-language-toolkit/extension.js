@@ -17,7 +17,8 @@ const LANGUAGE = 'neuro';
 // compiler/semantic-analysis), plus the module-level `@no_prelude`. An unknown name is a
 // compile error, so this list only ever suggests names the compiler takes.
 const ATTRIBUTES = [
-    'derive', 'grad', 'no_grad', 'gpu', 'kernel', 'test', 'track_caller', 'allow', 'no_prelude',
+    'derive', 'grad', 'no_grad', 'checkpoint', 'gpu', 'kernel', 'test', 'track_caller', 'allow',
+    'no_prelude',
 ];
 
 /** @param {vscode.ExtensionContext} context */

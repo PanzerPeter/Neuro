@@ -56,6 +56,7 @@ const IMPLEMENTED_ATTRIBUTES: &[&str] = &[
     DERIVE_ATTRIBUTE,
     "grad",
     "no_grad",
+    "checkpoint",
     "gpu",
     "kernel",
     "test",

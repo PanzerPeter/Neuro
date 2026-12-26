@@ -1614,6 +1614,33 @@ func no_grad_calls_frozen(w: &mut Tensor<f32, [2]>, k: f32) -> Tensor<f32, []> {
         path="no_grad_calls_frozen",
     ),
     TensorCase(
+        # `@checkpoint` on a callee and on the `@grad` function: each reruns its loops in
+        # segments, the inner one short in some outer iterations and long in others.
+        "checkpointed_loops",
+        """
+@checkpoint
+func damped<N>(w: &Tensor<f32, [N]>, n: i32) -> f32 {
+    mut h = w * 0.5
+    for i in 0..n {
+        for j in 0..(i * 2) { h = (&h * w) * 0.5 + 0.1 }
+        if h.sum() > 0.2 { h = &h * 0.9 }
+    }
+    h.sum()
+}
+
+@checkpoint
+@grad
+func checkpointed_loops(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut s = w[0]
+    for k in 0..5 { s = s * w[1] * 0.5 + damped(w, 4) }
+    return Tensor::scalar(s)
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: checkpointed_loops_gradient(a, b),
+    ),
+    TensorCase(
         # `.item()` reads a rank-0 tensor's one element, so the gradient flows back through
         # it as through any element read: the loss is |w|^2 * w[0].
         "item_read",
@@ -1771,6 +1798,35 @@ class HessianCase(TensorCase):
 def spec_total_hessian(*x):
     # (sum x)^2: every second partial is 2.
     return [2.0] * (len(x) * len(x))
+
+
+def checkpointed_loops_gradient(a, b):
+    """Forward-mode twin of the `checkpointed_loops` program: values carry both partials."""
+
+    def mul(x, y):
+        return (x[0] * y[0], x[0] * y[1] + x[1] * y[0], x[0] * y[2] + x[2] * y[0])
+
+    def add(x, y):
+        return tuple(p + q for p, q in zip(x, y))
+
+    def scale(x, k):
+        return tuple(k * p for p in x)
+
+    w = [(a, 1.0, 0.0), (b, 0.0, 1.0)]
+
+    def damped(n):
+        h = [scale(x, 0.5) for x in w]
+        for i in range(n):
+            for _ in range(i * 2):
+                h = [add(scale(mul(x, y), 0.5), (0.1, 0.0, 0.0)) for x, y in zip(h, w)]
+            if h[0][0] + h[1][0] > 0.2:
+                h = [scale(x, 0.9) for x in h]
+        return add(h[0], h[1])
+
+    s = w[0]
+    for _ in range(5):
+        s = add(scale(mul(s, w[1]), 0.5), damped(4))
+    return s[1:]
 
 
 def matrix_quadratic_gradient(*w):

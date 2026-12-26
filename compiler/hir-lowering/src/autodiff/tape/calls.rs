@@ -21,7 +21,7 @@ use super::leaf::{
 use super::positions::{coordinates, integer_leaf, is_float_valued, is_scalar};
 use super::{
     CLONE_METHOD, ChainedCall, GPU_CALL, Lambda, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS,
-    METHOD_SEPARATOR, Op, RUN_TIME_TARGET, Traversal,
+    METHOD_SEPARATOR, Op, RUN_TIME_TARGET, Rerun, Traversal,
 };
 
 /// What a recursive call passing a struct that holds a `wrt:` field is refused as. Such a
@@ -100,7 +100,7 @@ impl<'f> Linearizer<'f> {
             }
             return Err(self.refuse("a call to a builtin or a method", span));
         };
-        if self.functions.no_grad.contains(&target) {
+        if self.functions.marks.no_grad.contains(&target) {
             return self.constant_call(&target, &ty, args, span);
         }
         let mut leaves = Vec::with_capacity(args.len());
@@ -291,7 +291,7 @@ impl<'f> Linearizer<'f> {
     }
 
     /// Whether a derivative reaches any part of `leaf`.
-    fn holds_active(&self, leaf: &Leaf) -> bool {
+    pub(super) fn holds_active(&self, leaf: &Leaf) -> bool {
         match leaf {
             Leaf::Built { parts, .. } => parts.iter().any(|(_, part)| self.holds_active(part)),
             _ => self.is_active(leaf),
@@ -600,7 +600,9 @@ impl<'f> Linearizer<'f> {
         let params = std::mem::replace(&mut self.params, params);
         let scopes = std::mem::take(&mut self.scopes);
         self.inlining.push(callee.name);
+        let outer = std::mem::take(&mut self.nodes);
         let value = self.body_value(callee.body, valued);
+        let nodes = std::mem::replace(&mut self.nodes, outer);
         let _ = self.inlining.pop();
         let mut left = std::mem::replace(&mut self.aliases, aliases);
         self.params = params;
@@ -610,7 +612,15 @@ impl<'f> Linearizer<'f> {
             return Err(self.malformed("a call whose callee returns no value"));
         }
         let receiver = receiver.and_then(|receiver| left.remove(&receiver.name));
-        Ok((value.unwrap_or(Leaf::Unset), receiver))
+        let value = value.unwrap_or(Leaf::Unset);
+        if self.rerun == Rerun::Nothing || !self.functions.marks.checkpoint.contains(target) {
+            self.nodes.extend(nodes);
+            return Ok((value, receiver));
+        }
+        let written = receiver.is_some();
+        let left = [value, receiver.unwrap_or(Leaf::Unset)];
+        let [value, receiver] = self.checkpointed(nodes, left, span)?;
+        Ok((value, written.then_some(receiver)))
     }
 
     /// A block: its statements in a scope of their own, then its tail when it is `valued`.
@@ -650,7 +660,7 @@ impl<'f> Linearizer<'f> {
         };
         let object = self.leaf(receiver)?;
         let operand = operand.map(|operand| self.leaf(operand)).transpose()?;
-        if kind == HirTensorApply::Reduce && self.functions.no_grad.contains(&target) {
+        if kind == HirTensorApply::Reduce && self.functions.marks.no_grad.contains(&target) {
             return self.constant_fold(&target, &object, operand.as_ref(), expr);
         }
         if kind != HirTensorApply::Reduce
@@ -813,7 +823,7 @@ impl<'f> Linearizer<'f> {
                 ty,
             });
         }
-        let no_grad = self.functions.no_grad.contains(target);
+        let no_grad = self.functions.marks.no_grad.contains(target);
         let constant = no_grad || !is_float_valued(&result);
         let active: Vec<usize> = (0..inner.len())
             .filter(|index| {

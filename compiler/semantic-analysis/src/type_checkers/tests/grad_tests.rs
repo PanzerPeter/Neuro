@@ -496,6 +496,25 @@ fn no_grad_is_refused_beside_grad_with_arguments_and_on_a_method() {
 }
 
 #[test]
+fn checkpoint_is_bare_and_marks_a_function_with_a_derivative() {
+    for src in [
+        "@checkpoint(fast)\nfunc f(x: f32) -> f32 {\n    x\n}\n",
+        "@checkpoint(every: 2)\nfunc f(x: f32) -> f32 {\n    x\n}\n",
+        "@checkpoint\n@no_grad\nfunc f(x: f32) -> f32 {\n    x\n}\n",
+        "@checkpoint\n@gpu\nfunc f(x: &Tensor<f32, [2]>) -> Tensor<f32, [2]> {\n    x + 1.0\n}\n",
+        "@checkpoint\n@test\nfunc f() {\n}\n",
+        "@checkpoint\nstruct S { x: f32 }\n",
+    ] {
+        let error = single_error(src);
+        assert!(
+            matches!(error, TypeError::CheckpointForm { .. }),
+            "got {error:?}"
+        );
+        assert_eq!(error.span().start, offset_of(src, "@checkpoint"));
+    }
+}
+
+#[test]
 fn detach_consumes_an_owned_tensor_and_keeps_its_type() {
     let errors = semantic_errors(
         r#"

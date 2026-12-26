@@ -33,6 +33,12 @@ const GRAD_ATTRIBUTE: &str = "grad";
 /// The attribute declaring a function a constant to every derivative that calls it.
 const NO_GRAD_ATTRIBUTE: &str = "no_grad";
 
+/// The attribute trading a derivative's memory for one more run of the function's body.
+const CHECKPOINT_ATTRIBUTE: &str = "checkpoint";
+
+/// The attributes whose functions no derivative goes through.
+const WITHOUT_DERIVATIVE: [&str; 4] = [NO_GRAD_ATTRIBUTE, "gpu", "kernel", "test"];
+
 /// The generated bundle's name prefix. Duplicated in `hir-lowering`, which emits the
 /// struct; the two slices must agree, and a clash is caught here, where it has a span.
 const BUNDLE_PREFIX: &str = "GradsOf_";
@@ -79,6 +85,12 @@ fn grad_attribute(attributes: &[Attribute]) -> Option<&Attribute> {
     attributes
         .iter()
         .find(|attr| attr.name.name == GRAD_ATTRIBUTE)
+}
+
+fn checkpoint_attribute(attributes: &[Attribute]) -> Option<&Attribute> {
+    attributes
+        .iter()
+        .find(|attr| attr.name.name == CHECKPOINT_ATTRIBUTE)
 }
 
 /// Whether `ty` is the rank-0 `f32` tensor a differentiated function returns. The reverse
@@ -146,12 +158,19 @@ impl TypeChecker {
             match item {
                 Item::Function(func) => {
                     self.check_no_grad(&func.attributes, false);
+                    self.check_checkpoint(&func.attributes);
                     self.check_grad_function(func);
                 }
                 Item::Impl(def) => {
                     for method in &def.methods {
                         self.check_no_grad(&method.attributes, true);
+                        self.check_checkpoint(&method.attributes);
                         self.check_grad_method(def, method);
+                    }
+                }
+                Item::Struct(def) => {
+                    if let Some(attr) = checkpoint_attribute(&def.attributes) {
+                        self.checkpoint_error("marks a function, not a struct".to_string(), attr);
                     }
                 }
                 _ => {}
@@ -181,6 +200,33 @@ impl TypeChecker {
         };
         self.record_error(TypeError::NoGradForm {
             problem: problem.to_string(),
+            span: attr.span,
+        });
+    }
+
+    /// `@checkpoint` is bare and annotates a function or a method that has a derivative.
+    fn check_checkpoint(&mut self, attributes: &[Attribute]) {
+        let Some(attr) = checkpoint_attribute(attributes) else {
+            return;
+        };
+        if !attr.args.is_empty() || !attr.named.is_empty() {
+            self.checkpoint_error("takes no arguments".to_string(), attr);
+        }
+        for other in attributes
+            .iter()
+            .filter(|other| WITHOUT_DERIVATIVE.contains(&other.name.name.as_str()))
+        {
+            let problem = format!(
+                "cannot share a function with `@{}`, which no derivative goes through",
+                other.name.name
+            );
+            self.checkpoint_error(problem, attr);
+        }
+    }
+
+    fn checkpoint_error(&mut self, problem: String, attr: &Attribute) {
+        self.record_error(TypeError::CheckpointForm {
+            problem,
             span: attr.span,
         });
     }

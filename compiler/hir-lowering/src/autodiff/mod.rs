@@ -70,7 +70,7 @@ use crate::LoweringError;
 use emit::Emitter;
 use rules::Adjoints;
 use sweep::Sweep;
-use tape::{Functions, Leaf};
+use tape::{Functions, Leaf, Rerun};
 
 pub(crate) use callee::Calls;
 
@@ -79,6 +79,9 @@ const GRAD_ATTRIBUTE: &str = "grad";
 
 /// The attribute making a function a constant to every derivative that calls it.
 const NO_GRAD_ATTRIBUTE: &str = "no_grad";
+
+/// The attribute rerunning a function's body in the reverse pass instead of keeping records.
+const CHECKPOINT_ATTRIBUTE: &str = "checkpoint";
 
 /// The generated names. Duplicated in `semantic-analysis`, which rejects a program whose
 /// own declarations would collide with them.
@@ -131,6 +134,30 @@ pub(crate) struct GradParams {
     pub(crate) wrt: Wrt,
     /// Whether `.backward()` also fills each differentiated parameter's `.hessian()`.
     pub(crate) hessian: bool,
+    /// Whether the function is `@checkpoint` as well.
+    pub(crate) checkpoint: bool,
+}
+
+/// What the attributes of the functions a derivative calls say of them, by lowered name:
+/// `Type__name` for a method.
+#[derive(Clone, Default)]
+pub(crate) struct Marks {
+    /// The `@no_grad` functions, a constant to every derivative.
+    pub(crate) no_grad: HashSet<String>,
+    pub(crate) checkpoint: HashSet<String>,
+}
+
+impl Marks {
+    pub(crate) fn add(&mut self, name: &str, attributes: &[Attribute]) {
+        for (attribute, marked) in [
+            (NO_GRAD_ATTRIBUTE, &mut self.no_grad),
+            (CHECKPOINT_ATTRIBUTE, &mut self.checkpoint),
+        ] {
+            if attributes.iter().any(|attr| attr.name.name == attribute) {
+                let _ = marked.insert(name.to_string());
+            }
+        }
+    }
 }
 
 impl GradParams {
@@ -152,6 +179,9 @@ impl GradParams {
             names,
             wrt: Wrt::of(attributes)?,
             hessian,
+            checkpoint: attributes
+                .iter()
+                .any(|attr| attr.name.name == CHECKPOINT_ATTRIBUTE),
         })
     }
 }
@@ -313,12 +343,6 @@ pub(crate) fn is_grad(attributes: &[Attribute]) -> bool {
         .any(|attr| attr.name.name == GRAD_ATTRIBUTE)
 }
 
-pub(crate) fn is_no_grad(attributes: &[Attribute]) -> bool {
-    attributes
-        .iter()
-        .any(|attr| attr.name.name == NO_GRAD_ATTRIBUTE)
-}
-
 /// The generated derivative of the lowered function `function`.
 pub(crate) fn reverse_name(function: &str) -> String {
     format!("{REVERSE_PREFIX}{function}{REVERSE_SUFFIX}")
@@ -382,17 +406,17 @@ pub(crate) struct Target {
 /// pair per entry of `specializations`, out of the fully lowered `items`. It runs once
 /// every function is lowered, generic instances and closures included, because a `@grad`
 /// body may call any of them. A function taking a function-typed parameter is derived
-/// only through its specializations. A call to one of `no_grad` is a constant to every
+/// only through its specializations. `marks` says what a call to a marked function is to a
 /// derivative.
 pub(crate) fn derive_reverses(
     items: &[HirItem],
     grads: &[String],
     specializations: &[Specialization],
     grad_params: &HashMap<String, GradParams>,
-    no_grad: &HashSet<String>,
+    marks: &Marks,
     calls: &mut Calls,
 ) -> Result<Vec<HirItem>, LoweringError> {
-    let functions = Functions::of(items, no_grad, std::mem::take(calls));
+    let functions = Functions::of(items, marks, std::mem::take(calls));
     let primal = |name: &str| {
         functions
             .function(name)
@@ -487,13 +511,13 @@ pub(crate) fn derive_method_reverses(
     methods: &[(String, String)],
     grad_params: &HashMap<String, GradParams>,
     structs: &StructFields,
-    no_grad: &HashSet<String>,
+    marks: &Marks,
     calls: &mut Calls,
 ) -> Result<(), LoweringError> {
     let mut derived = Vec::with_capacity(methods.len());
     let generated;
     {
-        let functions = Functions::of(items, no_grad, std::mem::take(calls));
+        let functions = Functions::of(items, marks, std::mem::take(calls));
         for (type_name, method_name) in methods {
             let Some((index, method)) = find_method(items, type_name, method_name) else {
                 return Err(LoweringError::Malformed {
@@ -626,6 +650,7 @@ fn differentiate(
     wrt: &Wrt,
     fields: &[WrtField],
     split: bool,
+    rerun: Rerun,
 ) -> Result<Derivative, LoweringError> {
     let differentiated: Vec<_> = primal
         .params
@@ -636,7 +661,7 @@ fn differentiate(
         .iter()
         .map(|param| param.name.as_str())
         .collect();
-    let tape = tape::linearize(primal, &names, functions, bound, fields)?;
+    let tape = tape::linearize(primal, &names, functions, bound, fields, rerun)?;
 
     let Leaf::Var { ty: loss_ty, .. } = &tape.loss else {
         return Err(LoweringError::Malformed {
@@ -728,7 +753,15 @@ fn derive_reverse(
 ) -> Result<Vec<HirItem>, LoweringError> {
     // A second derivative linearizes the first one's body, so its calls are split: a record
     // crossing a call is something no tape reads.
-    let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, grad.hessian)?;
+    // ponytail: `@checkpoint` saves no memory under `order: 2`, since the second pass would have
+    // to read a stack by position; a node for that read is the upgrade.
+    let rerun = match (grad.hessian, grad.checkpoint) {
+        (true, _) => Rerun::Nothing,
+        (false, true) => Rerun::Loops,
+        (false, false) => Rerun::Inlined,
+    };
+    let split = grad.hessian;
+    let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, split, rerun)?;
     let span = primal.span;
     let mut hessians = Vec::new();
     let mut generated = Vec::new();
@@ -749,7 +782,7 @@ fn derive_reverse(
         let mut callable = functions.items.to_vec();
         let built = functions.calls.borrow().built.clone();
         callable.extend(built);
-        let second = Functions::of(&callable, functions.no_grad, functions.calls.take());
+        let second = Functions::of(&callable, functions.marks, functions.calls.take());
         for gradient in &derivative.gradients {
             let hvp = hessian_vector_product(primal, key, &second, &derivative, gradient, &extra)?;
             hessians.push((hessian_field(&gradient.field), gradient.ty.clone(), hvp));
@@ -921,7 +954,15 @@ fn hessian_vector_product(
         params: vec![gradient.field.clone()],
         fields: Vec::new(),
     };
-    let second = differentiate(&projection, functions, &bound, &wrt, &[], false)?;
+    let second = differentiate(
+        &projection,
+        functions,
+        &bound,
+        &wrt,
+        &[],
+        false,
+        Rerun::Nothing,
+    )?;
     let [hvp] = second.gradients.as_slice() else {
         return Err(LoweringError::Malformed {
             detail: format!("the Hessian of '{}' took other gradients", gradient.field),

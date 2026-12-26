@@ -37,7 +37,10 @@ impl Reads {
     /// Add what the expression `expr` reads.
     pub(super) fn add(&mut self, expr: &HirExpr) {
         let mut stmts = [HirStmt::Expr(expr.clone())];
-        let more = Self::of(&mut stmts);
+        self.extend(Self::of(&mut stmts));
+    }
+
+    pub(super) fn extend(&mut self, more: Self) {
         self.names.extend(more.names);
         self.captured.extend(more.captured);
     }

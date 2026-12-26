@@ -111,6 +111,7 @@ tensors/hessian_recursion.nr          113
 tensors/gradient_methods.nr           18
 tensors/gradient_control_flow.nr      25
 tensors/gradient_recurrence.nr        12
+tensors/gradient_checkpoint.nr        34
 tensors/tensor_masks.nr               32
 tensors/tensor_casts_positions.nr     8
 tensors/tensor_join.nr                55
@@ -227,6 +228,7 @@ integration/training/guarded_descent.nr             58
 integration/training/recurrent_cell.nr              9
 integration/training/ridge_objective.nr             23
 integration/training/robust_fit.nr                  23
+integration/training/room_controller.nr             7
 integration/training/run_journal.nr                 5
 integration/training/smoothing_fit.nr               7
 integration/training/td_value_fit.nr                9

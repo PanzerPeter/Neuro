@@ -10,7 +10,7 @@ use crate::LoweringError;
 use crate::autodiff::emit;
 
 use super::leaf::is_aggregate;
-use super::positions::{integer_value, known_bool};
+use super::positions::{bool_leaf, integer_value, is_slot_type, known_bool};
 use super::{Arm, Branch, Carried, Leaf, Linearizer, Node, RUN_TIME_TARGET, Scoped, Slot};
 
 /// The arms of a branch being joined: their tapes, and the slots their values leave through.
@@ -102,6 +102,71 @@ fn names_of(nodes: &[Node]) -> HashSet<String> {
     names
 }
 
+fn checkpoint(merge: Merge, record: String) -> Branch {
+    let [nodes, _] = merge.arms;
+    let [outs, unset] = merge.outs;
+    Branch {
+        condition: merge.condition,
+        merges: merge.merges,
+        arms: [
+            Arm { nodes, outs },
+            Arm {
+                nodes: Vec::new(),
+                outs: unset,
+            },
+        ],
+        record,
+        checkpoint: true,
+        span: merge.span,
+    }
+}
+
+/// Make each outermost loop of `nodes` a block the reverse pass runs again. The loop's slots
+/// are read outside the block under the names they have in it.
+pub(super) fn checkpoint_loops(nodes: &mut Vec<Node>) {
+    let marked = std::mem::take(nodes).into_iter().map(|node| match node {
+        Node::Branch(mut branch) if !branch.checkpoint => {
+            for arm in &mut branch.arms {
+                checkpoint_loops(&mut arm.nodes);
+            }
+            Node::Branch(branch)
+        }
+        Node::Loop(looped) => {
+            let merges: Vec<Slot> = looped.carried.iter().map(|c| c.slot.clone()).collect();
+            let record = format!("{}_run", looped.count);
+            let span = looped.span;
+            Node::Branch(checkpoint(
+                Merge {
+                    condition: bool_leaf(true, span),
+                    local: [HashSet::new(), HashSet::new()],
+                    outs: [
+                        merges.iter().map(Slot::leaf).collect(),
+                        vec![Leaf::Unset; merges.len()],
+                    ],
+                    arms: [vec![Node::Loop(looped)], Vec::new()],
+                    merges,
+                    span,
+                },
+                record,
+            ))
+        }
+        node => node,
+    });
+    nodes.extend(marked);
+}
+
+/// Whether slots can hold `leaf` part by part.
+fn is_held(leaf: &Leaf) -> bool {
+    match leaf {
+        Leaf::Built { parts, .. } => parts.iter().all(|(_, part)| is_held(part)),
+        Leaf::Function { .. } => false,
+        Leaf::Unset => true,
+        Leaf::Var { .. } | Leaf::Const(_) => {
+            is_slot_type(leaf.value_ty()) || is_aggregate(leaf.value_ty())
+        }
+    }
+}
+
 impl<'f> Linearizer<'f> {
     /// Close a branch on `condition` over two finished arms: every binding they leave
     /// different, and the value when either has one, becomes what the arm taken left.
@@ -156,9 +221,40 @@ impl<'f> Linearizer<'f> {
                 },
             ],
             record,
+            checkpoint: false,
             span,
         }));
         Ok(value)
+    }
+
+    /// Append `nodes`, code of a `@checkpoint` function, as one block the reverse pass runs
+    /// again, and give `values` as read outside it. Code no derivative reaches, or whose
+    /// values no slot holds, is appended as it is.
+    pub(super) fn checkpointed<const N: usize>(
+        &mut self,
+        nodes: Vec<Node>,
+        values: [Leaf; N],
+        span: Span,
+    ) -> Result<[Leaf; N], LoweringError> {
+        if !values.iter().any(|value| self.holds_active(value)) || !values.iter().all(is_held) {
+            self.nodes.extend(nodes);
+            return Ok(values);
+        }
+        let mut merge = Merge {
+            condition: bool_leaf(true, span),
+            local: [names_of(&nodes), HashSet::new()],
+            arms: [nodes, Vec::new()],
+            merges: Vec::new(),
+            outs: [Vec::new(), Vec::new()],
+            span,
+        };
+        let mut left = values;
+        for value in &mut left {
+            *value = self.merge(&mut merge, value.clone(), Leaf::Unset)?;
+        }
+        let record = self.fresh();
+        self.nodes.push(Node::Branch(checkpoint(merge, record)));
+        Ok(left)
     }
 
     /// One value standing for `a` after the first arm and `b` after the second.

@@ -519,9 +519,10 @@ reverse pass reads, and a loop keeps one such record per iteration. A loop body 
 therefore run once in a first derivative. No operation is recorded, so this is not a gradient tape.
 
 The memory a loop's records take grows with the number of iterations. It is released before the call
-returns.
+returns. [`@checkpoint`](#less-memory-checkpoint) bounds it.
 
-Three things still run more than once, which changes no result but shows if they print:
+Three things still run more than once in a function without `@checkpoint`, which changes no result but
+shows if they print:
 
 - the function given to `.map` or `.zip`, in the reverse pass;
 - a `@no_grad` function that returns a borrow of anything but a tensor or a string;
@@ -529,6 +530,42 @@ Three things still run more than once, which changes no result but shows if they
 
 [`examples/tensors/gradient_recurrence.nr`](../../examples/tensors/gradient_recurrence.nr) differentiates
 a recurrence of 300 steps and prints a mark from inside the loop to show that the body runs once.
+
+### Less memory: `@checkpoint`
+
+`@checkpoint` on a function tells every derivative that goes through it to keep no records of its body.
+The derivative keeps the arguments and, for each loop, the values the loop carries, about every `√n`
+iterations. The reverse pass then runs the body again one stretch at a time and drops each stretch's
+records before it starts the next.
+
+```neuro
+@checkpoint
+func swing(p: &Tensor<f32, [2]>, verbose: bool) -> f32 {
+    mut position = 1.0f32
+    mut speed = 0.0f32
+    for step in 0..300 {
+        val pull = -p[0] * position - p[1] * speed
+        speed = speed + pull * 0.05
+        position = position + speed * 0.05
+        if verbose { position = position * mark(step) }
+    }
+    position
+}
+```
+
+- **Results do not change.** The loss and the gradient are the same to the bit with and without it.
+- **An iteration runs at most twice**, once forward and once in the reverse pass. That holds for nested
+  loops and for loops whose count is not known ahead. A checkpointed function that calls another
+  checkpointed function runs the inner one again for each level.
+- **It saves the most on long loops.** On a function with no loop, only the records of its own body are
+  saved. On the `@grad` function itself, only its loops are run again.
+- **Side effects run again too.** A `@no_grad` function called in the body may print twice.
+- **It goes on a free function or a method** and takes no arguments. Beside `@no_grad`, `@gpu`, `@kernel`
+  or `@test`, or on a struct, it is a compile error. Without a derivative it does nothing.
+- **Under `order: 2` it is accepted but saves no memory yet.**
+
+[`examples/tensors/gradient_checkpoint.nr`](../../examples/tensors/gradient_checkpoint.nr) is the
+program this function comes from.
 
 ### Where the path changes
 

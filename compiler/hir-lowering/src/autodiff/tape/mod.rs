@@ -33,7 +33,7 @@ use crate::{LoweringError, is_numeric};
 
 use super::callee::{Calls, Signature};
 use super::emit::{self, tensor_parts};
-use super::{FieldPath, METHOD_SEPARATOR, RECEIVER, WrtField};
+use super::{FieldPath, METHOD_SEPARATOR, Marks, RECEIVER, WrtField};
 use exits::{Frame, FrameKind, Guard};
 use leaf::{Step, TAG_PART, clone_call, cloned_tensor, is_arithmetic, payload_part};
 use positions::{
@@ -294,6 +294,9 @@ pub(super) struct Branch {
     pub(super) arms: [Arm; 2],
     /// Names what the arm taken keeps for the reverse pass.
     pub(super) record: String,
+    /// Whether this is code of a `@checkpoint` function, always the first arm, whose reverse
+    /// pass runs it again instead of reading what it kept.
+    pub(super) checkpoint: bool,
     pub(super) span: Span,
 }
 
@@ -339,6 +342,20 @@ pub(super) enum Node {
     },
 }
 
+/// What of a tape the reverse pass runs again.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Rerun {
+    /// Nothing: no reverse pass is emitted, or a second derivative reads it back.
+    Nothing,
+    /// The `@checkpoint` callees inlined into it.
+    Inlined,
+    /// Its loops as well: both passes of a `@checkpoint` function are in one frame, where its
+    /// other values are read as soon as they are made, so running them again would save none.
+    Loops,
+    /// All of it: the reverse pass of a `@checkpoint` function is a function of its own.
+    Body,
+}
+
 pub(super) struct Tape {
     pub(super) nodes: Vec<Node>,
     pub(super) active: HashSet<String>,
@@ -362,8 +379,9 @@ pub(super) struct Functions<'f> {
     enums: HashMap<&'f str, &'f HirEnum>,
     /// The types with a `Drop` impl, which no copy the derivative makes may duplicate.
     pub(super) dropped: HashSet<&'f str>,
-    /// The `@no_grad` functions, which a call runs as written, a constant to the derivative.
-    pub(super) no_grad: &'f HashSet<String>,
+    /// The `@no_grad` functions, which a call runs as written, and the `@checkpoint` ones,
+    /// whose body the reverse pass runs again.
+    pub(super) marks: &'f Marks,
     /// What `of` was built from, so a second derivative can add the generated functions.
     pub(super) items: &'f [HirItem],
     /// The callee derivatives the tapes asked for, generated once each.
@@ -371,7 +389,7 @@ pub(super) struct Functions<'f> {
 }
 
 impl<'f> Functions<'f> {
-    pub(super) fn of(items: &'f [HirItem], no_grad: &'f HashSet<String>, calls: Calls) -> Self {
+    pub(super) fn of(items: &'f [HirItem], marks: &'f Marks, calls: Calls) -> Self {
         let mut functions = Functions {
             named: HashMap::new(),
             closures: HashMap::new(),
@@ -379,7 +397,7 @@ impl<'f> Functions<'f> {
             structs: HashMap::new(),
             enums: HashMap::new(),
             dropped: HashSet::new(),
-            no_grad,
+            marks,
             items,
             calls: RefCell::new(calls),
         };
@@ -552,6 +570,7 @@ pub(super) fn linearize<'f>(
     functions: &'f Functions<'f>,
     bound: &HashMap<String, Leaf>,
     fields: &[WrtField],
+    rerun: Rerun,
 ) -> Result<Tape, LoweringError> {
     // Every function-typed parameter is bound in `params`, so it takes precedence over a
     // top-level function of the same name, as it does in the primal.
@@ -587,6 +606,7 @@ pub(super) fn linearize<'f>(
         guards: Vec::new(),
         active: differentiated.iter().map(|name| name.to_string()).collect(),
         stacks: HashMap::new(),
+        rerun,
         wrt: Vec::with_capacity(fields.len()),
         // A generated closure's parameters are tape names of the body it was written in,
         // so the entries here are numbered past them.
@@ -607,9 +627,17 @@ pub(super) fn linearize<'f>(
         }
         linearizer.wrt.push((field.path.clone(), borrow));
     }
-    let loss = linearizer
+    let mut loss = linearizer
         .body_value(&primal.body, true)?
         .ok_or_else(|| linearizer.malformed("the body has no final loss expression"))?;
+    match rerun {
+        Rerun::Nothing | Rerun::Inlined => {}
+        Rerun::Loops => merge::checkpoint_loops(&mut linearizer.nodes),
+        Rerun::Body => {
+            let nodes = std::mem::take(&mut linearizer.nodes);
+            [loss] = linearizer.checkpointed(nodes, [loss], primal.span)?;
+        }
+    }
     Ok(Tape {
         nodes: linearizer.nodes,
         active: linearizer.active,
@@ -672,6 +700,7 @@ struct Linearizer<'f> {
     active: HashSet<String>,
     /// The stacks of the derivative being read, by the name of each on this tape.
     stacks: HashMap<String, stacks::Stack>,
+    rerun: Rerun,
     /// The borrow each `wrt:` field path is read through.
     wrt: Vec<(FieldPath, Leaf)>,
     next: usize,
