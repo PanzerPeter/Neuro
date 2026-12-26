@@ -1,6 +1,7 @@
-// Checks the two parts of extension.js that are logic rather than wiring: reading
-// `neuroc check` output back into diagnostics, and the outline scanner. Runs on plain
-// Node with a stand-in for the `vscode` module:
+// Checks the parts of extension.js that are logic rather than wiring: reading
+// `neuroc check` output back into diagnostics, choosing what to check, noticing a replaced
+// compiler, and the outline scanner. Runs on plain Node with a stand-in for the `vscode`
+// module, and a shell script as the compiler (so those two tests skip on Windows):
 //
 //   node --test neuro-language-toolkit/test/extension.test.js
 
@@ -9,6 +10,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const Module = require('module');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 class Position { constructor(line, character) { Object.assign(this, { line, character }); } }
 class Range {
@@ -17,7 +21,9 @@ class Range {
         else Object.assign(this, { start: new Position(a, b), end: new Position(c, d) });
     }
 }
+let compilerPath = '';
 const vscode = {
+    workspace: { isTrusted: true, getConfiguration: () => ({ get: () => compilerPath }) },
     Position,
     Range,
     Diagnostic: class { constructor(range, message, severity = 0) { Object.assign(this, { range, message, severity }); } },
@@ -36,7 +42,7 @@ const load = Module._load;
 Module._load = function (request, ...rest) {
     return request === 'vscode' ? vscode : load.call(this, request, ...rest);
 };
-const { parseDiagnostics, documentSymbols } = require('../extension.js');
+const { Checker, CompilerWatch, parseDiagnostics, documentSymbols } = require('../extension.js');
 
 test('an error with a note becomes one diagnostic with related information', () => {
     const stderr = [
@@ -100,4 +106,61 @@ test('the outline nests impl members and skips locals, comments and strings', ()
         ['impl Speaker for Dog', 5, 11, [['volume', 6, 10, []]]],
         ['main', 12, 12, []],
     ]);
+});
+
+const skip = process.platform === 'win32' && 'the stand-in compiler is a shell script';
+
+function scratch(t, files) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neuro-ext-'));
+    t.after(() => fs.rmSync(dir, { recursive: true }));
+    for (const [name, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+        fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+    }
+    compilerPath = path.join(dir, 'neuroc');
+    return dir;
+}
+
+function checked(file) {
+    return new Promise((resolve) => {
+        const checker = new Checker({});
+        checker.publish = (_, found) => resolve(found);
+        checker.check({ uri: { scheme: 'file', fsPath: file } });
+    });
+}
+
+test('a directory module that fails alone is checked through its main.nr', { skip }, async (t) => {
+    const script = '#!/bin/sh\n[ "$2" = main.nr ] && exit 0\necho "Error: Module error: no model" >&2\nexit 1\n';
+    const dir = scratch(t, { neuroc: script, 'main.nr': '', 'optim/mod.nr': '', 'lone.nr': '' });
+    assert.equal((await checked(path.join(dir, 'optim/mod.nr'))).size, 0);
+    const lone = path.join(dir, 'lone.nr');
+    assert.equal((await checked(lone)).get(lone)[0].message, 'Module error: no model');
+});
+
+test('an error with no location is shown beside the warnings', { skip }, async (t) => {
+    const script = '#!/bin/sh\nprintf "warning: slow\\n --> a.nr:1:1\\n\\nError: lowering failed\\n" >&2\nexit 1\n';
+    const file = path.join(scratch(t, { neuroc: script }), 'a.nr');
+    assert.deepEqual((await checked(file)).get(file).map((d) => d.message), ['slow', 'lowering failed']);
+});
+
+test('replacing the compiler reports the new version', { skip }, async (t) => {
+    const dir = scratch(t, { neuroc: '#!/bin/sh\necho neuroc 1\n', next: '#!/bin/sh\necho neuroc 2\n' });
+    // `persistent: false` lets the process exit, so something else has to keep it alive.
+    const alive = setInterval(() => {}, 1000);
+    const seen = [];
+    await new Promise((resolve) => {
+        const watch = new CompilerWatch((version) => {
+            seen.push(version);
+            if (seen.length === 1) {
+                // Wait for the first poll, so the watcher has the old file to compare with.
+                setTimeout(() => {
+                    fs.utimesSync(path.join(dir, 'next'), 1, 1);
+                    fs.renameSync(path.join(dir, 'next'), compilerPath);
+                }, 200);
+            } else resolve();
+        });
+        t.after(() => { watch.dispose(); clearInterval(alive); });
+        watch.start();
+    });
+    assert.deepEqual(seen, ['neuroc 1', 'neuroc 2']);
 });

@@ -5,6 +5,34 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-192: a traversal of a tensor just moved to the CPU warns about the GPU
+
+- **Status**: open, confirmed
+- **Area**: `neuroc` (`gpu_bodies.rs`)
+- **Severity**: minor. The program is right and the warning is noise
+
+**Minimal repro**
+
+```neuro
+@gpu
+func dbl(a: &Tensor<f32, [4]>) -> Tensor<f32, [4]> { a + a }
+
+func main() -> i32 {
+    val g = Tensor::<f32, [4]>::zeros().to(Device::GPU(0))
+    val f = |x: f32| x + 1.0
+    dbl(&g).to(Device::CPU).map(f).sum() as i32
+}
+```
+
+Expected: no warning, since the receiver is on the host whatever happens. Observed: `warning: this
+traversal's function has no GPU form, so on a device tensor it runs on the host, after copying the
+tensor there`.
+
+**Workaround**: write the closure in the call, or pass a function by name.
+
+**Fix sketch**: the warning looks at the traversal's function alone. Look at its call sites too, and
+stay quiet when every tensor operand of each one is a `.to(Device::CPU)` result.
+
 ## BUG-191: an out-of-memory panic names no source location
 
 - **Status**: open, confirmed

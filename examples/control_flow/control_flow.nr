@@ -42,7 +42,7 @@ func sum_until_break(limit: i32) -> i32 {
     mut i: i32 = 0
     mut acc: i32 = 0
 
-    while true {
+    loop {
         if i == limit {
             break
         }

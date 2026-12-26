@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 const LANGUAGE = 'neuro';
+const STD_SOURCE = /[\\/]compiler[\\/]neuroc[\\/]std[\\/][^\\/]+$/;
 
 // The attribute set the type checker accepts (`IMPLEMENTED_ATTRIBUTES` in
 // compiler/semantic-analysis), plus the module-level `@no_prelude`. An unknown name is a
@@ -28,16 +29,27 @@ function activate(context) {
     const selector = { language: LANGUAGE };
 
     const autoCheck = (doc) => {
+        // The compiler's own library calls reserved `__` builtins that only the driver may use,
+        // so checking one of its files alone reports errors that are not there.
+        if (STD_SOURCE.test(doc.uri.fsPath)) return;
         if (doc.languageId === LANGUAGE && setting('checkOnSave')) checker.check(doc);
     };
     const checkAllOpen = () => vscode.workspace.textDocuments.forEach(autoCheck);
+    const compiler = new CompilerWatch((version) => {
+        checker.source = version;
+        checkAllOpen();
+    });
 
     context.subscriptions.push(
         diagnostics,
+        compiler,
         vscode.workspace.onDidSaveTextDocument(autoCheck),
         vscode.workspace.onDidOpenTextDocument(autoCheck),
         vscode.workspace.onDidCloseTextDocument((doc) => checker.forget(doc.uri)),
-        vscode.workspace.onDidGrantWorkspaceTrust(checkAllOpen),
+        vscode.workspace.onDidGrantWorkspaceTrust(() => compiler.start()),
+        vscode.workspace.onDidChangeConfiguration((change) => {
+            if (change.affectsConfiguration('neuro.compilerPath')) compiler.start();
+        }),
         vscode.commands.registerCommand('neuro.checkFile', () => withActiveFile((doc) => checker.check(doc, true))),
         vscode.commands.registerCommand('neuro.runFile', () => withActiveFile((doc) => runTask('run', doc))),
         vscode.commands.registerCommand('neuro.testFile', () => withActiveFile((doc) => runTask('test', doc))),
@@ -45,7 +57,7 @@ function activate(context) {
         vscode.languages.registerCompletionItemProvider(selector, completionProvider(context), '@'),
         vscode.languages.registerCodeLensProvider(selector, { provideCodeLenses: codeLenses }),
     );
-    checkAllOpen();
+    compiler.start();
 }
 
 function deactivate() {}
@@ -61,7 +73,7 @@ function compilerPath() {
 async function withActiveFile(action) {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== LANGUAGE) {
-        vscode.window.showWarningMessage('Open a Neuro Language Toolkit file first.');
+        vscode.window.showWarningMessage('Open a Neuro file first.');
         return;
     }
     const doc = editor.document;
@@ -73,8 +85,65 @@ async function withActiveFile(action) {
     action(doc);
 }
 
+/** The file `neuro.compilerPath` names, looked up on PATH when it is a bare name. */
+function compilerFile() {
+    const name = compilerPath();
+    if (path.basename(name) !== name) return name;
+    const names = process.platform === 'win32' ? [`${name}.exe`, name] : [name];
+    return (process.env.PATH ?? '')
+        .split(path.delimiter)
+        .flatMap((dir) => names.map((n) => path.join(dir, n)))
+        .find((file) => fs.existsSync(file));
+}
+
+/**
+ * Reports the compiler's version at start and again whenever its binary is replaced. Without
+ * this, errors from an old compiler stay on screen after an upgrade until each file is saved.
+ */
+class CompilerWatch {
+    /** @param {(version: string) => void} onChange */
+    constructor(onChange) {
+        this.onChange = onChange;
+        this.file = undefined;
+        this.listener = (now, before) => {
+            if (now.mtimeMs && now.mtimeMs !== before.mtimeMs) this.report();
+        };
+    }
+
+    start() {
+        this.dispose();
+        if (!vscode.workspace.isTrusted) return;
+        this.file = compilerFile();
+        if (this.file) fs.watchFile(this.file, { interval: 2000, persistent: false }, this.listener);
+        this.report();
+    }
+
+    report() {
+        execFile(compilerPath(), ['--version'], { timeout: 10_000 }, (error, stdout) => {
+            this.onChange(error ? 'neuroc' : stdout.trim());
+        });
+    }
+
+    dispose() {
+        if (this.file) fs.unwatchFile(this.file, this.listener);
+        this.file = undefined;
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Diagnostics
+
+/**
+ * The `main.nr` of the program a directory module's file belongs to. Module paths start at
+ * the program's root directory, so `import model` in `optim/mod.nr` resolves only from there.
+ */
+function programMain(file) {
+    let dir = path.dirname(file);
+    if (!fs.existsSync(path.join(dir, 'mod.nr'))) return undefined;
+    while (fs.existsSync(path.join(dir, 'mod.nr'))) dir = path.dirname(dir);
+    const main = path.join(dir, 'main.nr');
+    return fs.existsSync(main) ? main : undefined;
+}
 
 class Checker {
     /** @param {vscode.DiagnosticCollection} collection */
@@ -85,30 +154,41 @@ class Checker {
         this.reported = new Map();
         this.running = new Map();
         this.warnedMissing = false;
+        this.source = 'neuroc'; // with its version, once known
     }
 
-    /** @param {vscode.TextDocument} doc */
-    check(doc, announce = false) {
+    /**
+     * @param {vscode.TextDocument} doc
+     * @param {string} root the file handed to neuroc: the document, or its program's `main.nr`
+     */
+    check(doc, announce = false, root = doc.uri.fsPath) {
         // An untrusted workspace could point neuro.compilerPath at anything.
         if (!vscode.workspace.isTrusted || doc.uri.scheme !== 'file') return;
         const file = doc.uri.fsPath;
         this.running.get(file)?.kill();
-        const cwd = path.dirname(file);
+        const cwd = path.dirname(root);
         const child = execFile(
             compilerPath(),
-            ['check', path.basename(file)],
+            ['check', path.basename(root)],
             { cwd, timeout: 60_000, maxBuffer: 16 << 20 },
             (error, stdout, stderr) => {
                 if (this.running.get(file) !== child) return; // superseded by a newer run
                 this.running.delete(file);
                 if (error && error.code === 'ENOENT') return this.missingCompiler();
                 if (error && error.killed) return;
-                const found = parseDiagnostics(stderr, cwd);
-                if (error && found.size === 0) {
-                    // A failure with no located diagnostic (a module that cannot be found, a
-                    // crash) still belongs on the file, or the user sees nothing at all.
+                const found = parseDiagnostics(stderr, cwd, this.source);
+                const located = [...found.values()].flat().some((d) => d.severity === vscode.DiagnosticSeverity.Error);
+                if (error && !located) {
                     const message = lastErrorLine(stderr) || `neuroc check exited with code ${error.code}`;
-                    found.set(file, [new vscode.Diagnostic(new vscode.Range(0, 0, 0, 0), message)]);
+                    const main = root === file && message.startsWith('Module error:') && programMain(file);
+                    if (main) return this.check(doc, announce, main);
+                    // A failure with no located error (a module that cannot be found, a crash)
+                    // still belongs on the file, or the user sees at most its warnings.
+                    const failure = new vscode.Diagnostic(
+                        new vscode.Range(0, 0, 0, 0), message, vscode.DiagnosticSeverity.Error,
+                    );
+                    failure.source = this.source;
+                    found.set(root, [...(found.get(root) ?? []), failure]);
                 }
                 this.publish(file, found);
                 if (announce && !error) {
@@ -168,7 +248,7 @@ const CARETS = /^\s*\|\s*?( *)(\^+)\s*$/;
  *
  * @returns {Map<string, vscode.Diagnostic[]>} absolute file path -> its diagnostics
  */
-function parseDiagnostics(text, cwd) {
+function parseDiagnostics(text, cwd, source = 'neuroc') {
     const lines = text.split(/\r?\n/);
     const byFile = new Map();
     let previous = null;
@@ -181,7 +261,7 @@ function parseDiagnostics(text, cwd) {
         const file = path.resolve(cwd, at[1]);
         const line = Number(at[2]) - 1;
         const column = Number(at[3]) - 1;
-        // The caret line is two below the location (gutter, then source line).
+        // Below the location: the gutter, the source line, then the carets.
         const carets = CARETS.exec(lines[i + 4] ?? '');
         const width = carets ? carets[2].length : 1;
         const range = new vscode.Range(line, column, line, column + width);
@@ -198,7 +278,7 @@ function parseDiagnostics(text, cwd) {
             ? vscode.DiagnosticSeverity.Error
             : label === 'note' ? vscode.DiagnosticSeverity.Information : vscode.DiagnosticSeverity.Warning;
         const diagnostic = new vscode.Diagnostic(range, message, severity);
-        diagnostic.source = 'neuroc';
+        diagnostic.source = source;
         if (code) diagnostic.code = code;
         if (!byFile.has(file)) byFile.set(file, []);
         byFile.get(file).push(diagnostic);
@@ -396,4 +476,4 @@ function completionProvider(context) {
     };
 }
 
-module.exports = { activate, deactivate, parseDiagnostics, documentSymbols, completionProvider };
+module.exports = { activate, deactivate, Checker, CompilerWatch, parseDiagnostics, documentSymbols, completionProvider };

@@ -10,11 +10,12 @@ Run `Developer: Reload Window` after a grammar change. Editors that are already 
 
 ## Working on the grammar
 
-The grammar is `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json`, and it has no structural link to the lexer. `compiler/lexical-analysis/tests/tmlanguage_sync.rs` is that link. It checks three things:
+The grammar is `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json`, and it has no structural link to the lexer. `compiler/lexical-analysis/tests/tmlanguage_sync.rs` is that link. It checks four things:
 
 - every keyword the lexer tokenizes appears in the grammar;
 - the grammar's `#keywords` rule lists only words the lexer tokenizes;
-- the declaration rules come before `#keywords` in the top-level `patterns` array, because TextMate resolves a tie between two rules at the same offset by position.
+- the declaration rules come before `#keywords` in the top-level `patterns` array, because TextMate resolves a tie between two rules at the same offset by position;
+- the attribute names completion offers are the ones the type checker accepts.
 
 Run it with `cargo test -p lexical-analysis --test tmlanguage_sync`. The test does not cover string bodies, escapes, interpolation holes, number shapes, `#types` or `#constants`, so change those by hand. To see the scopes the grammar assigns to a file, install `vscode-textmate` and `vscode-oniguruma` outside the repository, then run `node tools/tmlanguage_scopes.mjs <file.nr>` from that directory.
 
@@ -22,11 +23,11 @@ Run it with `cargo test -p lexical-analysis --test tmlanguage_sync`. The test do
 
 `neuro-language-toolkit/extension.js` is plain CommonJS with no dependencies, so there is no build step: open the folder in VS Code and press `F5` to start an Extension Development Host. It has three parts:
 
-- diagnostics, which run `neuroc check` and read its rendered output (`error:` or `warning[...]:`, then ` --> file:line:col`, then the caret line) back into editor diagnostics. A change to that layout in `compiler/neuroc/src/diagnostics.rs` must be matched in `parseDiagnostics`;
+- diagnostics, which run `neuroc check` and read its rendered output (`error:` or `warning[...]:`, then ` --> file:line:col`, then the caret line) back into editor diagnostics. A change to that layout in `compiler/neuroc/src/diagnostics.rs` must be matched in `parseDiagnostics`. The compiler's binary is watched, and replacing it checks the open files again;
 - the outline, a line scanner over declarations and braces that skips strings, chars and nested block comments;
-- completion, which reads its keyword, type and builtin lists from the grammar, so it follows the grammar without edits. Attribute names are a list of their own that mirrors `IMPLEMENTED_ATTRIBUTES` in `semantic-analysis`.
+- completion, which reads its keyword, type and builtin lists from the grammar, so it follows the grammar without edits. Attribute names are a list of their own, and `tmlanguage_sync.rs` fails when it differs from `IMPLEMENTED_ATTRIBUTES` in `semantic-analysis`.
 
-Run `node --test neuro-language-toolkit/test/extension.test.js` after changing the diagnostics parser or the outline. It needs only Node. Package with `npx @vscode/vsce package` from the extension folder.
+Run `node --test neuro-language-toolkit/test/extension.test.js` after changing `extension.js`. It needs only Node, and CI runs it too. Package with `npx @vscode/vsce package` from the extension folder.
 
 ## Other editors
 

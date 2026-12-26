@@ -364,6 +364,12 @@ target/release/neuroc compile program.nr
 
 **Solution**: open the Extensions view, check that **Neuro Language Toolkit** (publisher `NeuroLang`) is installed and enabled, then run `Developer: Reload Window`. See [Editor Support](editor-support.md#vs-code). An editor that was already open does not pick up a new grammar on its own.
 
+### VSCode Reports an Error the Compiler No Longer Has
+
+**Symptoms**: the editor rejects something the changelog says works.
+
+**Solution**: the extension shows what the installed `neuroc` prints, and each diagnostic names that compiler's version. Compare it with `neuroc --version` in a terminal, update the compiler, or point `neuro.compilerPath` at the right one.
+
 ### Git Shows Every File as Modified (Windows)
 
 **Symptoms**: `git status` lists all files as changed after cloning.

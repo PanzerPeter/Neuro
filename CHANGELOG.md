@@ -13,6 +13,21 @@ means.
 
 ---
 
+## [6.9.1] - 2026-12-26
+
+### Added
+
+- The VS Code extension checks open files again when `neuroc` is replaced, and each diagnostic names the
+  compiler version it came from. An error from an outdated compiler used to stay in the editor after an
+  upgrade.
+
+### Fixed
+
+- The VS Code extension reported a module error in a directory module's file that imports from the
+  program's root, and hid an error with no source location when the same check printed a warning.
+
+---
+
 ## [6.9.0] - 2026-12-26
 
 ### Added

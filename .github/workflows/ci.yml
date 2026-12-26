@@ -72,6 +72,9 @@ jobs:
           python-version: "3.11"
       - name: Check docs hygiene
         run: python tools/check_docs_hygiene.py
+      # Node ships with the runner image, and the extension has no dependencies to install.
+      - name: Test the VS Code extension
+        run: node --test neuro-language-toolkit/test/extension.test.js
 
   test:
     name: Test Suite

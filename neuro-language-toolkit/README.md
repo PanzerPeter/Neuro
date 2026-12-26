@@ -1,6 +1,6 @@
-# Neuro for VS Code
+# Neuro Language Toolkit
 
-Editor support for [Neuro](https://github.com/PanzerPeter/Neuro), a compiled language for
+VS Code support for [Neuro](https://github.com/PanzerPeter/Neuro), a compiled language for
 machine learning with tensors, automatic differentiation and GPU kernels in its type system.
 The extension works on `.nr` files.
 
@@ -11,7 +11,8 @@ The extension works on `.nr` files.
   suffixes. A test in the compiler keeps the grammar's keyword list in step with the lexer.
 - **Compiler diagnostics.** Saving or opening a file runs `neuroc check` and puts its errors and
   warnings in the editor and the Problems panel. Errors in imported modules appear in those files.
-  A use-after-move error links to the line where the value was moved.
+  A use-after-move error links to the line where the value was moved. Each diagnostic names the
+  compiler version it came from, and open files are checked again when `neuroc` is replaced.
 - **Outline.** Functions, structs, enums, traits, impl blocks, type aliases, constants and inline
   modules show up in the Outline view, in breadcrumbs, and in Go to Symbol (`Ctrl+Shift+O`).
   Methods appear under their `impl` or `trait`.
@@ -27,9 +28,13 @@ The extension works on `.nr` files.
 ## Requirements
 
 Highlighting, the outline, completion and snippets work on their own. Diagnostics and the run and
-test commands need the `neuroc` compiler: build it from the
-[Neuro repository](https://github.com/PanzerPeter/Neuro#quick-start) and either put it on your
-`PATH` or set `neuro.compilerPath`.
+test commands need the `neuroc` compiler. On x86-64 Linux, download the prebuilt binary; elsewhere, build
+it from source. The
+[installation guide](https://github.com/PanzerPeter/Neuro/blob/main/docs/getting-started/installation.md)
+covers both. Then put `neuroc` on your `PATH` or set `neuro.compilerPath`.
+
+Errors and warnings come from that compiler, not from the extension. If the editor rejects something
+the current Neuro documentation allows, look at the version shown beside the error and update `neuroc`.
 
 ## Commands
 

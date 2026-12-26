@@ -3,6 +3,21 @@
 Changes to the Neuro VS Code extension. Grammar updates that follow a language change are
 listed in the [Neuro changelog](https://github.com/PanzerPeter/Neuro/blob/main/CHANGELOG.md).
 
+## 2.1.0
+
+### Added
+
+- Open files are checked again when the `neuroc` binary is replaced or `neuro.compilerPath` changes, so
+  errors from an older compiler no longer stay on screen after an upgrade.
+- Each diagnostic names the compiler version that reported it, such as `neuroc 6.9.0`.
+
+### Fixed
+
+- A file of a directory module that imports from the program's root (`import model` in `optim/mod.nr`) no
+  longer reports a module error. It is checked through the program's `main.nr`.
+- An error with no source location was dropped when the same check also printed a warning.
+- The compiler's own library sources no longer show errors about reserved builtins.
+
 ## 2.0.2
 
 - `@checkpoint` is suggested after `@`.

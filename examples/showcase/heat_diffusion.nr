@@ -58,6 +58,10 @@ struct Report {
     moved: f32
 }
 
+func magnitude(x: f32) -> f32 {
+    if x < 0.0f32 { -x } else { x }
+}
+
 func main() -> i32 {
     val rate = 0.25f32
     mut start: Tensor<f32, [100]> = Tensor::zeros()
@@ -71,7 +75,6 @@ func main() -> i32 {
     mut a = start.clone().to(Device::GPU(0))
     mut b = Tensor::<f32, [100]>::zeros().to(Device::GPU(0))
     mut last = start.to(Device::GPU(0))
-    val magnitude = |x: f32| if x < 0.0f32 { -x } else { x }
 
     mut reports: Vec<Report> = Vec::new()
     mut step = 0

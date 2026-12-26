@@ -68,7 +68,8 @@ A comment body is raw text: a `*/` inside a string literal within it still count
 `neuro-language-toolkit/syntaxes/neuro.tmLanguage.json` re-describes this lexer for editors, and
 `tests/tmlanguage_sync.rs` is the only link. It checks that every keyword is covered, that the
 grammar invents none, and that declaration rules precede `#keywords` (and `#chars` precedes
-`#lifetimes`): TextMate breaks ties by array position, not match length.
+`#lifetimes`): TextMate breaks ties by array position, not match length. It also holds the
+extension's attribute completion list to `IMPLEMENTED_ATTRIBUTES` in `semantic-analysis`.
 
 String bodies, escapes, holes, numeric shapes, `#types` and `#constants` are not checked and need
 updating by hand. `tools/tmlanguage_scopes.mjs` shows what the grammar produces for a file. It

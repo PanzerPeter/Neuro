@@ -24,6 +24,9 @@
 //! observable at runtime any other way, and a source scan needs no upkeep when a
 //! keyword lands.
 //!
+//! A fourth test holds the extension's attribute completion list to the set the type
+//! checker accepts, for the same reason.
+//!
 //! Scope note: these cover keyword *words* and rule order. Grammar rules with no
 //! one-to-one token counterpart (string bodies, escapes, interpolation holes, number
 //! literal shapes) must still be updated by hand, and the names in `#types` and
@@ -199,6 +202,53 @@ fn textmate_grammar_covers_prelude_and_operator_traits() {
         missing.is_empty(),
         "prelude or operator-trait names absent from {GRAMMAR_PATH}: {missing:?}\nAdd them to \
          the `support.type` or `support.type.trait` pattern."
+    );
+}
+
+/// The quoted names between `open` and the next `]`, in either quote style. Constants
+/// named in the list instead of spelled out are looked up in the same source.
+fn listed_names(source: &str, open: &str) -> Vec<String> {
+    let start = source
+        .find(open)
+        .unwrap_or_else(|| panic!("`{open}` not found"))
+        + open.len();
+    let list = &source[start..];
+    let list = &list[..list.find(']').expect("the list is closed")];
+    let mut names: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let literal = if entry.starts_with(['"', '\'']) {
+                entry
+            } else {
+                source
+                    .split_once(&format!("const {entry}: &str = "))
+                    .and_then(|(_, rest)| rest.split(';').next())
+                    .unwrap_or_else(|| panic!("no `const {entry}` beside the list"))
+            };
+            literal.trim_matches(['"', '\'']).to_string()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Completion after `@` must offer what the type checker accepts. `@no_prelude` is the
+/// one extra: module resolution consumes it before type checking.
+#[test]
+fn extension_attributes_match_the_type_checker() {
+    let checker = read("compiler/semantic-analysis/src/type_checkers/declarations/mod.rs");
+    let mut accepted = listed_names(&checker, "const IMPLEMENTED_ATTRIBUTES: &[&str] = &[");
+    accepted.push("no_prelude".to_string());
+    accepted.sort();
+
+    let extension = read("neuro-language-toolkit/extension.js");
+    assert_eq!(
+        listed_names(&extension, "const ATTRIBUTES = ["),
+        accepted,
+        "`ATTRIBUTES` in neuro-language-toolkit/extension.js differs from the attributes the \
+         type checker accepts"
     );
 }
 
