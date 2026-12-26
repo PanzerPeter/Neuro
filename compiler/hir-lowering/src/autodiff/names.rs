@@ -216,7 +216,7 @@ impl Walk<'_> {
 
     fn axes(&mut self, axes: &mut [HirTensorAxis]) {
         for axis in axes {
-            if let HirTensorAxis::Position(position) = axis {
+            if let HirTensorAxis::Position(position) | HirTensorAxis::Flat(position) = axis {
                 self.expr(position);
             }
         }

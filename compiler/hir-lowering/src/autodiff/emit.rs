@@ -15,11 +15,11 @@ use shared_types::{Literal, Span};
 
 use super::callee;
 use super::sweep::{Kept, Sweep};
-use super::tape::{CLONE_METHOD, Lambda, Leaf};
+use super::tape::{CLONE_METHOD, Lambda, Leaf, Slot, Spot};
 use crate::{LoweringError, is_full_float, is_integer};
 
 /// The prefix of a reverse-pass temporary, distinct from the tape's own entries.
-const TEMP_PREFIX: &str = "__ad_t";
+pub(super) const TEMP_PREFIX: &str = "__ad_t";
 
 /// The steps of a generated stack. The second is the backend's own: it tests nothing.
 pub(super) const STACK_PUSH: &str = "push";
@@ -148,16 +148,115 @@ pub(super) fn copied(leaf: &Leaf, span: Span) -> HirExpr {
     }
 }
 
-/// The zero of `ty`: the placeholder a slot starts from and the adjoint of a value
-/// nothing reached.
+/// The extent of axis `axis` of the tensor `leaf` holds.
+pub(super) fn extent(leaf: &Leaf, axis: usize, span: Span) -> HirExpr {
+    let known = match leaf.value_ty() {
+        HirType::Tensor { shape, .. } => shape.get(axis).copied().flatten(),
+        _ => None,
+    };
+    let kind = match known {
+        Some(extent) => HirExprKind::Literal(Literal::Integer(extent as i128, None)),
+        None => HirExprKind::TensorExtent {
+            tensor: Box::new(operand(leaf, span)),
+            axis,
+        },
+    };
+    HirExpr::new(kind, HirType::U64, span)
+}
+
+/// How many elements the tensor `leaf` holds has.
+pub(super) fn element_count(leaf: &Leaf, span: Span) -> HirExpr {
+    let HirType::Tensor { shape, .. } = leaf.value_ty() else {
+        return HirExpr::new(
+            HirExprKind::Literal(Literal::Integer(1, None)),
+            HirType::U64,
+            span,
+        );
+    };
+    let known: usize = shape.iter().flatten().product();
+    let known = HirExprKind::Literal(Literal::Integer(known as i128, None));
+    let mut count = HirExpr::new(known, HirType::U64, span);
+    for (axis, _) in shape.iter().enumerate().filter(|(_, at)| at.is_none()) {
+        let kind = HirExprKind::Binary {
+            op: BinaryOp::Multiply,
+            left: Box::new(count),
+            right: Box::new(extent(leaf, axis, span)),
+        };
+        count = HirExpr::new(kind, HirType::U64, span);
+    }
+    count
+}
+
+/// A tensor of type `ty` with the constant `value` at every element, whose run-time extents
+/// are those of `like`.
+pub(super) fn filled(ty: &HirType, like: &Leaf, value: HirExpr, span: Span) -> HirExpr {
+    let dims = match ty {
+        HirType::Tensor { shape, .. } => (0..shape.len())
+            .filter(|axis| shape[*axis].is_none())
+            .map(|axis| extent(like, axis, span))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let kind = HirExprKind::TensorFill {
+        value: Box::new(value),
+        dims,
+    };
+    HirExpr::new(kind, ty.clone(), span)
+}
+
+/// The zero of `leaf`'s type and extents: the adjoint of a value nothing reached.
+pub(super) fn zero_like(leaf: &Leaf, span: Span) -> Result<HirExpr, LoweringError> {
+    match leaf.value_ty() {
+        ty @ HirType::Tensor { element, .. } => Ok(filled(ty, leaf, zero(element, span)?, span)),
+        ty => zero(ty, span),
+    }
+}
+
+/// The `&mut` a call is lent of the running sum `name`, a binding of type `ty`: a borrow the
+/// function holds is passed on.
+pub(super) fn lent(name: &str, ty: &HirType, span: Span) -> HirExpr {
+    let read = HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span);
+    if let HirType::Reference { .. } = ty {
+        return read;
+    }
+    let kind = HirExprKind::Reference {
+        operand: Box::new(read),
+        mutable: true,
+    };
+    let ty = HirType::Reference {
+        inner: Box::new(ty.clone()),
+        mutable: true,
+    };
+    HirExpr::new(kind, ty, span)
+}
+
+/// The element of `tensor` at `at`, as a place or a value is written.
+fn element_place(tensor: HirExpr, at: &Spot, span: Span) -> (HirPlace, HirExpr) {
+    let ty = element_type(&tensor.ty).clone();
+    let axes = at.axes(span);
+    let place = HirPlace::TensorIndex {
+        object: Box::new(tensor.clone()),
+        axes: axes.clone(),
+        ty: ty.clone(),
+    };
+    let object = Box::new(tensor);
+    (
+        place,
+        HirExpr::new(HirExprKind::TensorIndex { object, axes }, ty, span),
+    )
+}
+
+/// The zero of `ty` a slot starts from. No path reads it, so a run-time extent is 0.
 pub(super) fn zero(ty: &HirType, span: Span) -> Result<HirExpr, LoweringError> {
     let literal =
         |value: Literal, ty: &HirType| HirExpr::new(HirExprKind::Literal(value), ty.clone(), span);
     let value = match ty {
-        HirType::Tensor { element, .. } => {
+        HirType::Tensor { element, shape, .. } => {
+            let none = HirExprKind::Literal(Literal::Integer(0, None));
+            let none = HirExpr::new(none, HirType::U64, span);
             let kind = HirExprKind::TensorFill {
                 value: Box::new(zero(element, span)?),
-                dims: Vec::new(),
+                dims: vec![none; shape.iter().filter(|extent| extent.is_none()).count()],
             };
             return Ok(HirExpr::new(kind, ty.clone(), span));
         }
@@ -448,14 +547,14 @@ impl Emitter {
         }
     }
 
-    /// `name = name + value`, on the buffer `name` holds when it is a tensor.
+    /// `name = name + value`, on the buffer `name` holds or borrows when it is a tensor.
     pub(super) fn add_into(
         &mut self,
         name: &str,
         ty: &HirType,
         value: &Leaf,
     ) -> Result<(), LoweringError> {
-        if tensor_parts(ty).is_none() {
+        if !matches!(ty.referent(), HirType::Tensor { .. }) {
             let held = Leaf::Var {
                 name: name.to_string(),
                 ty: ty.clone(),
@@ -464,17 +563,78 @@ impl Emitter {
             self.assign(name, ty, operand_owned(&total, self.span));
             return Ok(());
         }
-        self.stmts.push(HirStmt::TensorCompoundAssign {
-            place: HirPlace::Var {
+        let place = match ty {
+            HirType::Reference { inner, .. } => HirPlace::Deref {
+                pointer: Box::new(HirExpr::new(
+                    HirExprKind::Variable(name.to_string()),
+                    ty.clone(),
+                    self.span,
+                )),
+                ty: (**inner).clone(),
+            },
+            _ => HirPlace::Var {
                 name: name.to_string(),
                 ty: ty.clone(),
             },
+        };
+        self.stmts.push(HirStmt::TensorCompoundAssign {
+            place,
             op: BinaryOp::Add,
             value: operand(value, self.span),
-            ty: ty.clone(),
+            ty: ty.referent().clone(),
             span: self.span,
         });
         Ok(())
+    }
+
+    /// Store `value` at `at` in the tensor `name` holds or borrows, or `add` it to the element
+    /// there.
+    pub(super) fn write_element(
+        &mut self,
+        name: &str,
+        ty: &HirType,
+        at: &Spot,
+        value: &Leaf,
+        add: bool,
+    ) {
+        let span = self.span;
+        let tensor = HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span);
+        let (place, held) = element_place(tensor, at, span);
+        let mut value = operand(value, span);
+        if add {
+            let ty = held.ty.clone();
+            value = self.applied(BinaryOp::Add, held, value, ty);
+        }
+        self.stmts.push(HirStmt::Assign { place, value, span });
+    }
+
+    /// A row-major offset known now.
+    pub(super) fn offset(&self, flat: usize) -> Leaf {
+        let kind = HirExprKind::Literal(Literal::Integer(flat as i128, None));
+        Leaf::Const(HirExpr::new(kind, HirType::U64, self.span))
+    }
+
+    /// The element of `tensor` at `at`.
+    pub(super) fn read_element(&mut self, tensor: &Leaf, at: &Spot) -> Leaf {
+        let (_, read) = element_place(operand(tensor, self.span), at, self.span);
+        self.bind(read.kind, read.ty)
+    }
+
+    /// `for at in 0..count { body }`.
+    pub(super) fn for_each(&mut self, at: String, count: HirExpr, body: Vec<HirStmt>) {
+        let zero = HirExprKind::Literal(Literal::Integer(0, None));
+        self.stmts.push(HirStmt::ForRange {
+            label: None,
+            index: None,
+            iterator: at,
+            start: HirExpr::new(zero, HirType::U64, self.span),
+            end: count,
+            inclusive: false,
+            reversed: false,
+            step: None,
+            body,
+            span: self.span,
+        });
     }
 
     /// Declare the empty stack `name` of type `ty`, a `Vec` of tuples.
@@ -570,6 +730,27 @@ impl Emitter {
             self.span,
         );
         self.assign(name, &HirType::I64, next);
+    }
+
+    /// `val slot = first + number as T`: the value of a loop's counter in iteration `number`.
+    pub(super) fn counted(&self, slot: &Slot, first: &Leaf, number: &str) -> HirStmt {
+        let number = HirExprKind::Cast {
+            value: self.counter(number),
+        };
+        let number = HirExpr::new(number, slot.ty.clone(), self.span);
+        let value = self.applied(
+            BinaryOp::Add,
+            operand(first, self.span),
+            number,
+            slot.ty.clone(),
+        );
+        HirStmt::VarDecl {
+            name: slot.name.clone(),
+            ty: slot.ty.clone(),
+            init: Some(value),
+            mutable: false,
+            span: self.span,
+        }
     }
 
     /// `left op right` on two iteration counters, or on one and a constant.
@@ -677,7 +858,7 @@ impl Emitter {
     /// `-operand`. The language has no unary minus on a tensor, so a tensor is scaled by
     /// `-1`, which is exact.
     pub(super) fn negate(&mut self, operand: &Leaf) -> Result<Leaf, LoweringError> {
-        if tensor_parts(operand.ty()).is_some() {
+        if matches!(operand.value_ty(), HirType::Tensor { .. }) {
             let minus_one = self.float(-1.0, element_type(operand.ty()));
             return self.binary(BinaryOp::Multiply, operand, &minus_one);
         }
@@ -695,8 +876,8 @@ impl Emitter {
         self.binary(BinaryOp::Multiply, tensor, &one)
     }
 
-    /// The reverse function `function` called on `inputs`, with a record and the result's
-    /// adjoints `moved` into it.
+    /// The reverse function `function` called on `inputs`, with a record, the result's adjoints
+    /// and the borrows it adds into `moved` into it. One that returns nothing is a statement.
     pub(super) fn call(
         &mut self,
         function: &str,
@@ -705,6 +886,10 @@ impl Emitter {
         ty: HirType,
     ) -> Leaf {
         let call = call(function, inputs, moved, &ty, self.span);
+        if ty == HirType::Void {
+            self.push(HirStmt::Expr(call));
+            return Leaf::Unset;
+        }
         self.bind(call.kind, ty)
     }
 
@@ -715,24 +900,6 @@ impl Emitter {
             index,
         };
         self.bind(kind, ty)
-    }
-
-    /// `receiver.zip(other, f)` of the generated closure `lambda`, a tensor of `receiver`'s
-    /// shape holding `lambda`'s results.
-    pub(super) fn zip(&mut self, receiver: &Leaf, other: &Leaf, lambda: &Lambda) -> Leaf {
-        let mut ty = receiver.value_ty().clone();
-        if let HirType::Tensor { element, .. } = &mut ty {
-            **element = lambda.ret.clone();
-        }
-        let zipped = traversal(
-            HirTensorApply::Zip,
-            receiver,
-            Some(other),
-            lambda,
-            &ty,
-            self.span,
-        );
-        self.bind(zipped.kind, ty)
     }
 
     pub(super) fn sum_all(&mut self, tensor: &Leaf) -> Leaf {
@@ -851,42 +1018,6 @@ impl Emitter {
         self.bind(kind, ty.clone())
     }
 
-    /// A zero tensor of type `ty` holding `value` at `positions`, which may be known only
-    /// at run time: the adjoint of an element read the compiler cannot place.
-    pub(super) fn scatter(
-        &mut self,
-        value: &Leaf,
-        positions: &[Leaf],
-        ty: &HirType,
-    ) -> Result<Leaf, LoweringError> {
-        let (element, _) =
-            tensor_parts(ty).ok_or_else(|| malformed("an element write into a non-tensor"))?;
-        let name = self.fresh();
-        let zero = self.zero(ty)?;
-        self.declare_mut(name.clone(), zero);
-        let axes = positions
-            .iter()
-            .map(|leaf| HirTensorAxis::Position(operand(leaf, self.span)))
-            .collect();
-        self.stmts.push(HirStmt::Assign {
-            place: HirPlace::TensorIndex {
-                object: Box::new(HirExpr::new(
-                    HirExprKind::Variable(name.clone()),
-                    ty.clone(),
-                    self.span,
-                )),
-                axes,
-                ty: element.clone(),
-            },
-            value: operand(value, self.span),
-            span: self.span,
-        });
-        Ok(Leaf::Var {
-            name,
-            ty: ty.clone(),
-        })
-    }
-
     /// A zero tensor of type `ty` holding `value` where a read along `axes` took it from:
     /// the adjoint of a slice at a position known only at run time.
     // ponytail: a whole zero tensor per slice, as PyTorch's `select` backward builds, so a
@@ -979,28 +1110,22 @@ impl Emitter {
         })
     }
 
-    /// A tensor of type `ty` with `value` at every element. The fill node takes a
-    /// constant only, so a computed value is broadcast over a fill of ones instead.
-    pub(super) fn fill(&mut self, value: &Leaf, ty: &HirType) -> Result<Leaf, LoweringError> {
-        if let Leaf::Const(_) = value {
-            let kind = HirExprKind::TensorFill {
-                value: self.read(value),
-                dims: Vec::new(),
-            };
-            return Ok(self.bind(kind, ty.clone()));
+    /// A tensor of `like`'s type and extents with `value` at every element. The fill node takes
+    /// a constant only, so a computed value is broadcast over a fill of ones instead.
+    pub(super) fn fill(&mut self, value: &Leaf, like: &Leaf) -> Result<Leaf, LoweringError> {
+        if let Leaf::Const(value) = value {
+            let filled = filled(like.value_ty(), like, value.clone(), self.span);
+            return Ok(self.bind(filled.kind, filled.ty));
         }
-        let one = self.float(1.0, element_type(ty));
-        let ones = self.fill(&one, ty)?;
+        let one = self.float(1.0, element_type(like.ty()));
+        let ones = self.fill(&one, like)?;
         self.binary(BinaryOp::Multiply, &ones, value)
     }
 
-    pub(super) fn zeros(&mut self, ty: &HirType) -> Leaf {
-        let zero = self.float(0.0, element_type(ty));
-        let kind = HirExprKind::TensorFill {
-            value: self.read(&zero),
-            dims: Vec::new(),
-        };
-        self.bind(kind, ty.clone())
+    /// The adjoint of `leaf`, which nothing reached.
+    pub(super) fn zeros(&mut self, leaf: &Leaf) -> Result<Leaf, LoweringError> {
+        let zero = zero_like(leaf, self.span)?;
+        Ok(self.bind(zero.kind, zero.ty))
     }
 
     pub(super) fn literal(&mut self, elements: &[Leaf], ty: &HirType) -> Leaf {

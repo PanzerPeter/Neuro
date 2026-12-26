@@ -580,6 +580,10 @@ pub enum HirTensorAxis {
     /// run-time extent less `start`. `start` 0 is the whole axis; a whole static axis is
     /// the `Range` covering it instead.
     From { start: usize },
+    /// One element at its row-major offset in the whole tensor, the only entry of its index
+    /// whatever the rank. Only a derivative writes one, for a loop over every element, so the
+    /// offset is in range and no backend checks it.
+    Flat(HirExpr),
 }
 
 /// A run-time extent computed from an operation's operands: one dynamic axis of a

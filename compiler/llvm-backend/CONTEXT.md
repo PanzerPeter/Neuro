@@ -81,6 +81,8 @@ it can reach a GPU.
 `codegen/alias.rs` tags loads and stores with `!tbaa` so loops hoist header reads and vectorize. An
 untagged access costs speed; **a wrong tag costs correctness**. Tag only what is certain. A `Vec`
 element is `Element` only when `MemoryClass::holds_numbers`: a nested `Vec`'s slot is itself a header.
+The `__neuro_device_copy` call in the device arm of an element access is tagged too, since one untagged
+call in a loop makes every header read in it stay there.
 
 ## Target CPU
 `TargetCpu` builds every `TargetMachine`. `X86_CPUS` is generated from LLVM's tables and belongs to the

@@ -708,7 +708,10 @@ fn differentiate(
         for (field, target, ty, span) in targets {
             let value = match adjoints.materialize(em, target, &ty)? {
                 Some(gradient) => gradient,
-                None => em.zeros(&ty),
+                None => em.zeros(&Leaf::Var {
+                    name: target.to_string(),
+                    ty: ty.clone(),
+                })?,
             };
             gradients.push(Gradient {
                 field: field.to_string(),
@@ -984,13 +987,12 @@ fn hessian_vector_product(
     })
 }
 
-/// The refusal of an element read at a position known only at run time under `order: 2`:
-/// its adjoint is an element store, which the second sweep cannot read back.
+/// The refusal of a slice at a position known only at run time under `order: 2`: its adjoint
+/// is a loop of element stores, which the second sweep cannot read back.
 fn run_time_read(function: &str, span: Span) -> LoweringError {
     LoweringError::NotDifferentiable {
         function: function.to_string(),
-        construct: "an element read at a position known only at run time, under `order: 2`"
-            .to_string(),
+        construct: "a slice at a position known only at run time, under `order: 2`".to_string(),
         span,
     }
 }

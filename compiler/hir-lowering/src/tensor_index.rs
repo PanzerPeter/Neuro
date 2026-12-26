@@ -114,7 +114,7 @@ impl Lowerer {
                     kept.push(None);
                     kept_names.push(names.0.get(position).cloned().flatten());
                 }
-                (HirTensorAxis::Position(_), _) => {}
+                (HirTensorAxis::Position(_) | HirTensorAxis::Flat(_), _) => {}
             }
             axes.push(axis);
         }
@@ -233,7 +233,7 @@ pub(crate) fn dynamic_axis_check(
             HirType::Bool,
             span,
         ),
-        HirTensorAxis::From { start: 0 } => return None,
+        HirTensorAxis::From { start: 0 } | HirTensorAxis::Flat(_) => return None,
         HirTensorAxis::From { start } => binary(
             BinaryOp::LessEqual,
             u64_value(*start as u64, span),

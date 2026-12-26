@@ -244,8 +244,9 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
 - **The cost grows with the parameter.** The Hessian of an `n`-element parameter is built one row at a
   time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
   buffer holds `n²` elements.
-- Under `order: 2`, an element or a row of a differentiated tensor read at a position computed at run
-  time (`w[i]` in a loop, or a `for` over `w`) is refused at the read, in the `@grad` function or in any function it calls.
+- Under `order: 2`, a row or another slice of a differentiated tensor taken at a position computed at
+  run time (`w[i]` of a matrix in a loop, or a `for` over its rows) is refused where it is taken, in the
+  `@grad` function or in any function it calls. A single element can be read at any position.
 
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
@@ -489,14 +490,16 @@ an `if` whose arms give different functions, a function reassigned inside a bran
 function-typed parameter of an ordinary function passed on into a `@grad` call whose `.backward()` runs.
 Write the choice as an `if` around two direct calls instead.
 
-`.map` and `.zip` are differentiated as traversals of their own. The reverse pass runs the
-function's derivative once per element, so the tensor can be any size, and a scalar the function
-captures gets the sum of its partials over every element. A `.reduce` is still unrolled, one call
-per element in the order the traversal runs, and so is a `.map` or `.zip` whose function reads a
-tensor the derivative depends on (`w.map(|x| x * w[0])` while differentiating `w`), a struct
-holding a field listed in `wrt:` included. An unrolled
-traversal over more than 1024 elements, or over a tensor with a dynamic axis, is refused. See
-[`examples/tensors/gradient_traversal.nr`](../../examples/tensors/gradient_traversal.nr).
+`.map`, `.zip` and `.reduce` are differentiated as loops over the elements, so the tensor can be any
+size and can have a dynamic axis. The function may read anything a `@grad` body may: a scalar, a
+tensor being differentiated (`w.map(|x| x * w[0])`), a struct holding a field listed in `wrt:`, or
+another function value. What it reads gets the sum of its partials over every element. See
+[`examples/tensors/gradient_traversal.nr`](../../examples/tensors/gradient_traversal.nr) and
+[`examples/tensors/gradient_fold.nr`](../../examples/tensors/gradient_fold.nr).
+
+An operator that joins a tensor with a dynamic axis to a tensor of another shape is refused when
+either is being differentiated, and so is a reduction along an axis of such a tensor. A scalar
+operand, a math method, `.sum()` and `.mean()` work.
 
 Any other construct in a `@grad` body is a compile error that points at it: an assignment to a
 parameter, `&mut` of a local passed to a call or walked by a `for`, a store into a tensor element, a
@@ -515,8 +518,10 @@ arm that ran, and a loop sends it back through exactly the iterations that ran, 
 
 The reverse pass reads values the forward pass computed, and the derivative keeps them. The compiler
 works out which ones: each function called from a `@grad` body gets a generated record of what its
-reverse pass reads, and a loop keeps one such record per iteration. A loop body and a called function
-therefore run once in a first derivative. No operation is recorded, so this is not a gradient tape.
+reverse pass reads, and a loop keeps one such record per iteration. A loop's counter is not kept, and
+neither is an element of a parameter read at it, since the reverse pass can get both again. A loop body
+and a called function therefore run once in a first derivative. No operation is recorded, so this is not
+a gradient tape.
 
 The memory a loop's records take grows with the number of iterations. It is released before the call
 returns. [`@checkpoint`](#less-memory-checkpoint) bounds it.

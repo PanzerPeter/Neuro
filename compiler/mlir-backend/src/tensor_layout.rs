@@ -120,6 +120,8 @@ pub(crate) fn build_slice<'c, 'a>(
                     },
                 }
             }
+            // Only a derivative's element loop has one, which is no tensor operation.
+            HirTensorAxis::Flat(_) => return Ok(None),
             HirTensorAxis::Position(position) => {
                 walked.push(None);
                 let Some(at) =

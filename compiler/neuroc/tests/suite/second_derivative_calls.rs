@@ -152,25 +152,58 @@ func main() -> i32 {{
     );
 }
 
-/// A run-time element read inside a chained callee is refused at the read, as it is in the
-/// `@grad(order: 2)` body itself.
+/// An element read at a run-time position, in a chained callee and in a loop of the body.
+/// `w1^2 + w0^2 w1^2` at `(2, 3)`: 45, gradient `[2 w0 w1^2, 2 w1 + 2 w0^2 w1] = [36, 30]`,
+/// Hessian `[[2 w1^2, 4 w0 w1], [.., 2 + 2 w0^2]] = [[18, 24], [24, 10]]`.
 #[test]
-fn a_run_time_read_in_a_callee_under_order_two_is_reported_at_the_read() {
-    let test = CompileTest::new();
+fn a_run_time_element_read_differentiates_twice() {
     let source = r#"
 func pick(t: &Tensor<f32, [2]>, i: i64) -> f32 { t[i] * t[i] }
 
 @grad(order: 2)
 func loss(w: &mut Tensor<f32, [2]>, i: i64) -> Tensor<f32, []> {
-    Tensor::scalar(pick(w, i))
+    mut product = 1.0f32
+    for k in 0..2 {
+        product = product * w[k] * w[k]
+    }
+    Tensor::scalar(pick(w, i) + product)
+}
+
+func main() -> i32 {
+    mut w: Tensor<f32, [2]> = [2.0, 3.0]
+    val l = loss(&mut w, 1)
+    l.backward()
+    val g = w.grad()
+    val h: &Tensor<f32, [2, 2]> = w.hessian()
+    println("{l.item()} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 0]} {h[1, 1]}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("hessian_run_time_read.nr", source),
+        "45.0 36.0 30.0 18.0 24.0 24.0 10.0\n"
+    );
+}
+
+/// A run-time slice inside a chained callee is refused at the slice.
+#[test]
+fn a_run_time_slice_in_a_callee_under_order_two_is_reported_at_the_slice() {
+    let test = CompileTest::new();
+    let source = r#"
+func pick(t: &Tensor<f32, [2, 2]>, i: i64) -> f32 { t[i, ..].sum() }
+
+@grad(order: 2)
+func loss(w: &mut Tensor<f32, [2, 2]>, i: i64) -> Tensor<f32, []> {
+    val s = pick(w, i)
+    Tensor::scalar(s * s)
 }
 "#;
     let diagnostics = test
-        .check("hessian_run_time_read.nr", source)
-        .expect_err("a run-time read has no second derivative");
+        .check("hessian_run_time_slice.nr", source)
+        .expect_err("a run-time slice has no second derivative");
     assert!(
-        diagnostics.contains("known only at run time"),
+        diagnostics.contains("a slice at a position known only at run time"),
         "{diagnostics}"
     );
-    assert!(diagnostics.contains(":2:50"), "{diagnostics}");
+    assert!(diagnostics.contains(":2:53"), "{diagnostics}");
 }

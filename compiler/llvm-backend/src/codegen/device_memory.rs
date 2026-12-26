@@ -34,6 +34,7 @@ use inkwell::values::{FunctionValue, IntValue, PointerValue};
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 
+use super::alias::MemoryClass;
 use super::context::CodegenContext;
 
 /// The device arena's allocator, in the GPU runtime. Named for the ABI a GPU launcher
@@ -288,12 +289,17 @@ impl<'ctx> CodegenContext<'ctx> {
                 false,
             ),
         );
-        self.builder.build_call(
+        let call = self.builder.build_call(
             copy,
             &[to.into(), from.into(), bytes.into(), index.into()],
             "",
         )?;
-        Ok(())
+        // It moves elements and nothing else. Untagged, the device side of an element access
+        // would make a host loop load the tensor's header again on every iteration.
+        match call.try_as_basic_value().instruction() {
+            Some(copied) => self.tag_access(copied, MemoryClass::Element),
+            None => Ok(()),
+        }
     }
 
     /// A new buffer on GPU `index` holding the `bytes` bytes of elements at `buffer`, which

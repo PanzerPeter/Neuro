@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
     AxisNames, HirCollectionKind, HirExpr, HirExprKind, HirPlace, HirStmt, HirTarget,
-    HirTensorAxis, HirType, MapView,
+    HirTensorApply, HirTensorAxis, HirType, MapView,
 };
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
+use crate::autodiff::emit;
 use crate::extents::{guard, panic_text};
 use crate::iterator_adapters::STEP_NOT_POSITIVE;
 
@@ -20,7 +21,9 @@ use super::leaf::{is_arithmetic, local_root};
 use super::positions::{
     bool_leaf, describe_stmt, integer_leaf, integer_min, is_float_valued, known_bool, stmt_span,
 };
-use super::{ArmBody, ENTRY_PREFIX, ForRange, KERNEL_CALL, Leaf, Linearizer, Loop, Node, Op};
+use super::{
+    ArmBody, ENTRY_PREFIX, ForRange, HIDDEN_PREFIX, KERNEL_CALL, Leaf, Linearizer, Loop, Node, Op,
+};
 
 /// `loop { C; if !t { break }; B }` split into `C`, `t` and `B`. Any other `loop` is `None`.
 pub(super) fn guarded_loop(body: &[HirStmt]) -> Option<(&[HirStmt], &HirExpr, &[HirStmt])> {
@@ -101,6 +104,9 @@ impl<'f> Linearizer<'f> {
                 let leaf = self.leaf(value)?;
                 self.write(&place.to_expr(*span), leaf, *span)
             }
+            HirStmt::Assign { place, value, span } if self.filled(place).is_some() => {
+                self.fill_element(place, value, *span)
+            }
             HirStmt::TensorCompoundAssign {
                 place,
                 op,
@@ -111,6 +117,7 @@ impl<'f> Linearizer<'f> {
                 let target = place.to_expr(*span);
                 let left = self.leaf(&target)?;
                 let right = self.leaf(value)?;
+                self.known_extents([&left, &right], *span)?;
                 let op = Op::Binary {
                     op: *op,
                     left,
@@ -211,6 +218,65 @@ impl<'f> Linearizer<'f> {
     fn is_local(&self, place: &HirPlace, span: Span) -> bool {
         !matches!(place, HirPlace::TensorIndex { .. })
             && local_root(&place.to_expr(span)).is_some_and(|name| self.aliases.contains_key(name))
+    }
+
+    /// The tensor a generated loop fills whose element `place` is: a tape's own, or one of the
+    /// derivative a second pass reads. No source can spell its name, and an element write to any other tensor is refused.
+    fn filled(&self, place: &HirPlace) -> Option<Leaf> {
+        let HirPlace::TensorIndex { object, .. } = place else {
+            return None;
+        };
+        let HirExprKind::Variable(name) = &object.kind else {
+            return None;
+        };
+        let generated = [HIDDEN_PREFIX, ENTRY_PREFIX, emit::TEMP_PREFIX]
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+        self.aliases.get(name).filter(|_| generated).cloned()
+    }
+
+    /// `place = value`, or `place = place + v`, on an element of a tensor a generated loop
+    /// fills.
+    fn fill_element(
+        &mut self,
+        place: &HirPlace,
+        value: &HirExpr,
+        span: Span,
+    ) -> Result<(), LoweringError> {
+        let (
+            Some(object),
+            HirPlace::TensorIndex {
+                object: written,
+                axes,
+                ..
+            },
+        ) = (self.filled(place), place)
+        else {
+            return Err(self.malformed("a filled tensor with no name"));
+        };
+        let (value, add) = match &value.kind {
+            HirExprKind::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } if matches!(&left.kind, HirExprKind::TensorIndex { object, axes: read }
+                if object.kind == written.kind && read == axes) =>
+            {
+                (&**right, true)
+            }
+            _ => (value, false),
+        };
+        let at = self.spot(axes)?;
+        let value = self.leaf(value)?;
+        let ty = object.ty().clone();
+        let op = Op::Write {
+            object,
+            at,
+            value: Box::new(value),
+            add,
+        };
+        let leaf = self.push(&ty, span, op);
+        self.write(written, leaf, span)
     }
 
     /// An expression in statement position, its value dropped.
@@ -711,6 +777,107 @@ impl<'f> Linearizer<'f> {
             &looped,
             span,
         )
+    }
+
+    /// A traversal the reverse pass cannot give one call per element, as the loop over the
+    /// elements it is, in the row-major order the backend walks: `acc = f(acc, x[i])` for a
+    /// `.reduce`, `out[i] = f(x[i])` for a `.map`, `out[i] = f(x[i], y[i])` for a `.zip`.
+    pub(super) fn walk(
+        &mut self,
+        kind: HirTensorApply,
+        callee: Leaf,
+        object: Leaf,
+        operand: Option<Leaf>,
+        expr: &HirExpr,
+    ) -> Result<Leaf, LoweringError> {
+        let span = expr.span;
+        let variable = |name: &str, ty: &HirType| {
+            HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span)
+        };
+        let position = self.hidden();
+        let at = HirTensorAxis::Flat(variable(&position, &HirType::U64));
+        let count = emit::element_count(&object, span);
+        let function = variable(&self.hidden(), callee.ty());
+        let mut args = Vec::with_capacity(2);
+        let (result, elements) = match (kind, operand) {
+            (HirTensorApply::Reduce, Some(init)) => {
+                let result = variable(&self.hidden(), &expr.ty);
+                self.declare_hidden(&result, init);
+                args.push(result.clone());
+                (result, vec![object])
+            }
+            (HirTensorApply::Reduce, None) => {
+                return Err(self.malformed("a `.reduce` with no seed"));
+            }
+            (_, operand) => {
+                let zero = emit::zero(emit::element_type(&expr.ty), span)?;
+                let zero = emit::filled(&expr.ty, &object, zero, span);
+                let filled = self.push(&expr.ty, span, Op::Constant(zero));
+                let result = variable(&self.hidden(), &expr.ty);
+                self.declare_hidden(&result, filled);
+                (result, std::iter::once(object).chain(operand).collect())
+            }
+        };
+        for tensor in elements {
+            let HirType::Tensor { element, .. } = tensor.value_ty().clone() else {
+                return Err(self.malformed("a traversal over a non-tensor"));
+            };
+            let held = variable(&self.hidden(), tensor.ty());
+            self.declare_hidden(&held, tensor);
+            let read = HirExprKind::TensorIndex {
+                object: Box::new(held),
+                axes: vec![at.clone()],
+            };
+            args.push(HirExpr::new(read, *element, span));
+        }
+        let HirType::Function { ret, .. } = callee.ty().clone() else {
+            return Err(self.malformed("a traversal of a value that is no function"));
+        };
+        self.declare_hidden(&function, callee);
+        let call = HirExprKind::Call {
+            callee: Box::new(function),
+            args,
+        };
+        let HirExprKind::Variable(name) = &result.kind else {
+            return Err(self.malformed("a traversal's result has no name"));
+        };
+        let place = match kind {
+            HirTensorApply::Reduce => HirPlace::Var {
+                name: name.clone(),
+                ty: expr.ty.clone(),
+            },
+            _ => HirPlace::TensorIndex {
+                object: Box::new(result.clone()),
+                axes: vec![at],
+                ty: (*ret).clone(),
+            },
+        };
+        let step = HirStmt::Assign {
+            place,
+            value: HirExpr::new(call, *ret, span),
+            span,
+        };
+        self.for_range(
+            ForRange {
+                label: None,
+                index: None,
+                iterator: &position,
+                start: &extent(0, span),
+                end: &count,
+                inclusive: false,
+                reversed: false,
+                step: None,
+            },
+            &[step],
+            span,
+        )?;
+        self.leaf(&result)
+    }
+
+    fn declare_hidden(&mut self, binding: &HirExpr, leaf: Leaf) {
+        if let HirExprKind::Variable(name) = &binding.kind {
+            self.declare(name, leaf);
+        }
     }
 
     /// `for iterator in start..end { body }` as the counted `while` it is. The bounds are

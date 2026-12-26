@@ -57,14 +57,11 @@ pub(super) use positions::is_float_valued;
 /// generated name can shadow a binding the body declared.
 const ENTRY_PREFIX: &str = "__ad_v";
 
+/// The prefix of a binding only the tape reads, which no source can spell.
+const HIDDEN_PREFIX: &str = "#";
+
 /// The tensor method that copies a buffer into a fresh handle, as every backend spells it.
 pub(super) const CLONE_METHOD: &str = "clone";
-
-/// The most elements an unrolled traversal in a `@grad` body may walk: a `.reduce`, or a
-/// `.map` / `.zip` the traversal rule cannot take. Each element is its own inlined call in
-/// the forward replay and the reverse sweep, so the derivative's size grows with the
-/// tensor's.
-const MAX_UNROLLED_ELEMENTS: usize = 1024;
 
 /// What a function value chosen at run time is refused as.
 const RUN_TIME_TARGET: &str =
@@ -137,6 +134,28 @@ impl Leaf {
     }
 }
 
+/// Where one element of a tensor is.
+#[derive(Debug, Clone)]
+pub(super) enum Spot {
+    /// A position per axis, each of which may be known only at run time.
+    Axes(Vec<Leaf>),
+    /// The row-major offset in the whole tensor, in range by construction.
+    Flat(Leaf),
+}
+
+impl Spot {
+    /// The index a read or a write of the element is written with.
+    pub(super) fn axes(&self, span: Span) -> Vec<HirTensorAxis> {
+        match self {
+            Spot::Axes(positions) => positions
+                .iter()
+                .map(|leaf| HirTensorAxis::Position(emit::operand(leaf, span)))
+                .collect(),
+            Spot::Flat(at) => vec![HirTensorAxis::Flat(emit::operand(at, span))],
+        }
+    }
+}
+
 /// The one operation a tape entry performs.
 #[derive(Debug, Clone)]
 pub(super) enum Op {
@@ -156,10 +175,20 @@ pub(super) enum Op {
     },
     /// A tensor built from scalar elements, `Tensor::scalar(v)` among them.
     Literal(Vec<Leaf>),
-    /// One element read, at a position per axis that may be known only at run time.
+    /// One element read.
     Read {
         object: Leaf,
-        positions: Vec<Leaf>,
+        at: Spot,
+    },
+    /// `object` with `value` stored at `at`, or added to the element there. Only a loop over
+    /// every element writes one, into a tensor nothing reads until the loop is done, so the
+    /// replay moves `object` and writes its buffer in place. A store is into an element
+    /// still holding the zero the tensor was filled with.
+    Write {
+        object: Leaf,
+        at: Spot,
+        value: Box<Leaf>,
+        add: bool,
     },
     /// A slice. `sources[r]` is the row-major offset in `object` of the result's element
     /// `r`, or `None` when some position is known only at run time.
@@ -215,16 +244,18 @@ pub(super) struct ChainedCall {
 }
 
 /// A `.map(f)` or `.zip(other, f)` as one traversal calling `forward`, a closure over the
-/// callee's generated forward function. Each of `derivatives` is a closure giving one
-/// input's partial per element, paired with the leaf it is the partial of: the receiver,
-/// `other`, or a scalar capture, whose adjoint sums the partials over every element.
+/// callee's generated forward function. The reverse pass calls the callee's joint function
+/// once per element, for the inputs at `active`: the element of the receiver, that of `other`,
+/// then `captures`, whose adjoints sum over every element.
 #[derive(Debug, Clone)]
 pub(super) struct Traversal {
     pub(super) kind: HirTensorApply,
     pub(super) receiver: Leaf,
     pub(super) other: Option<Leaf>,
     pub(super) forward: Lambda,
-    pub(super) derivatives: Vec<(Lambda, Leaf)>,
+    pub(super) signature: Signature,
+    pub(super) captures: Vec<Leaf>,
+    pub(super) active: Vec<usize>,
 }
 
 /// A closure the derivative generated: the lifted item's name, the tape values it captures,
@@ -728,10 +759,10 @@ impl<'f> Linearizer<'f> {
     }
 
     /// A name for a binding only the tape reads: an exit's flag, a counted loop's counter.
-    /// No source can spell it. A second derivative linearizes a body whose own bindings
+    /// A second derivative linearizes a body whose own bindings
     /// have [`Self::fresh`] names, so one of those could shadow it.
     fn hidden(&mut self) -> String {
-        let name = format!("#{}", self.next);
+        let name = format!("{HIDDEN_PREFIX}{}", self.next);
         self.next += 1;
         name
     }
@@ -749,12 +780,13 @@ impl<'f> Linearizer<'f> {
                 Op::Reduce { receiver, .. } => self.is_active(receiver),
                 Op::Literal(elements) => elements.iter().any(|leaf| self.is_active(leaf)),
                 Op::Read { object, .. } | Op::Slice { object, .. } => self.is_active(object),
+                Op::Write { object, value, .. } => self.is_active(object) || self.is_active(value),
                 Op::ShapeCast { receiver, .. } => self.is_active(receiver),
                 Op::Convert(operand) | Op::Math { operand, .. } => self.is_active(operand),
                 Op::Einsum { operands, .. } => operands.iter().any(|leaf| self.is_active(leaf)),
                 Op::Call(call) => !call.active.is_empty(),
                 Op::Part { of, .. } => self.is_active(of),
-                Op::Traverse(traversal) => !traversal.derivatives.is_empty(),
+                Op::Traverse(traversal) => !traversal.active.is_empty(),
                 Op::Constant(_) => false,
             };
         let name = self.fresh();
@@ -772,6 +804,36 @@ impl<'f> Linearizer<'f> {
             name,
             ty: ty.clone(),
         }
+    }
+
+    /// Refuse an operator on two tensors one of which has a run-time extent, when either has
+    /// an adjoint: how far an operand was stretched is known only at run time.
+    fn known_extents(&self, operands: [&Leaf; 2], span: Span) -> Result<(), LoweringError> {
+        let tensor = |leaf: &Leaf| matches!(leaf.value_ty(), HirType::Tensor { .. });
+        let known = |leaf: &Leaf| tensor_parts(leaf.ty()).is_some();
+        let active = operands.iter().any(|leaf| self.is_active(leaf));
+        if active && operands.iter().all(|l| tensor(l)) && !operands.iter().all(|l| known(l)) {
+            return Err(self.refuse(
+                "an operator joining two shapes, one of them known only at run time",
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The position a scalar tensor index names.
+    fn spot(&mut self, axes: &[HirTensorAxis]) -> Result<Spot, LoweringError> {
+        if let [HirTensorAxis::Flat(at)] = axes {
+            return Ok(Spot::Flat(self.leaf(at)?));
+        }
+        let mut positions = Vec::with_capacity(axes.len());
+        for axis in axes {
+            let HirTensorAxis::Position(position) = axis else {
+                return Err(self.malformed("an element read with a range axis"));
+            };
+            positions.push(self.leaf(position)?);
+        }
+        Ok(Spot::Axes(positions))
     }
 
     /// Bind a declared name, remembering what it shadows so the enclosing scope gets the
@@ -1070,6 +1132,7 @@ impl<'f> Linearizer<'f> {
             {
                 let left = self.leaf(left)?;
                 let right = self.leaf(right)?;
+                self.known_extents([&left, &right], expr.span)?;
                 let op = Op::Binary {
                     op: *op,
                     left,
@@ -1109,6 +1172,15 @@ impl<'f> Linearizer<'f> {
                 axis,
             } if is_float_valued(&expr.ty) => {
                 let receiver = self.leaf(receiver)?;
+                if axis.is_some()
+                    && self.is_active(&receiver)
+                    && tensor_parts(receiver.ty()).is_none()
+                {
+                    return Err(self.refuse(
+                        "a reduction along an axis of a tensor of dynamic shape",
+                        expr.span,
+                    ));
+                }
                 let op = Op::Reduce {
                     receiver,
                     op: *op,
@@ -1124,25 +1196,38 @@ impl<'f> Linearizer<'f> {
                 Ok(self.push(&expr.ty, expr.span, Op::Literal(elements)))
             }
             // A constructor whose dynamic axes read run-time values is not a constant: its
-            // replay would read locals the derivative does not have.
+            // replay would read locals the derivative does not have. The extents of a tensor
+            // are, being a tape value's.
             HirExprKind::TensorFill { value, dims }
-                if dims.is_empty() && matches!(value.kind, HirExprKind::Literal(_)) =>
+                if matches!(value.kind, HirExprKind::Literal(_))
+                    && dims
+                        .iter()
+                        .all(|dim| matches!(dim.kind, HirExprKind::TensorExtent { .. })) =>
             {
-                Ok(self.push(&expr.ty, expr.span, Op::Constant(expr.clone())))
+                let mut read = Vec::with_capacity(dims.len());
+                for dim in dims {
+                    let dim = self.leaf(dim)?;
+                    read.push(emit::operand(&dim, expr.span));
+                }
+                let kind = HirExprKind::TensorFill {
+                    value: value.clone(),
+                    dims: read,
+                };
+                let filled = HirExpr::new(kind, expr.ty.clone(), expr.span);
+                Ok(self.push(&expr.ty, expr.span, Op::Constant(filled)))
+            }
+            HirExprKind::TensorExtent { tensor, axis } => {
+                let tensor = self.leaf(tensor)?;
+                let extent = emit::extent(&tensor, *axis, expr.span);
+                Ok(self.push(&expr.ty, expr.span, Op::Constant(extent)))
             }
             HirExprKind::TensorSquare { dims, .. } if dims.is_empty() => {
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(expr.clone())))
             }
             HirExprKind::TensorIndex { object, axes } if is_scalar(&expr.ty) => {
-                let mut positions = Vec::with_capacity(axes.len());
-                for axis in axes {
-                    let HirTensorAxis::Position(position) = axis else {
-                        return Err(self.malformed("an element read with a range axis"));
-                    };
-                    positions.push(self.leaf(position)?);
-                }
+                let at = self.spot(axes)?;
                 let object = self.leaf(object)?;
-                let op = Op::Read { object, positions };
+                let op = Op::Read { object, at };
                 Ok(self.push(&expr.ty, expr.span, op))
             }
             HirExprKind::TensorIndex { object, axes }
@@ -1255,17 +1340,11 @@ fn is_compared(ty: &HirType) -> bool {
     is_scalar(ty) || *ty.referent() == HirType::String
 }
 
-/// Where the first active element or slice read at a position known only at run time is in
-/// `nodes`. Its adjoint is an element store into a zero tensor, which a second derivative
-/// would have to read back, and a tape has no element store.
+/// Where the first active slice at a position known only at run time is in `nodes`. Its
+/// adjoint is a loop of element stores into a zero tensor, which no second derivative reads
+/// back.
 pub(super) fn run_time_read(nodes: &[Node]) -> Option<Span> {
     nodes.iter().find_map(|node| match node {
-        Node::Entry(Entry {
-            op: Op::Read { object, positions },
-            active: true,
-            span,
-            ..
-        }) if literal_offset(object.value_ty(), positions).is_none() => Some(*span),
         Node::Entry(Entry {
             op: Op::Slice { sources: None, .. },
             active: true,
@@ -1283,7 +1362,10 @@ pub(super) fn run_time_read(nodes: &[Node]) -> Option<Span> {
 
 /// The row-major offset an element read names, when every position is a literal inside
 /// its extent. `None` for a read placed only at run time.
-pub(super) fn literal_offset(object_ty: &HirType, positions: &[Leaf]) -> Option<usize> {
+pub(super) fn literal_offset(object_ty: &HirType, at: &Spot) -> Option<usize> {
+    let Spot::Axes(positions) = at else {
+        return None;
+    };
     let (_, extents) = tensor_parts(object_ty)?;
     if extents.len() != positions.len() {
         return None;

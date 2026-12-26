@@ -13,6 +13,30 @@ means.
 
 ---
 
+## [6.9.0] - 2026-12-26
+
+### Added
+
+- `.reduce` in a `@grad` body works on a tensor of any size, dynamic axes included. It used to be refused
+  above 1024 elements.
+- The function given to `.map` or `.zip` in a `@grad` body may read a tensor being differentiated
+  (`w.map(|x| x * w[0])`), a struct holding a `wrt:` field, or another function value, at any size.
+- `@grad(order: 2)` accepts an element read at a position computed at run time, such as `w[i]` in a loop.
+- A `grad_traversal` benchmark: gradients through all three traversals over a million elements, against
+  C++ and PyTorch.
+
+### Changed
+
+- The reverse pass of a `.map` or `.zip` calls the function's derivative once per element, however many
+  differentiated values it reads. It used to make one pass over the tensor for each of them.
+- Reading an element of a differentiated tensor in a loop adds one number per read to its gradient
+  instead of building a tensor of the parameter's size.
+- A loop in a derivative no longer stores its counter, or an element of a parameter read at it.
+- A loop reading or writing tensor elements loads each tensor's data pointer and device once instead of
+  on every iteration.
+
+---
+
 ## [6.8.0] - 2026-12-26
 
 ### Added

@@ -2639,4 +2639,13 @@ fn element_accesses_are_tagged_only_where_the_slot_holds_numbers() {
             .any(|l| l.contains("store float") && l.contains("!tbaa")),
         "{cells}"
     );
+    // The device side of the same store. Untagged, it would seem to change the tensor's
+    // header, and a host loop would load that again for every element.
+    #[cfg(not(target_os = "windows"))]
+    assert!(
+        cells
+            .lines()
+            .any(|l| l.contains("@__neuro_device_copy(") && l.contains("!tbaa")),
+        "{cells}"
+    );
 }

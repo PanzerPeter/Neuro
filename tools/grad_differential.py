@@ -1146,6 +1146,28 @@ func traversals(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         ),
     ),
     TensorCase(
+        # A fold and a traversal whose functions read the tensor being differentiated, by a
+        # fixed position and through a callee, with the fold's accumulator scaled each step.
+        "traversal_captures",
+        """
+func tc_gain(t: &Tensor<f32, [3]>, x: f32) -> f32 { x * t[2] }
+
+@grad
+func traversal_captures(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val a = w.map(|x: f32| -> f32 { x * x * w[0] + tc_gain(w, x) })
+    return Tensor::scalar(a.reduce(1.0f32, |acc: f32, x: f32| -> f32 { acc * w[1] + x }))
+}
+""",
+        (3,),
+        (1.25, -0.5, 1.5),
+        # b^3 + b^2 f(a) + b f(b) + f(c), with f(x) = a x^2 + c x.
+        lambda a, b, c: (
+            b * b * (3.0 * a * a + c) + b * b * b + c * c,
+            3.0 * b * b + 2.0 * b * (a ** 3 + c * a) + 3.0 * a * b * b + 2.0 * c * b,
+            b * b * a + b * b + 2.0 * a * c + 2.0 * c,
+        ),
+    ),
+    TensorCase(
         # Struct values and methods: an associated function building a struct of tape
         # values, and two methods reading its active tensor field.
         "struct_methods",

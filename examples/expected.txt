@@ -107,6 +107,7 @@ tensors/tensor_math.nr                10
 tensors/gradient_recursion.nr         117
 tensors/gradient_function_value.nr    74
 tensors/gradient_traversal.nr         6
+tensors/gradient_fold.nr              7
 tensors/hessian_recursion.nr          113
 tensors/gradient_methods.nr           18
 tensors/gradient_control_flow.nr      25
@@ -230,6 +231,7 @@ integration/training/ridge_objective.nr             23
 integration/training/robust_fit.nr                  23
 integration/training/room_controller.nr             7
 integration/training/run_journal.nr                 5
+integration/training/sensor_calibration.nr          0
 integration/training/smoothing_fit.nr               7
 integration/training/td_value_fit.nr                9
 

@@ -26,9 +26,9 @@
 //! loops inside it.
 
 use ast_types::BinaryOp;
-use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirPlace, HirStmt, HirType};
 
-use super::{Kept, Reads, Record, Sums, Sweep, settle, stacked};
+use super::{Kept, Reads, Record, Sweep, declared, settle, stacked};
 use crate::LoweringError;
 use crate::autodiff::emit::{self, Emitter};
 use crate::autodiff::rules::Adjoints;
@@ -168,6 +168,14 @@ pub(super) fn read_only(stmts: Vec<HirStmt>, after: &mut [HirStmt]) -> Vec<HirSt
                 kind: HirExprKind::Call { callee, .. },
                 ..
             }) => !matches!(callee.kind, HirExprKind::Variable(_)),
+            // An element of a tensor being filled, which its binding made.
+            HirStmt::Assign {
+                place: HirPlace::TensorIndex { object, .. },
+                ..
+            } => match &object.kind {
+                HirExprKind::Variable(name) => reads.names.contains(name.as_str()),
+                _ => true,
+            },
             _ => true,
         };
         if needed {
@@ -278,16 +286,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
             return Ok(());
         }
         let nodes = &branch.arms[0].nodes;
-        let mut sums = Sums::default();
+        self.enter(declared(nodes).into_iter(), true);
         let reruns = std::mem::replace(&mut self.reruns, true);
         let stacks = std::mem::take(&mut self.stacks);
-        let (mut undone, ()) = em.nested(|em| {
+        let (mut undone, placeholders) = em.nested(|em| {
             let mut inner = Adjoints::default();
             for (out, adjoint) in &seeds {
                 self.seed(em, &mut inner, out, adjoint);
             }
             self.reverse(em, nodes, &mut inner)?;
-            sums.collect(em, &mut inner)
+            inner.export(em, adjoints)
         })?;
         self.reruns = reruns;
         let records = std::mem::replace(&mut self.stacks, stacks);
@@ -314,13 +322,13 @@ impl<'s, 'f> Sweep<'s, 'f> {
         })?;
         stmts.extend(again);
         stmts.extend(undone);
-        sums.declare(em)?;
+        let _ = self.frames.pop();
+        em.stmts.extend(placeholders);
         let block = HirExprKind::Block { stmts };
         em.push(HirStmt::Expr(HirExpr::new(block, HirType::Void, em.span())));
         let _ = self
             .records
             .insert(branch.record.clone(), Record::Checkpoint);
-        sums.hand_back(adjoints);
         Ok(())
     }
 

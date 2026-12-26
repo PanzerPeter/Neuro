@@ -283,6 +283,15 @@ exists. `callee.rs` handles calls.
   first through `Vec.__take_last`, which tests nothing. A path that pushed without popping would read
   another iteration's record. A branch stores an enum with an `Empty` variant, because the LLVM backend
   binds nothing for a `VarDecl` without an initializer.
+- **What a nested reverse pass sends outside its construct is summed in place**, in a binding declared
+  before the outermost construct the target is outside of. A zero tensor per read would make
+  `w.map(|x| x * w[0])` quadratic. A reverse function gets such a sum as a trailing `&mut` parameter,
+  and never one sum for two inputs: the parameters are `noalias`. Under `order: 2` nothing is lent.
+- A `@checkpoint` block sums nothing itself and passes each contribution out as it is. Summing there
+  would change the order of the additions, and so the last bits.
+- A loop counter (`counts`) and an element read from outside every construct at a fixed or counter
+  position (`reads_again`) are worked out again instead of stored. A signed counter qualifies only from
+  a literal start of zero or more: from `-128i8` the iteration number does not fit the type.
 - A borrow is taken again in the reverse pass, not stored. One that a `@no_grad` call returned cannot be
   taken without calling again, so the tensor or string it lends is copied (`lent_by_a_call`).
 - A value a closure captured cannot be renamed to the slot it moved into, since the lifted body reads the
@@ -314,8 +323,11 @@ exists. `callee.rs` handles calls.
 - A function value is a compile-time target (`Leaf::Function`), so pairs are specialized on it. A
   `@grad` function with a function-typed parameter is derived only per call site
   (`grad_specializations`); a `@grad` method's such parameter is never bound.
-- `.map` / `.zip` run through a generated closure. `.reduce`, and a traversal that rule cannot take,
-  is unrolled up to `MAX_UNROLLED_ELEMENTS`.
+- `.map` / `.zip` stay one `TensorApply` forward, and their reverse is one loop with one joint call per
+  element for all active inputs. `.reduce`, and a traversal with a capture no call can pass, is a tape
+  loop over the flat offset (`walk`), so its function runs once.
+- Only those loops write a tensor element (`Op::Write`), into a fill nothing reads until the loop ends.
+  The replay moves the tensor and writes in place, which is wrong for any tensor still read.
 - A call to a `@gpu` or `@kernel` function is refused: its derivative would run on the host.
 
 **Constants.** `.detach()` and a `@no_grad` call are fences (`Op::Constant`). Detach runs on a clone
@@ -329,8 +341,8 @@ and `assemble_hessian` calls it once per element. The first derivative's calls a
 so no record crosses a call and none needs an adjoint type. The tape must be able to read its
 own output back, which is why it accepts `loop { C; if !t { break }; B }`, reads one part of a
 tuple-returning call (`Op::Part`) and has `Push` and `Pop` nodes, each the other's adjoint through an
-adjoint stack (`tape/stacks.rs`). It cannot read an element
-store, so a run-time element or slice read is refused under `order: 2`.
+adjoint stack (`tape/stacks.rs`). It reads an element
+store (`Op::Write`) but not a slice store, so a run-time slice is refused under `order: 2`.
 
 **`.backward()`** never reaches a backend. `lower_stmt_into` pairs it with the `val loss = f(...)` in the
 same block, which becomes the `__rev` call, and writes the gradients where `.backward()` stood. A

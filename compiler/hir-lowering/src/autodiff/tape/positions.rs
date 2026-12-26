@@ -40,11 +40,10 @@ pub(in crate::autodiff) fn is_float_valued(ty: &HirType) -> bool {
 }
 
 /// Whether a slot can hold a value of `ty`: something the derivative function can give a
-/// placeholder to and copy, which is a tensor of literal extents, a string or a scalar.
+/// placeholder to and copy, which is a tensor, a string or a scalar.
 pub(super) fn is_slot_type(ty: &HirType) -> bool {
     match ty {
-        HirType::Tensor { shape, .. } => shape.iter().all(Option::is_some),
-        HirType::String | HirType::Bool | HirType::Char => true,
+        HirType::Tensor { .. } | HirType::String | HirType::Bool | HirType::Char => true,
         other => is_numeric(other),
     }
 }
@@ -85,26 +84,6 @@ pub(super) fn integer_value(leaf: &Leaf) -> Option<i128> {
         }) => Some(*value),
         _ => None,
     }
-}
-
-/// The literal position, one per axis, of the element at row-major offset `flat`.
-pub(super) fn coordinates(mut flat: usize, extents: &[usize], span: Span) -> Vec<Leaf> {
-    let mut positions = vec![0usize; extents.len()];
-    for (position, extent) in positions.iter_mut().zip(extents).rev() {
-        *position = flat % extent;
-        flat /= extent;
-    }
-    positions
-        .into_iter()
-        .map(|position| {
-            let literal = Literal::Integer(position as i128, None);
-            Leaf::Const(HirExpr::new(
-                HirExprKind::Literal(literal),
-                HirType::U64,
-                span,
-            ))
-        })
-        .collect()
 }
 
 /// The least value of an integer type.
@@ -150,7 +129,9 @@ pub(super) fn slice_sources(object_ty: &HirType, axes: &[HirTensorAxis]) -> Opti
                     .ok()
                     .filter(|index| index < extent)?,
             ],
-            HirTensorAxis::Position(_) | HirTensorAxis::From { .. } => return None,
+            HirTensorAxis::Position(_) | HirTensorAxis::From { .. } | HirTensorAxis::Flat(_) => {
+                return None;
+            }
             HirTensorAxis::Range {
                 start,
                 end,

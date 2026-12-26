@@ -16,11 +16,16 @@
 //! Records hold values and no operations. A value is moved into its record, never copied,
 //! unless something still reads it: a loop-carried one is moved out of its slot just before
 //! the slot is given the next. A borrow is taken again rather than kept, except one a
-//! `@no_grad` call returned: that call is not run twice, so what it lent is copied.
+//! `@no_grad` call returned: that call is not run twice, so what it lent is copied. A loop's
+//! counter is its first value plus the iteration's number, and an element of a tensor the
+//! function owns, at such a position or a fixed one, is read again, so neither is stored.
 //!
-//! What a nested reverse pass sends to a value defined outside it leaves through a
-//! running sum, a mutable binding declared before the construct and handed to the
-//! enclosing pass as that value's contribution once the construct is done.
+//! What a nested reverse pass sends to a value defined outside it goes into a running sum, a
+//! mutable binding declared before the outermost construct the value is outside of and handed
+//! to the pass around that one as the value's contribution once it is done. A tensor's is
+//! added in place, a single element to its own place, so reading one weight in a loop costs
+//! one add per iteration and no tensor. A reverse function called there is lent the sum to
+//! add into.
 //!
 //! A tape that is itself a derivative, read for the second one, holds such stacks as
 //! [`Node::Push`] and [`Node::Pop`]. Each is the other's adjoint: undoing a pop pushes the
@@ -33,17 +38,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
     HirCollectionKind, HirEnum, HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirItem,
-    HirMatchArm, HirMatchBinding, HirMatchTest, HirStmt, HirTensorAxis, HirType,
+    HirMatchArm, HirMatchBinding, HirMatchTest, HirStmt, HirType,
 };
+use shared_types::{Literal, Span};
 
 use super::callee::{self, Pair};
 use super::emit::{self, Emitter};
 use super::names::{self, Reads};
 use super::rules::{self, Adjoints};
 use super::tape::{
-    Branch, ChainedCall, Entry, Functions, Leaf, Loop, Node, Op, Slot, Traversal, is_float_valued,
+    Branch, Carried, ChainedCall, Entry, Functions, Leaf, Loop, Node, Op, Slot, Spot, Traversal,
+    is_float_valued,
 };
-use crate::LoweringError;
+use crate::{LoweringError, is_integer};
 use checkpoint::{Clock, Pass};
 
 /// The variants of a branch's record: nothing yet, then one per arm.
@@ -103,13 +110,34 @@ pub(super) struct Sweep<'s, 'f> {
     reruns: bool,
     /// The loops that may have states, by record name.
     segmented: HashSet<String>,
+    /// The constructs being undone, outermost first.
+    frames: Vec<Frame>,
+    /// The slots of the loops being undone that the iteration's number gives back.
+    counters: HashSet<String>,
+    /// The inputs whose adjoint the function adds into a tensor it is lent, each with the
+    /// parameter borrowing it.
+    pub(super) lent: HashMap<String, Running>,
+}
+
+/// A running sum: its binding, and that binding's type, a tensor's borrow for one lent.
+type Running = (String, HirType);
+
+/// A construct being undone: the values its own tapes bind, and the running sum of each
+/// value outside it that no construct around it binds.
+struct Frame {
+    bound: HashSet<String>,
+    /// Whether it is a block run again, which must change no result: it sums nothing itself, so
+    /// that what it sends out is added in the order the same code without it adds.
+    block: bool,
+    sums: BTreeMap<String, (Leaf, String)>,
 }
 
 /// A value bound by a tape at its own level.
-struct Local<'t> {
+struct Local {
     kept: Kept,
-    /// How to take it again, for a borrow.
-    again: Option<&'t HirExpr>,
+    /// How to have it again without keeping it: a borrow, or an element whose tensor and
+    /// position the reverse pass still has.
+    again: Option<HirExpr>,
 }
 
 /// The value each slot is given at the end of an arm or an iteration, and the names moved.
@@ -137,7 +165,65 @@ impl<'s, 'f> Sweep<'s, 'f> {
             clock: None,
             reruns: false,
             segmented: HashSet::new(),
+            frames: Vec::new(),
+            counters: HashSet::new(),
+            lent: HashMap::new(),
         }
+    }
+
+    /// Start undoing a construct whose tapes bind `bound`.
+    fn enter<'n>(&mut self, bound: impl Iterator<Item = &'n str>, block: bool) {
+        self.frames.push(Frame {
+            block,
+            bound: bound.map(str::to_string).collect(),
+            sums: BTreeMap::new(),
+        });
+    }
+
+    /// Declare the running sums of the construct just undone, whose statements are still to be
+    /// emitted, and hand them to the pass around it.
+    fn leave(&mut self, em: &mut Emitter, adjoints: &mut Adjoints) -> Result<(), LoweringError> {
+        let sums = self.frames.pop().map(|frame| frame.sums);
+        for (target, name) in sums.unwrap_or_default().into_values() {
+            let zero = emit::zero_like(&target, em.span())?;
+            em.declare_mut(name.clone(), zero);
+            let ty = target.value_ty().clone();
+            adjoints.add(&target, Leaf::Var { name, ty });
+        }
+        Ok(())
+    }
+
+    /// The running sum a contribution to `target` goes into, `None` for a value of the pass
+    /// being emitted.
+    fn running(&mut self, em: &mut Emitter, target: &Leaf) -> Option<Running> {
+        let name = target.var_name()?;
+        let binds = |frame: &Frame| frame.bound.contains(name);
+        let depth = self.frames.iter().rposition(binds).map_or(0, |at| at + 1);
+        if depth == 0
+            && let Some(lent) = self.lent.get(name)
+        {
+            return Some(lent.clone());
+        }
+        let frame = self.frames.iter_mut().skip(depth).find(|f| !f.block)?;
+        let (_, running) = frame
+            .sums
+            .entry(name.to_string())
+            .or_insert_with(|| (target.clone(), em.fresh()));
+        Some((running.clone(), target.value_ty().clone()))
+    }
+
+    /// Add what `inner` still holds, which is everything sent outside the nested tape, to the
+    /// running sums.
+    fn collect(&mut self, em: &mut Emitter, inner: &mut Adjoints) -> Result<(), LoweringError> {
+        for target in inner.pending() {
+            let Some((name, ty)) = self.running(em, &target) else {
+                return Err(LoweringError::Malformed {
+                    detail: "derivative transform: an adjoint with nowhere to go".to_string(),
+                });
+            };
+            inner.deposit(em, &target, (&name, &ty))?;
+        }
+        Ok(())
     }
 
     /// The declarations of the stacks the reverse pass pushes adjoints onto.
@@ -161,18 +247,18 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let mut reads = Reads::of(reverse);
         let mut kept = Vec::new();
         let mut again = Vec::new();
-        for local in self.locals(nodes).into_iter().rev() {
+        for local in self.locals(em.span(), nodes).into_iter().rev() {
             if !reads.names.contains(&local.kept.name) {
                 continue;
             }
             match local.again {
                 Some(borrow) => {
-                    let borrow = match lent_by_a_call(&local.kept, borrow) {
+                    let borrow = match lent_by_a_call(&local.kept, &borrow) {
                         Some((copy, borrow)) => {
                             kept.push(copy);
                             borrow
                         }
-                        None => borrow.clone(),
+                        None => borrow,
                     };
                     reads.add(&borrow);
                     again.push(HirStmt::VarDecl {
@@ -197,10 +283,30 @@ impl<'s, 'f> Sweep<'s, 'f> {
         kept
     }
 
+    /// Whether the element of `object` at `at` can be read a second time where the constructs
+    /// being undone are, for less than storing it once per iteration costs: the tensor belongs
+    /// to the function, and the position is fixed or counts a loop. A second derivative reads
+    /// the tape back, so it keeps the one read there was.
+    fn reads_again(&self, object: &Leaf, at: &Spot) -> bool {
+        let outside = |name: &str| !self.frames.iter().any(|frame| frame.bound.contains(name));
+        let had = |leaf: &Leaf| match leaf {
+            Leaf::Const(_) => true,
+            Leaf::Var { name, .. } => self.counters.contains(name) || outside(name),
+            _ => false,
+        };
+        !self.split
+            && !self.frames.is_empty()
+            && object.var_name().is_some_and(outside)
+            && match at {
+                Spot::Axes(positions) => positions.iter().all(had),
+                Spot::Flat(at) => had(at),
+            }
+    }
+
     /// Everything `nodes` binds at its own level, in order.
-    fn locals<'t>(&self, nodes: &'t [Node]) -> Vec<Local<'t>> {
+    fn locals(&self, span: Span, nodes: &[Node]) -> Vec<Local> {
         let mut locals = Vec::with_capacity(nodes.len());
-        let mut bind = |name: &str, ty: &HirType, again: Option<&'t HirExpr>| {
+        let mut bind = |name: &str, ty: &HirType, again: Option<HirExpr>| {
             let kept = Kept::new(name, ty);
             locals.push(Local { kept, again });
         };
@@ -208,7 +314,14 @@ impl<'s, 'f> Sweep<'s, 'f> {
             match node {
                 Node::Entry(entry) => {
                     let again = match (&entry.op, &entry.ty) {
-                        (Op::Constant(borrow), HirType::Reference { .. }) => Some(borrow),
+                        (Op::Constant(borrow), HirType::Reference { .. }) => Some(borrow.clone()),
+                        (Op::Read { object, at }, _) if self.reads_again(object, at) => {
+                            let kind = HirExprKind::TensorIndex {
+                                object: Box::new(emit::operand(object, span)),
+                                axes: at.axes(span),
+                            };
+                            Some(HirExpr::new(kind, entry.ty.clone(), span))
+                        }
                         _ => None,
                     };
                     bind(&entry.name, &entry.ty, again);
@@ -271,6 +384,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 }
                 Node::Entry(entry) => match &entry.op {
                     Op::Call(call) => self.forward_call(em, entry, call),
+                    Op::Write {
+                        object,
+                        at,
+                        value,
+                        add,
+                    } => {
+                        let moved = emit::operand_owned(object, em.span());
+                        em.declare_mut(entry.name.clone(), moved);
+                        em.write_element(&entry.name, &entry.ty, at, value, *add);
+                    }
                     _ => {
                         let init = replay(em, entry)?;
                         em.declare(entry.name.clone(), init);
@@ -515,6 +638,10 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     let Some(adjoint) = adjoints.materialize(em, &entry.name, &entry.ty)? else {
                         continue;
                     };
+                    if let Op::Traverse(traversal) = &entry.op {
+                        self.reverse_traversal(em, traversal, &adjoint, adjoints)?;
+                        continue;
+                    }
                     rules::propagate(em, entry, &adjoint, self.active, adjoints)?;
                 }
                 Node::Entry(_) => {}
@@ -562,28 +689,36 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 None => em.zero(ty)?,
             });
         }
-        let types: Vec<HirType> = call
+        let lent = self.lend(em, &call.inputs, &call.active);
+        let lends: Vec<usize> = lent.iter().map(|(index, _)| *index).collect();
+        let returned: Vec<usize> = call
             .active
+            .iter()
+            .copied()
+            .filter(|index| !lends.contains(index))
+            .collect();
+        let types: Vec<HirType> = returned
             .iter()
             .map(|index| call.inputs[*index].value_ty().clone())
             .collect();
-        let ty = match types.as_slice() {
-            [ty] => ty.clone(),
-            _ => HirType::Tuple(types.clone()),
-        };
+        let ty = callee::returned(types.clone());
+        let borrows = lent.into_iter().map(|(_, borrow)| borrow);
         let result = if self.split {
             let mut calls = self.functions.calls.borrow_mut();
-            let reverse = calls.joint(self.root, &call.signature, &call.active, true, span);
+            let wanted = callee::Active {
+                inputs: &call.active,
+                lent: &lends,
+            };
+            let reverse = calls.joint(self.root, &call.signature, wanted, true, span);
             drop(calls);
+            seeded.extend(borrows);
             em.call(&reverse, &call.inputs, seeded, ty)
         } else {
-            let pair = callee::pair(
-                self.functions,
-                self.root,
-                &call.signature,
-                &call.active,
-                span,
-            )?;
+            let wanted = callee::Active {
+                inputs: &call.active,
+                lent: &lends,
+            };
+            let pair = callee::pair(self.functions, self.root, &call.signature, wanted, span)?;
             let inputs: Vec<Leaf> = call
                 .inputs
                 .iter()
@@ -597,18 +732,118 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 moved.push(HirExpr::new(name, ty.clone(), span));
             }
             moved.extend(seeded);
+            moved.extend(borrows);
             let reverse = pair.reverse.clone();
             let _ = self.records.insert(entry.name.clone(), Record::Call(pair));
             em.call(&reverse, &inputs, moved, ty)
         };
-        if let [index] = call.active.as_slice() {
-            adjoints.add(&call.inputs[*index], result);
-            return Ok(());
-        }
-        for (field, (index, ty)) in call.active.iter().zip(types).enumerate() {
-            let contribution = em.tuple_field(&result, field, ty);
+        for (index, contribution) in returned.iter().zip(parts_of(em, &result, types)) {
             adjoints.add(&call.inputs[*index], contribution);
         }
+        Ok(())
+    }
+
+    /// The tensors among `inputs` at `active` whose adjoint a reverse function called here adds
+    /// into its running sum, each with the borrow of that sum. One sum is lent once per call,
+    /// since two `&mut` of it may not overlap, and none under `split`, where a second
+    /// derivative reads the call back.
+    fn lend(
+        &mut self,
+        em: &mut Emitter,
+        inputs: &[Leaf],
+        active: &[usize],
+    ) -> Vec<(usize, HirExpr)> {
+        let mut lent: Vec<(usize, HirExpr)> = Vec::new();
+        for index in active {
+            let input = &inputs[*index];
+            if self.split || !matches!(input.value_ty(), HirType::Tensor { .. }) {
+                continue;
+            }
+            let Some((name, ty)) = self.running(em, input) else {
+                continue;
+            };
+            let borrow = emit::lent(&name, &ty, em.span());
+            if !lent.iter().any(|(_, other)| *other == borrow) {
+                lent.push((*index, borrow));
+            }
+        }
+        lent
+    }
+
+    /// A `.map` or `.zip` undone: one loop over the elements, each calling the function's joint
+    /// function once for the partials of every active input. An element's is added at its
+    /// position, a capture's to the sum over the elements.
+    fn reverse_traversal(
+        &mut self,
+        em: &mut Emitter,
+        traversal: &Traversal,
+        adjoint: &Leaf,
+        adjoints: &mut Adjoints,
+    ) -> Result<(), LoweringError> {
+        let span = em.span();
+        let tensors: Vec<&Leaf> = std::iter::once(&traversal.receiver)
+            .chain(&traversal.other)
+            .collect();
+        let position = em.fresh();
+        let at = Spot::Flat(Leaf::Var {
+            name: position.clone(),
+            ty: HirType::U64,
+        });
+        // The loop binds nothing a contribution could go to.
+        self.enter(std::iter::empty(), false);
+        let (body, ()) = em.nested(|em| {
+            let elements = tensors.iter().map(|tensor| em.read_element(tensor, &at));
+            let mut inputs: Vec<Leaf> = elements.collect();
+            inputs.extend(traversal.captures.iter().cloned());
+            let captures: Vec<usize> = traversal
+                .active
+                .iter()
+                .copied()
+                .filter(|index| *index >= tensors.len())
+                .collect();
+            let lent = self.lend(em, &inputs, &captures);
+            let lends: Vec<usize> = lent.iter().map(|(index, _)| *index).collect();
+            let returned: Vec<usize> = traversal
+                .active
+                .iter()
+                .copied()
+                .filter(|index| !lends.contains(index))
+                .collect();
+            let types: Vec<HirType> = returned
+                .iter()
+                .map(|index| inputs[*index].value_ty().clone())
+                .collect();
+            let wanted = callee::Active {
+                inputs: &traversal.active,
+                lent: &lends,
+            };
+            let mut calls = self.functions.calls.borrow_mut();
+            let joint = calls.joint(self.root, &traversal.signature, wanted, self.split, span);
+            drop(calls);
+            let seed = em.read_element(adjoint, &at);
+            let mut moved = vec![emit::operand_owned(&seed, span)];
+            moved.extend(lent.into_iter().map(|(_, borrow)| borrow));
+            let result = em.call(&joint, &inputs, moved, callee::returned(types.clone()));
+            for (index, partial) in returned.iter().zip(parts_of(em, &result, types)) {
+                let target = tensors.get(*index).copied().unwrap_or(&inputs[*index]);
+                let Some((name, ty)) = self.running(em, target) else {
+                    return Err(LoweringError::Malformed {
+                        detail: "derivative transform: a partial with nowhere to go".to_string(),
+                    });
+                };
+                match *index < tensors.len() {
+                    true => em.write_element(&name, &ty, &at, &partial, true),
+                    false => em.add_into(&name, &ty, &partial)?,
+                }
+            }
+            Ok(())
+        })?;
+        self.leave(em, adjoints)?;
+        em.for_each(
+            position,
+            emit::element_count(&traversal.receiver, span),
+            body,
+        );
         Ok(())
     }
 
@@ -706,7 +941,8 @@ impl<'s, 'f> Sweep<'s, 'f> {
             return Ok(());
         }
         let span = em.span();
-        let mut sums = Sums::default();
+        let arms = branch.arms.iter();
+        self.enter(arms.flat_map(|arm| declared(&arm.nodes)), false);
         let mut blocks = Vec::with_capacity(branch.arms.len());
         let mut kept: [Vec<Kept>; 2] = Default::default();
         for (arm, kept) in branch.arms.iter().zip(&mut kept) {
@@ -716,7 +952,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     self.seed(em, &mut inner, &arm.outs[*index], adjoint);
                 }
                 self.reverse(em, &arm.nodes, &mut inner)?;
-                sums.collect(em, &mut inner)
+                self.collect(em, &mut inner)
             })?;
             // A value the arm leaves in a slot is read there instead of being kept twice.
             let reads = Reads::of(&mut block);
@@ -735,11 +971,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
             *kept = self.kept(em, &arm.nodes, &[], &mut block);
             blocks.push(block);
         }
-        sums.declare(em)?;
+        self.leave(em, adjoints)?;
         if kept.iter().all(Vec::is_empty) {
-            push_if(em, &branch.condition, blocks, branch.span)?;
-            sums.hand_back(adjoints);
-            return Ok(());
+            return push_if(em, &branch.condition, blocks, branch.span);
         }
         let name = self.functions.calls.borrow_mut().arms(|name| {
             let variant = |name: &str, kept: &[Kept]| HirEnumVariant {
@@ -792,7 +1026,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let _ = self
             .records
             .insert(branch.record.clone(), Record::Branch(name, kept));
-        sums.hand_back(adjoints);
         Ok(())
     }
 
@@ -819,7 +1052,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         for (index, adjoint) in after {
             let init = match adjoint {
                 Some(adjoint) => emit::operand_owned(&adjoint, span),
-                None => em.zero(&looped.carried[index].slot.ty)?,
+                None => emit::zero_like(&looped.carried[index].slot.leaf(), span)?,
             };
             let name = em.fresh();
             em.declare_mut(name.clone(), init);
@@ -833,7 +1066,17 @@ impl<'s, 'f> Sweep<'s, 'f> {
             span,
         );
         em.declare_mut(countdown.clone(), remaining);
-        let mut sums = Sums::default();
+        let counters: Vec<&Carried> = looped
+            .carried
+            .iter()
+            .zip(&looped.outs)
+            .filter(|(carried, out)| counts(carried, out, &looped.body))
+            .map(|(carried, _)| carried)
+            .collect();
+        self.counters
+            .extend(counters.iter().map(|c| c.slot.name.clone()));
+        let slots = looped.carried.iter().map(|c| c.slot.name.as_str());
+        self.enter(slots.chain(declared(&looped.body)), false);
         let (mut body, ()) = em.nested(|em| {
             let mut inner = Adjoints::default();
             for (index, name) in &running {
@@ -848,11 +1091,11 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 let slot = &looped.carried[*index].slot;
                 let before = match inner.materialize(em, &slot.name, &slot.ty)? {
                     Some(adjoint) => emit::operand_owned(&adjoint, span),
-                    None => em.zero(&slot.ty)?,
+                    None => emit::zero_like(&slot.leaf(), span)?,
                 };
                 em.assign(name, &slot.ty, before);
             }
-            sums.collect(em, &mut inner)
+            self.collect(em, &mut inner)
         })?;
 
         // A tensor an iteration leaves in a slot is what the next one starts with, so it is
@@ -886,9 +1129,17 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let slots: Vec<Kept> = looped
             .carried
             .iter()
+            .filter(|carried| !self.counters.contains(&carried.slot.name))
             .map(|carried| Kept::new(&carried.slot.name, &carried.slot.ty))
             .collect();
         let kept = self.kept(em, &looped.body, &slots, &mut body);
+        let reads = Reads::of(&mut body);
+        for carried in counters {
+            let slot = &carried.slot;
+            if reads.names.contains(&slot.name) {
+                body.insert(0, em.counted(slot, &carried.entry, &countdown));
+            }
+        }
         let _ = self
             .records
             .insert(looped.record.clone(), Record::Loop(kept.clone()));
@@ -914,7 +1165,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             Ok(())
         })?;
         undone.extend(body);
-        sums.declare(em)?;
+        self.leave(em, adjoints)?;
         em.push(HirStmt::While {
             label: None,
             condition: em.compare(BinaryOp::Greater, &countdown, None),
@@ -935,9 +1186,33 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 adjoints.add(&carried.entry, adjoint);
             }
         }
-        sums.hand_back(adjoints);
         Ok(())
     }
+}
+
+/// Whether `carried`, given `out` by `body`, is its first value plus the iteration's number.
+/// A signed counter that starts below zero can be further from its start than its type
+/// reaches, so only one that starts at a literal it cannot be is recognised.
+fn counts(carried: &Carried, out: &Leaf, body: &[Node]) -> bool {
+    let from = |leaf: &Leaf| match leaf {
+        Leaf::Const(expr) => match &expr.kind {
+            HirExprKind::Literal(Literal::Integer(value, _)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    };
+    let ty = &carried.slot.ty;
+    let unsigned = matches!(ty, HirType::U8 | HirType::U16 | HirType::U32 | HirType::U64);
+    (unsigned || (is_integer(ty) && from(&carried.entry).is_some_and(|value| value >= 0)))
+        && body.iter().any(|node| match node {
+            Node::Entry(entry) => {
+                out.var_name() == Some(entry.name.as_str())
+                    && matches!(&entry.op, Op::Binary { op: BinaryOp::Add, left, right }
+                        if left.var_name() == Some(carried.slot.name.as_str())
+                            && from(right) == Some(1))
+            }
+            _ => false,
+        })
 }
 
 /// For a borrow a `@no_grad` call returned, which runs once: a copy of the tensor or string
@@ -1094,7 +1369,7 @@ fn push_if(
     em: &mut Emitter,
     condition: &Leaf,
     blocks: Vec<Vec<HirStmt>>,
-    span: shared_types::Span,
+    span: Span,
 ) -> Result<(), LoweringError> {
     let Ok([then_block, else_block]) = <[Vec<HirStmt>; 2]>::try_from(blocks) else {
         return Err(LoweringError::Malformed {
@@ -1136,12 +1411,9 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
                 .map(|leaf| emit::operand(leaf, span))
                 .collect(),
         },
-        Op::Read { object, positions } => HirExprKind::TensorIndex {
+        Op::Read { object, at } => HirExprKind::TensorIndex {
             object: read(object),
-            axes: positions
-                .iter()
-                .map(|leaf| HirTensorAxis::Position(emit::operand(leaf, span)))
-                .collect(),
+            axes: at.axes(span),
         },
         Op::Slice { object, axes, .. } => HirExprKind::TensorIndex {
             object: read(object),
@@ -1185,9 +1457,10 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
             object: Box::new(emit::operand_owned(of, span)),
             index: *index,
         },
-        Op::Call(_) => {
+        Op::Call(_) | Op::Write { .. } => {
             return Err(LoweringError::Malformed {
-                detail: "derivative transform: a call replayed without its record".to_string(),
+                detail: "derivative transform: a call or an element write replayed as a value"
+                    .to_string(),
             });
         }
         Op::Traverse(traversal) => {
@@ -1207,46 +1480,14 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
     Ok(HirExpr::new(kind, entry.ty.clone(), entry.span))
 }
 
-/// The running sums a nested reverse pass accumulates into, one per value outside it
-/// that it sends a contribution to, keyed by that value's name.
-#[derive(Default)]
-struct Sums {
-    by_target: BTreeMap<String, (String, HirType)>,
-}
-
-impl Sums {
-    /// Add what `inner` still holds, which is everything sent outside the nested tape,
-    /// to the running sums.
-    fn collect(&mut self, em: &mut Emitter, inner: &mut Adjoints) -> Result<(), LoweringError> {
-        for (target, ty) in inner.pending() {
-            let Some(contribution) = inner.materialize(em, &target, &ty)? else {
-                continue;
-            };
-            let (name, ty) = self
-                .by_target
-                .entry(target)
-                .or_insert_with(|| (em.fresh(), ty))
-                .clone();
-            em.add_into(&name, &ty, &contribution)?;
-        }
-        Ok(())
+/// Each value a reverse function returned, whose types are `types`.
+fn parts_of(em: &mut Emitter, result: &Leaf, types: Vec<HirType>) -> Vec<Leaf> {
+    if types.len() == 1 {
+        return vec![result.clone()];
     }
-
-    fn declare(&self, em: &mut Emitter) -> Result<(), LoweringError> {
-        for (name, ty) in self.by_target.values() {
-            let zero = em.zero(ty)?;
-            em.declare_mut(name.clone(), zero);
-        }
-        Ok(())
-    }
-
-    fn hand_back(self, adjoints: &mut Adjoints) {
-        for (target, (name, ty)) in self.by_target {
-            let target = Leaf::Var {
-                name: target,
-                ty: ty.clone(),
-            };
-            adjoints.add(&target, Leaf::Var { name, ty });
-        }
-    }
+    types
+        .into_iter()
+        .enumerate()
+        .map(|(index, ty)| em.tuple_field(result, index, ty))
+        .collect()
 }

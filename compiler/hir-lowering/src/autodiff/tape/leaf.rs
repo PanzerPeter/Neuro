@@ -11,7 +11,10 @@ use crate::extents::panic_text;
 use crate::{LoweringError, is_numeric};
 
 use super::positions::{describe_expr, integer_leaf, is_scalar, literal_index, literal_position};
-use super::{CLONE_METHOD, Leaf, Linearizer, MAX_UNROLLED_ELEMENTS, Op, Slot};
+use super::{CLONE_METHOD, Leaf, Linearizer, Op, Slot};
+
+/// The most elements of an array the body may change: each is a tape value of its own.
+const MAX_ARRAY_PARTS: usize = 1024;
 
 /// The part of a built enum value holding its variant's tag.
 pub(super) const TAG_PART: &str = "tag";
@@ -364,10 +367,9 @@ impl<'f> Linearizer<'f> {
                 }
             }
             HirType::Array { element, size } => {
-                if *size > MAX_UNROLLED_ELEMENTS {
-                    let construct = format!(
-                        "a change to an array of more than {MAX_UNROLLED_ELEMENTS} elements"
-                    );
+                if *size > MAX_ARRAY_PARTS {
+                    let construct =
+                        format!("a change to an array of more than {MAX_ARRAY_PARTS} elements");
                     return Err(self.refuse(&construct, span));
                 }
                 for index in 0..*size {

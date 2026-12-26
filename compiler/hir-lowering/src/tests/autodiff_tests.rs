@@ -246,6 +246,33 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     assert_eq!(records, 1, "only `curved` has something to keep");
 }
 
+/// A loop keeps the accumulator and nothing else: the counter is the iteration's number, and
+/// an element at the counter or at a fixed position is read again from the parameter.
+#[test]
+fn a_loop_keeps_no_counter_and_no_element_it_can_read_again() {
+    let folds = [
+        "for i in 0..3 { a = a * w[i] + w[1] }",
+        "a = w.reduce(1.0f32, |acc: f32, x: f32| -> f32 { acc * x + w[1] })",
+    ];
+    for fold in folds {
+        let program = lower(&format!(
+            "@grad\nfunc loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {{\n    \
+             mut a = 1.0f32\n    {fold}\n    Tensor::scalar(a)\n}}\n"
+        ));
+        let records: Vec<HirType> = all_stmts(&item_function(&program, "__loss__rev").body)
+            .into_iter()
+            .filter_map(|stmt| match stmt {
+                HirStmt::VarDecl {
+                    ty: HirType::Collection { args, .. },
+                    ..
+                } => args.first().cloned(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records, [HirType::Tuple(vec![HirType::F32])], "{fold}");
+    }
+}
+
 /// Under `order: 2` a call with two active inputs is one reverse call returning both
 /// adjoints, not one sweep per input.
 #[test]
@@ -814,13 +841,11 @@ impl Named {
 }
 
 /// Whether any binding of `body` is initialized by a call other than a generated callee
-/// function, or by a traversal: what chaining or inlining a function value and unrolling a
-/// traversal must leave none of.
+/// function: what chaining or inlining a function value must leave none of.
 fn runs_a_function_value(body: &[HirStmt]) -> bool {
     all_stmts(body).into_iter().any(|stmt| {
         matches!(stmt, HirStmt::VarDecl { init: Some(init), .. }
-            if (calls_in(init) && chained_calls(std::slice::from_ref(stmt)).is_empty())
-                || matches!(init.kind, HirExprKind::TensorApply { .. }))
+            if calls_in(init) && chained_calls(std::slice::from_ref(stmt)).is_empty())
     })
 }
 
@@ -849,32 +874,33 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     );
 }
 
-/// A `.map` and a `.zip` stay one traversal each, of a generated closure, in the forward
-/// replay and in the reverse pass; the `.reduce` is unrolled.
+/// A `.map` and a `.zip` stay one traversal each in the forward pass, and are one loop in the
+/// reverse pass calling the function's joint function once per element, however many inputs
+/// it has. A `.reduce` is a loop in both, so its size in elements shows nowhere.
 #[test]
-fn a_map_and_a_zip_are_one_traversal_and_a_reduce_is_unrolled() {
+fn a_traversal_is_undone_by_one_call_per_element() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
-    val squares = w.map(|x: f32| -> f32 { x * x })
-    val products = w.zip(squares, |a: f32, b: f32| -> f32 { a * b })
+func loss(w: &mut Tensor<f32, [40, 40]>, k: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val squares = w.map(|x: f32| -> f32 { x * x * k[0] })
+    val products = w.zip(squares, |a: f32, b: f32| -> f32 { a * b * k[1] })
     return Tensor::scalar(products.reduce(0.0f32, |acc: f32, x: f32| -> f32 { acc + x }))
 }
 "#,
     );
     let reverse = item_function(&program, "__loss__rev");
-    assert!(!runs_a_function_value(&reverse.body));
     let rendered = format!("{:?}", reverse.body);
-    // Forward: one map, one zip. Reverse: the map's input partial, and the zip's two.
     let traversals = rendered.matches("Closure { name: \"__ad_lambda").count();
-    assert_eq!(traversals, 5, "{rendered}");
-    let lambdas = program
-        .items
+    assert_eq!(traversals, 2, "{rendered}");
+    let joint = rendered.matches("Variable(\"__ad_joint").count();
+    assert_eq!(joint, 2, "{rendered}");
+    let counted = reverse
+        .body
         .iter()
-        .filter(|item| matches!(item, HirItem::Closure(c) if c.name.starts_with("__ad_lambda")))
+        .filter(|stmt| matches!(stmt, HirStmt::ForRange { .. }))
         .count();
-    assert_eq!(lambdas, 5);
+    assert_eq!(counted, 2, "{rendered}");
 }
 
 #[test]
@@ -891,19 +917,6 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 "#,
         "if w[0] > 1.0",
-    );
-}
-
-#[test]
-fn a_traversal_past_the_unrolling_limit_is_refused() {
-    refusal_at(
-        r#"
-@grad
-func loss(w: &mut Tensor<f32, [40, 40]>) -> Tensor<f32, []> {
-    return Tensor::scalar(w.reduce(0.0f32, |acc: f32, x: f32| -> f32 { acc + x }))
-}
-"#,
-        "w.reduce",
     );
 }
 
@@ -1275,23 +1288,23 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     );
 }
 
-/// The adjoint of an element read at a run-time position is an element store, which the
-/// second sweep would have to read back; it is refused at the read.
+/// The adjoint of a slice at a run-time position is a loop of element stores, which the
+/// second sweep would have to read back; it is refused at the slice.
 #[test]
-fn a_run_time_element_read_is_refused_under_order_two() {
+fn a_run_time_slice_is_refused_under_order_two() {
     refusal_at(
         r#"
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &mut Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in 0..3 {
-        val x = w[i]
-        s = s + x * x
+        val x = w[i, ..]
+        s = s + (&x * &x).sum()
     }
     return Tensor::scalar(s)
 }
 "#,
-        "w[i]",
+        "w[i, ..]",
     );
 }
 

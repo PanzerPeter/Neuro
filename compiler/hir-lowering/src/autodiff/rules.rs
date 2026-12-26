@@ -7,19 +7,21 @@
 use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirMathOp, HirReduceOp, HirTensorApply, HirType};
+use neuro_hir::{HirMathOp, HirReduceOp, HirStmt, HirType};
 
-use super::emit::{Emitter, element_type, tensor_parts, tensor_type};
-use super::tape::{Entry, Leaf, Op, Traversal, literal_offset};
+use super::emit::{self, Emitter, element_type, tensor_parts, tensor_type};
+use super::tape::{Entry, Leaf, Op, Spot, literal_offset};
 use crate::LoweringError;
 
 #[derive(Default)]
 pub(super) struct Adjoints {
     whole: HashMap<String, Vec<Leaf>>,
-    /// The value type of every target that has received a contribution.
-    types: HashMap<String, HirType>,
+    /// Every target that has received a contribution.
+    targets: HashMap<String, Leaf>,
     /// Contributions to single elements of a tensor, from element reads, by offset.
     elements: HashMap<String, Vec<(usize, Leaf)>>,
+    /// The same at positions known only at run time.
+    placed: HashMap<String, Vec<(Spot, Leaf)>>,
     /// How many values each contribution was handed to. An add passes its own adjoint
     /// through to both operands, and a tensor given to two owners must be copied before
     /// either can consume it.
@@ -60,24 +62,114 @@ impl Adjoints {
     fn note(&mut self, target: &Leaf) {
         if let Some(name) = target.var_name() {
             let _ = self
-                .types
+                .targets
                 .entry(name.to_string())
-                .or_insert_with(|| target.value_ty().clone());
+                .or_insert_with(|| target.clone());
         }
     }
 
-    /// Every target still holding a contribution, with its value type, in name order.
-    /// After a nested sweep these are exactly the values defined outside it.
-    pub(super) fn pending(&self) -> Vec<(String, HirType)> {
-        let mut pending: Vec<(String, HirType)> = self
+    /// Every target still holding a contribution, in name order. After a nested sweep these
+    /// are exactly the values defined outside it.
+    pub(super) fn pending(&self) -> Vec<Leaf> {
+        let mut names: Vec<&String> = self
             .whole
             .keys()
             .chain(self.elements.keys())
-            .filter_map(|name| Some((name.clone(), self.types.get(name)?.clone())))
+            .chain(self.placed.keys())
             .collect();
-        pending.sort_by(|a, b| a.0.cmp(&b.0));
-        pending.dedup_by(|a, b| a.0 == b.0);
-        pending
+        names.sort();
+        names.dedup();
+        names
+            .into_iter()
+            .filter_map(|name| self.targets.get(name).cloned())
+            .collect()
+    }
+
+    /// Add everything `target` has received to the running sum `into`, a binding of type `ty`.
+    /// An element goes to its own place, so a read costs one add whatever the tensor's size.
+    pub(super) fn deposit(
+        &mut self,
+        em: &mut Emitter,
+        target: &Leaf,
+        (into, ty): (&str, &HirType),
+    ) -> Result<(), LoweringError> {
+        let Some(name) = target.var_name() else {
+            return Ok(());
+        };
+        for (at, value) in self.single_elements(em, name) {
+            em.write_element(into, ty, &at, &value, true);
+        }
+        match self.materialize(em, name, target.value_ty())? {
+            Some(contribution) => em.add_into(into, ty, &contribution),
+            None => Ok(()),
+        }
+    }
+
+    /// Hand everything still held, at the end of a block, to the pass around it, each
+    /// contribution as it is. Gives the declarations, to stand before the block, of the
+    /// bindings that carry them out.
+    pub(super) fn export(
+        &mut self,
+        em: &mut Emitter,
+        outer: &mut Adjoints,
+    ) -> Result<Vec<HirStmt>, LoweringError> {
+        let mut declared = Vec::new();
+        let mut carry = |em: &mut Emitter, value: &Leaf, like: &Leaf| {
+            if !matches!(value, Leaf::Var { .. }) {
+                return Ok(value.clone());
+            }
+            let name = em.fresh();
+            let zero = emit::zero_like(like, em.span())?;
+            let ty = zero.ty.clone();
+            let (made, ()) = em.nested(|em| {
+                em.declare_mut(name.clone(), zero);
+                Ok(())
+            })?;
+            declared.extend(made);
+            em.assign(&name, &ty, emit::operand_owned(value, em.span()));
+            Ok::<_, LoweringError>(Leaf::Var { name, ty })
+        };
+        for target in self.pending() {
+            let name = target.var_name().unwrap_or_default().to_string();
+            for value in self.whole.remove(&name).unwrap_or_default() {
+                let shared = self.owners_of(&value) > 1;
+                self.release(&value);
+                let owned = match shared && matches!(target.value_ty(), HirType::Tensor { .. }) {
+                    true => em.copy(&value)?,
+                    false => value,
+                };
+                outer.add(&target, carry(em, &owned, &target)?);
+            }
+            for (flat, value) in self.elements.remove(&name).unwrap_or_default() {
+                let value = carry(em, &value, &value)?;
+                outer.add_element(&target, flat, value);
+            }
+            for (at, value) in self.placed.remove(&name).unwrap_or_default() {
+                let at = match at {
+                    Spot::Flat(at) => Spot::Flat(carry(em, &at, &at)?),
+                    Spot::Axes(positions) => Spot::Axes(
+                        positions
+                            .iter()
+                            .map(|at| carry(em, at, at))
+                            .collect::<Result<_, _>>()?,
+                    ),
+                };
+                let value = carry(em, &value, &value)?;
+                outer.add_placed(&target, at, value);
+            }
+        }
+        Ok(declared)
+    }
+
+    /// The contributions to single elements of the tensor `name`, taken out.
+    fn single_elements(&mut self, em: &Emitter, name: &str) -> Vec<(Spot, Leaf)> {
+        let known = self.elements.remove(name).unwrap_or_default();
+        let mut placed: Vec<(Spot, Leaf)> = known
+            .into_iter()
+            .map(|(flat, value)| (Spot::Flat(em.offset(flat)), value))
+            .collect();
+        placed.extend(self.placed.remove(name).unwrap_or_default());
+        placed
     }
 
     fn add_element(&mut self, target: &Leaf, flat: usize, contribution: Leaf) {
@@ -91,6 +183,17 @@ impl Adjoints {
             .push((flat, contribution));
     }
 
+    fn add_placed(&mut self, target: &Leaf, at: Spot, contribution: Leaf) {
+        self.note(target);
+        let Some(target) = target.var_name() else {
+            return;
+        };
+        self.placed
+            .entry(target.to_string())
+            .or_default()
+            .push((at, contribution));
+    }
+
     /// The adjoint of `target`, a value of type `ty`, summed from its contributions and
     /// owned by `target` alone. `None` when nothing reached it: its adjoint is zero and
     /// nothing upstream of it needs visiting.
@@ -101,9 +204,38 @@ impl Adjoints {
         ty: &HirType,
     ) -> Result<Option<Leaf>, LoweringError> {
         let mut whole = self.whole.remove(target).unwrap_or_default();
-        if let Some(elements) = self.elements.remove(target) {
+        let sparse = |elements: &Vec<(usize, Leaf)>| is_sparse(elements.len(), ty);
+        if !self.elements.get(target).is_some_and(sparse)
+            && let Some(elements) = self.elements.remove(target)
+        {
             whole.push(scatter(em, &elements, ty)?);
         }
+        let single = self.single_elements(em, target);
+        let sum = self.summed(em, whole, ty)?;
+        if single.is_empty() {
+            return Ok(sum);
+        }
+        let start = match (&sum, self.targets.get(target)) {
+            (Some(sum), _) => emit::operand_owned(sum, em.span()),
+            (None, Some(leaf)) => emit::zero_like(leaf, em.span())?,
+            (None, None) => return Ok(None),
+        };
+        let name = em.fresh();
+        em.declare_mut(name.clone(), start);
+        for (at, value) in single {
+            em.write_element(&name, ty, &at, &value, true);
+        }
+        let ty = ty.clone();
+        Ok(Some(Leaf::Var { name, ty }))
+    }
+
+    /// The sum of `whole`, contributions to one value of type `ty`, owned by it alone.
+    fn summed(
+        &mut self,
+        em: &mut Emitter,
+        whole: Vec<Leaf>,
+        ty: &HirType,
+    ) -> Result<Option<Leaf>, LoweringError> {
         // Whether another value still holds the lone contribution, read before this one
         // lets go of its share.
         let shared = matches!(whole.as_slice(), [only] if self.owners_of(only) > 1);
@@ -115,7 +247,7 @@ impl Adjoints {
             return Ok(None);
         };
         let Some(second) = contributions.next() else {
-            if shared && tensor_parts(ty).is_some() {
+            if shared && matches!(ty, HirType::Tensor { .. }) {
                 return em.copy(&first).map(Some);
             }
             return Ok(Some(first));
@@ -128,10 +260,20 @@ impl Adjoints {
     }
 }
 
+/// Whether `reads` element contributions to a tensor of type `ty` are added into a zero
+/// tensor one by one rather than written as a literal, which has one entry per element.
+fn is_sparse(reads: usize, ty: &HirType) -> bool {
+    /// The most elements a literal is always short enough for.
+    const LITERAL: usize = 64;
+    let Some((_, extents)) = tensor_parts(ty) else {
+        return true;
+    };
+    let count: usize = extents.iter().product();
+    count > LITERAL && reads < count
+}
+
 /// A tensor of type `ty` holding the summed element contributions at their offsets and
 /// zero everywhere else.
-// ponytail: one HIR element per tensor element, so a read of a large tensor costs a
-// literal its size; a scatter node would make it O(reads) if large parameters need it.
 fn scatter(
     em: &mut Emitter,
     elements: &[(usize, Leaf)],
@@ -187,7 +329,7 @@ pub(super) fn propagate(
             Ok(())
         }
         Op::Reduce { receiver, op, axis } if is_active(receiver) => {
-            let contribution = reduce(em, receiver.value_ty(), *op, *axis, adjoint)?;
+            let contribution = reduce(em, receiver, *op, *axis, adjoint)?;
             adjoints.add(receiver, contribution);
             Ok(())
         }
@@ -201,13 +343,24 @@ pub(super) fn propagate(
             }
             Ok(())
         }
-        Op::Read { object, positions } if is_active(object) => {
-            match literal_offset(object.value_ty(), positions) {
+        Op::Read { object, at } if is_active(object) => {
+            match literal_offset(object.value_ty(), at) {
                 Some(flat) => adjoints.add_element(object, flat, adjoint.clone()),
-                None => {
-                    let contribution = em.scatter(adjoint, positions, object.value_ty())?;
-                    adjoints.add(object, contribution);
-                }
+                None => adjoints.add_placed(object, at.clone(), adjoint.clone()),
+            }
+            Ok(())
+        }
+        // What was in the element is a sum so far, or a zero no derivative reaches, so the
+        // adjoint of the tensor before the write is that of the tensor after it.
+        Op::Write {
+            object, at, value, ..
+        } => {
+            if is_active(value) {
+                let contribution = em.read_element(adjoint, at);
+                adjoints.add(value, contribution);
+            }
+            if is_active(object) {
+                adjoints.add(object, adjoint.clone());
             }
             Ok(())
         }
@@ -293,34 +446,8 @@ pub(super) fn propagate(
             }
             Ok(())
         }
-        // The sweep undoes a call: what it needs is the record of its forward function.
-        Op::Call(_) => Ok(()),
-        // The partial of a `.map` input already carries its adjoint element; a `.zip`'s is
-        // scaled by it. A capture's adjoint sums its partials over every element.
-        Op::Traverse(traversal) => {
-            let Traversal {
-                kind,
-                receiver,
-                other,
-                derivatives,
-                ..
-            } = &**traversal;
-            for (lambda, input) in derivatives {
-                let partial = match (kind, other) {
-                    (HirTensorApply::Zip, Some(other)) => {
-                        let unit = em.zip(receiver, other, lambda);
-                        em.binary(BinaryOp::Multiply, &unit, adjoint)?
-                    }
-                    _ => em.zip(receiver, adjoint, lambda),
-                };
-                let contribution = match input.value_ty() {
-                    HirType::Tensor { .. } => partial,
-                    _ => em.sum_all(&partial),
-                };
-                adjoints.add(input, contribution);
-            }
-            Ok(())
-        }
+        // The sweep undoes both, whose generated functions it asks for.
+        Op::Call(_) | Op::Traverse(_) => Ok(()),
         Op::Read { .. }
         | Op::Slice { .. }
         | Op::ShapeCast { .. }
@@ -448,7 +575,7 @@ fn einsum(
     }
     if rest.is_empty() {
         // A one-operand contraction to a scalar: every element fed the result once.
-        return em.fill(adjoint, &ty);
+        return em.fill(adjoint, target);
     }
     let product = em.einsum(&rest, rest_inputs, letters.clone(), extents.to_vec(), ty);
     if output.is_empty() {
@@ -585,27 +712,35 @@ fn matmul(
     Ok(())
 }
 
-/// The adjoint of a reduction's receiver, of type `receiver`: the result's adjoint spread
-/// back over every element it summarised.
+/// The adjoint of a reduction's receiver: the result's adjoint spread back over every
+/// element it summarised.
 fn reduce(
     em: &mut Emitter,
-    receiver: &HirType,
+    receiver: &Leaf,
     op: HirReduceOp,
     axis: Option<usize>,
     adjoint: &Leaf,
 ) -> Result<Leaf, LoweringError> {
-    let (element, extents) = tensor_parts(receiver).ok_or_else(|| LoweringError::Malformed {
-        detail: "derivative transform: a reduction of a non-tensor".to_string(),
-    })?;
+    let known = tensor_parts(receiver.ty());
     let Some(axis) = axis else {
+        let element = element_type(receiver.ty());
         let spread = if op == HirReduceOp::Mean {
-            let count = em.float(extents.iter().product::<usize>() as f64, element);
+            let count = match &known {
+                Some((_, extents)) => em.float(extents.iter().product::<usize>() as f64, element),
+                None => {
+                    let count = emit::element_count(receiver, em.span());
+                    em.convert(&Leaf::Const(count), element)
+                }
+            };
             em.binary(BinaryOp::Divide, adjoint, &count)?
         } else {
             adjoint.clone()
         };
         return em.fill(&spread, receiver);
     };
+    let (element, extents) = known.ok_or_else(|| LoweringError::Malformed {
+        detail: "derivative transform: a reduction of a non-tensor".to_string(),
+    })?;
     // Put the reduced axis back at extent 1, then let broadcasting stretch it.
     let mut kept = extents.clone();
     kept[axis] = 1;
@@ -627,12 +762,16 @@ fn unbroadcast(
     contribution: Leaf,
     target: &HirType,
 ) -> Result<Leaf, LoweringError> {
-    let Some((current_element, current)) = tensor_parts(contribution.ty()) else {
-        return Ok(contribution);
-    };
-    let Some((_, wanted)) = tensor_parts(target) else {
+    let tensor = |ty: &HirType| matches!(ty.referent(), HirType::Tensor { .. });
+    if tensor(contribution.ty()) && !tensor(target) {
         // A scalar operand was stretched over every element.
         return Ok(em.sum_all(&contribution));
+    }
+    // An operator on a tensor of run-time extents and another tensor is refused on the tape.
+    let (Some((current_element, current)), Some((_, wanted))) =
+        (tensor_parts(contribution.ty()), tensor_parts(target))
+    else {
+        return Ok(contribution);
     };
     if current == wanted {
         return Ok(contribution);

@@ -175,6 +175,10 @@ impl<'ctx> CodegenContext<'ctx> {
         strides: &[IntValue<'ctx>],
         offset: usize,
     ) -> CodegenResult<IntValue<'ctx>> {
+        if let [HirTensorAxis::Flat(at)] = axes {
+            let position = self.codegen_expr(at)?.into_int_value();
+            return self.widen_index_to_i64(position, &Type::from_hir(&at.ty));
+        }
         let i64_type = self.context.i64_type();
         let mut base = i64_type.const_zero();
         for (axis, index) in axes.iter().enumerate() {
@@ -219,7 +223,8 @@ impl<'ctx> CodegenContext<'ctx> {
         buffer: PointerValue<'ctx>,
         index: IntValue<'ctx>,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        // SAFETY: every position is bounds-guarded, so the offset stays inside the buffer.
+        // SAFETY: every position is bounds-guarded, and a flat offset counts the tensor's own
+        // elements, so the offset stays inside the buffer.
         unsafe {
             self.builder
                 .build_in_bounds_gep(elem_llvm, buffer, &[index], "tensor.index.ptr")

@@ -16,7 +16,9 @@
 //! array is passed by shared borrow, a reference as it is, and a number by value, so the
 //! caller keeps every value its own reverse pass reads again. The reverse function takes the
 //! adjoint of the result, or one per float element of a tuple, and returns one adjoint per
-//! active input, in input order.
+//! active input, in input order. A tensor whose adjoint the caller is summing (in a loop, or
+//! into a sum lent to the caller itself) is not returned: the reverse function takes a last
+//! `&mut` parameter for it and adds into that, so a call per iteration makes no tensor.
 //!
 //! The record is a generated struct holding what the reverse function reads of the forward
 //! computation, so that runs once. The caller stores it like any other value of its own.
@@ -64,6 +66,9 @@ const FIELD_PREFIX: &str = "kept";
 /// ends in the parameter's position, so the reverse function of a reverse function, which
 /// a second derivative calls, does not shadow its callee's own seed.
 const SEED: &str = "__ad_seed";
+
+/// Starts the parameter lending the sum an input's adjoint is added into, numbered as a seed.
+const SUM: &str = "__ad_sum";
 
 /// The prefix of a parameter holding a capture of a function value argument.
 const CAPTURE_PREFIX: &str = "__ad_fncap";
@@ -163,6 +168,23 @@ impl Signature {
     }
 }
 
+/// The active inputs of a call by position, and those of them whose adjoint is added into a
+/// tensor the reverse function is lent.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Active<'a> {
+    pub(super) inputs: &'a [usize],
+    pub(super) lent: &'a [usize],
+}
+
+/// What a reverse function returns for adjoints of the types `types`.
+pub(super) fn returned(mut types: Vec<HirType>) -> HirType {
+    match types.len() {
+        0 => HirType::Void,
+        1 => types.remove(0),
+        _ => HirType::Tuple(types),
+    }
+}
+
 /// A callee's forward and reverse functions.
 #[derive(Debug, Clone)]
 pub(super) struct Pair {
@@ -188,6 +210,8 @@ struct Request {
     root: String,
     signature: Signature,
     active: Option<Vec<usize>>,
+    /// The active inputs whose adjoint it adds into a tensor it is lent.
+    lent: Vec<usize>,
     /// Whether a second derivative reads its body back.
     split: bool,
     /// The first call asking for it, standing for a closure's position.
@@ -221,7 +245,7 @@ impl Calls {
         &mut self,
         root: &str,
         signature: &Signature,
-        active: &[usize],
+        active: Active<'_>,
         split: bool,
         span: Span,
     ) -> String {
@@ -269,7 +293,7 @@ impl Calls {
         prefix: &str,
         (root, span): (&str, Span),
         signature: &Signature,
-        active: Option<&[usize]>,
+        active: Option<Active<'_>>,
         split: bool,
     ) -> String {
         let key = format!("{prefix} {} {active:?} {split}", signature.key());
@@ -282,7 +306,8 @@ impl Calls {
             name: name.clone(),
             root: root.to_string(),
             signature: signature.clone(),
-            active: active.map(<[usize]>::to_vec),
+            active: active.map(|active| active.inputs.to_vec()),
+            lent: active.map_or_else(Vec::new, |active| active.lent.to_vec()),
             split,
             span,
         });
@@ -463,6 +488,20 @@ impl Prepared {
             .collect()
     }
 
+    /// The parameters lending the sums the adjoints of the inputs at `lent` are added into.
+    fn sums(&self, lent: &[usize]) -> Vec<HirParam> {
+        lent.iter()
+            .map(|index| HirParam {
+                name: format!("{SUM}{}", self.primal.params.len() + index),
+                ty: HirType::Reference {
+                    inner: Box::new(self.primal.params[*index].ty.referent().clone()),
+                    mutable: true,
+                },
+                span: self.primal.span,
+            })
+            .collect()
+    }
+
     /// The reverse pass of `tape` from `seeds`, ending in the return of the adjoint of each
     /// input at `active`, and the type it returns.
     fn reverse(
@@ -471,7 +510,7 @@ impl Prepared {
         em: &mut Emitter,
         tape: &Tape,
         seeds: &[HirParam],
-        active: &[usize],
+        active: Active<'_>,
     ) -> Result<(Vec<HirStmt>, HirType), LoweringError> {
         let results: Vec<&Leaf> = match &tape.loss {
             Leaf::Built { parts, ty } => match ty {
@@ -494,33 +533,42 @@ impl Prepared {
             adjoints.add(result, seed);
         }
         let span = em.span();
+        for (index, sum) in active.lent.iter().zip(self.sums(active.lent)) {
+            let input = self.primal.params[*index].name.clone();
+            let _ = sweep.lent.insert(input, (sum.name, sum.ty));
+        }
         em.nested(|em| {
             sweep.reverse(em, &tape.nodes, &mut adjoints)?;
-            let mut values = Vec::with_capacity(active.len());
-            let mut types = Vec::with_capacity(active.len());
-            for index in active {
+            let mut values = Vec::with_capacity(active.inputs.len());
+            let mut types = Vec::with_capacity(active.inputs.len());
+            for index in active.inputs {
                 let param = &self.primal.params[*index];
+                let input = Leaf::Var {
+                    name: param.name.clone(),
+                    ty: param.ty.clone(),
+                };
+                if let Some((sum, ty)) = sweep.lent.get(&param.name) {
+                    adjoints.deposit(em, &input, (sum, ty))?;
+                    continue;
+                }
                 let ty = param.ty.referent().clone();
                 let adjoint = match adjoints.materialize(em, &param.name, &ty)? {
                     Some(adjoint) => adjoint,
-                    None if emit::tensor_parts(&ty).is_some() => em.zeros(&ty),
+                    None if matches!(ty, HirType::Tensor { .. }) => em.zeros(&input)?,
                     None => em.float(0.0, &ty),
                 };
                 values.push(owned(em, &adjoint)?);
                 types.push(ty);
             }
-            let (value, ty) = match (values.len(), types.len()) {
-                (1, 1) => (values.remove(0), types.remove(0)),
+            let ty = returned(types);
+            let value = match values.len() {
+                0 | 1 => values.pop(),
                 _ => {
-                    let ty = HirType::Tuple(types);
                     let tuple = HirExprKind::TupleLiteral { elements: values };
-                    (HirExpr::new(tuple, ty.clone(), span), ty)
+                    Some(HirExpr::new(tuple, ty.clone(), span))
                 }
             };
-            em.push(HirStmt::Return {
-                value: Some(value),
-                span,
-            });
+            em.push(HirStmt::Return { value, span });
             Ok(ty)
         })
     }
@@ -547,8 +595,13 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
     let mut params = callee.primal.params.clone();
     let (reverse, ty) = if request.active.is_some() {
         let seeds = callee.seeds();
-        let reverse = callee.reverse(&mut sweep, &mut em, &tape, &seeds, active)?;
+        let wanted = Active {
+            inputs: active,
+            lent: &request.lent,
+        };
+        let reverse = callee.reverse(&mut sweep, &mut em, &tape, &seeds, wanted)?;
         params.extend(seeds);
+        params.extend(callee.sums(&request.lent));
         reverse
     } else {
         (Vec::new(), callee.primal.return_type.clone())
@@ -565,13 +618,13 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
     Ok(callee.function(request.name.clone(), params, ty, em.stmts))
 }
 
-/// The pair for a call with `signature` whose inputs at `active` are active, built now if no
+/// The pair for a call with `signature` and the inputs `active` names, built now if no
 /// other call has asked for it.
 pub(super) fn pair(
     functions: &Functions<'_>,
     root: &str,
     signature: &Signature,
-    active: &[usize],
+    active: Active<'_>,
     span: Span,
 ) -> Result<Pair, LoweringError> {
     let key = format!("{} {active:?}", signature.key());
@@ -607,7 +660,7 @@ pub(super) fn pair(
         true => Rerun::Body,
         false => Rerun::Inlined,
     };
-    let tape = callee.tape(functions, active, false, rerun)?;
+    let tape = callee.tape(functions, active.inputs, false, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span);
     let mut sweep = Sweep::new(functions, root, false, &tape.active);
@@ -713,6 +766,7 @@ pub(super) fn pair(
         span,
     });
     params.extend(seeds);
+    params.extend(callee.sums(active.lent));
     let (adjoint_stacks, ()) = em.nested(|em| {
         sweep.adjoint_stacks(em);
         Ok(())

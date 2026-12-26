@@ -60,7 +60,8 @@ left: an owned `value` is consumed, a borrowed one read.
 
 - `TensorIndex`: the node's own `ty` says whether an element or a tensor results. `reversed`
   changes traversal only; `step` divides the extent, rounding up. `HirTensorAxis::From` keeps a
-  dynamic axis from `start` on.
+  dynamic axis from `start` on. `Flat` is a row-major offset with no bounds check, the only axis of its
+  index, and only the derivative transform emits it, for an offset its own loop keeps in range.
 - `TensorShapeCast::permutation`: `order[d]` is the receiver axis that result axis `d` came from.
   `None` is pure metadata over the same buffer.
 - `TensorReduce` with `keep: true` is spelled as a reduction under an order-preserving cast.
