@@ -7,9 +7,10 @@
 use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirMathOp, HirReduceOp, HirStmt, HirType};
+use neuro_hir::{HirMathOp, HirReduceOp, HirStmt, HirTensorAxis, HirType};
 
 use super::emit::{self, Emitter, element_type, tensor_parts, tensor_type};
+use super::regions::{Part, Region};
 use super::tape::{Entry, Leaf, Op, Spot, literal_offset};
 use crate::LoweringError;
 
@@ -20,7 +21,7 @@ pub(super) struct Adjoints {
     targets: HashMap<String, Leaf>,
     /// Contributions to single elements of a tensor, from element reads, by offset.
     elements: HashMap<String, Vec<(usize, Leaf)>>,
-    /// The same at positions known only at run time.
+    /// The same at positions known only at run time, and to larger parts of the tensor.
     placed: HashMap<String, Vec<(Spot, Leaf)>>,
     /// How many values each contribution was handed to. An add passes its own adjoint
     /// through to both operands, and a tensor given to two owners must be copied before
@@ -114,19 +115,27 @@ impl Adjoints {
         outer: &mut Adjoints,
     ) -> Result<Vec<HirStmt>, LoweringError> {
         let mut declared = Vec::new();
-        let mut carry = |em: &mut Emitter, value: &Leaf, like: &Leaf| {
+        // What a region holds has no value outside the block to take run-time extents from. It
+        // is given its own by the assignment, and its indices are still read after it.
+        let mut carry = |em: &mut Emitter, value: &Leaf, like: Option<&Leaf>| {
             if !matches!(value, Leaf::Var { .. }) {
                 return Ok(value.clone());
             }
             let name = em.fresh();
-            let zero = emit::zero_like(like, em.span())?;
+            let (zero, given) = match like {
+                Some(like) => (
+                    emit::zero_like(like, em.span())?,
+                    emit::operand_owned(value, em.span()),
+                ),
+                None => (em.zero(value.value_ty())?, emit::copied(value, em.span())),
+            };
             let ty = zero.ty.clone();
             let (made, ()) = em.nested(|em| {
                 em.declare_mut(name.clone(), zero);
                 Ok(())
             })?;
             declared.extend(made);
-            em.assign(&name, &ty, emit::operand_owned(value, em.span()));
+            em.assign(&name, &ty, given);
             Ok::<_, LoweringError>(Leaf::Var { name, ty })
         };
         for target in self.pending() {
@@ -138,23 +147,29 @@ impl Adjoints {
                     true => em.copy(&value)?,
                     false => value,
                 };
-                outer.add(&target, carry(em, &owned, &target)?);
+                outer.add(&target, carry(em, &owned, Some(&target))?);
             }
             for (flat, value) in self.elements.remove(&name).unwrap_or_default() {
-                let value = carry(em, &value, &value)?;
+                let value = carry(em, &value, Some(&value))?;
                 outer.add_element(&target, flat, value);
             }
             for (at, value) in self.placed.remove(&name).unwrap_or_default() {
                 let at = match at {
-                    Spot::Flat(at) => Spot::Flat(carry(em, &at, &at)?),
+                    Spot::Region(region) => {
+                        let at = region.map(em, &mut |em, value| carry(em, value, None))?;
+                        let value = carry(em, &value, None)?;
+                        outer.add_placed(&target, Spot::Region(Box::new(at)), value);
+                        continue;
+                    }
+                    Spot::Flat(at) => Spot::Flat(carry(em, &at, Some(&at))?),
                     Spot::Axes(positions) => Spot::Axes(
                         positions
                             .iter()
-                            .map(|at| carry(em, at, at))
+                            .map(|at| carry(em, at, Some(at)))
                             .collect::<Result<_, _>>()?,
                     ),
                 };
-                let value = carry(em, &value, &value)?;
+                let value = carry(em, &value, Some(&value))?;
                 outer.add_placed(&target, at, value);
             }
         }
@@ -364,26 +379,34 @@ pub(super) fn propagate(
             }
             Ok(())
         }
-        Op::Slice {
-            object,
-            axes,
-            sources: None,
-        } if is_active(object) => {
-            let contribution = em.scatter_slice(adjoint, axes, object.value_ty())?;
-            adjoints.add(object, contribution);
-            Ok(())
-        }
-        Op::Slice {
-            object,
-            sources: Some(sources),
-            ..
-        } if is_active(object) => {
-            for (offset, source) in sources.iter().enumerate() {
-                let element = em.element(adjoint, offset)?;
-                adjoints.add_element(object, *source, element);
+        Op::Taken { object, at, .. } => {
+            if is_active(object) {
+                adjoints.add_placed(object, at.clone(), adjoint.clone());
             }
             Ok(())
         }
+        Op::Select {
+            mask,
+            on_true,
+            on_false,
+        } => {
+            let zero = em.float(0.0, element_type(adjoint.ty()));
+            for (operand, [here, there]) in
+                [(on_true, [adjoint, &zero]), (on_false, [&zero, adjoint])]
+            {
+                if is_active(operand) {
+                    let toward = em.select(mask, here, there, &entry.ty);
+                    let contribution = unbroadcast(em, toward, operand.value_ty())?;
+                    adjoints.add(operand, contribution);
+                }
+            }
+            Ok(())
+        }
+        Op::Join {
+            parts,
+            axis,
+            new_axis,
+        } => join(em, parts, (*axis, *new_axis), adjoint, is_active, adjoints),
         Op::ShapeCast {
             receiver,
             permutation,
@@ -431,7 +454,19 @@ pub(super) fn propagate(
                 if is_active(operand) {
                     let contribution =
                         einsum(em, operands, inputs, output, extents, index, adjoint)?;
-                    adjoints.add(operand, contribution);
+                    let distinct = distinct(&inputs[index]);
+                    if distinct.len() == inputs[index].len() {
+                        adjoints.add(operand, contribution);
+                        continue;
+                    }
+                    let along = inputs[index]
+                        .iter()
+                        .filter_map(|letter| distinct.iter().position(|other| other == letter));
+                    let region = Region {
+                        part: Part::Diagonal(along.collect()),
+                        ty: contribution.value_ty().clone(),
+                    };
+                    adjoints.add_placed(operand, Spot::Region(Box::new(region)), contribution);
                 }
             }
             Ok(())
@@ -449,7 +484,6 @@ pub(super) fn propagate(
         // The sweep undoes both, whose generated functions it asks for.
         Op::Call(_) | Op::Traverse(_) => Ok(()),
         Op::Read { .. }
-        | Op::Slice { .. }
         | Op::ShapeCast { .. }
         | Op::Convert(_)
         | Op::Math { .. }
@@ -539,7 +573,8 @@ fn math(
 /// The adjoint of operand `index` of `einsum(inputs -> output)`: the contraction of the
 /// result's adjoint with every OTHER operand, onto that operand's own letters. A letter
 /// the operand summed away alone appears in no input of it, so its adjoint is copied
-/// along that axis. An empty `output` makes the adjoint a scalar, which scales the rest.
+/// along that axis. An empty `output` makes the adjoint a scalar, which scales the rest. A
+/// letter the operand repeats has one axis in what this gives, to be added along the diagonal.
 fn einsum(
     em: &mut Emitter,
     operands: &[Leaf],
@@ -553,7 +588,7 @@ fn einsum(
     let (element, _) = tensor_parts(target.value_ty()).ok_or_else(|| LoweringError::Malformed {
         detail: "derivative transform: an `einsum` operand that is not a tensor".to_string(),
     })?;
-    let letters = &inputs[index];
+    let letters = distinct(&inputs[index]);
     let ty = tensor_type(
         element,
         &letters
@@ -575,13 +610,74 @@ fn einsum(
     }
     if rest.is_empty() {
         // A one-operand contraction to a scalar: every element fed the result once.
-        return em.fill(adjoint, target);
+        let like = Leaf::Var {
+            name: String::new(),
+            ty,
+        };
+        return em.fill(adjoint, &like);
     }
     let product = em.einsum(&rest, rest_inputs, letters.clone(), extents.to_vec(), ty);
     if output.is_empty() {
         return em.binary(BinaryOp::Multiply, &product, adjoint);
     }
     Ok(product)
+}
+
+/// `letters`, each once, in the order they first appear.
+fn distinct(letters: &[usize]) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let letters = letters.iter().copied();
+    letters.filter(|letter| seen.insert(*letter)).collect()
+}
+
+/// Each active part of a join gets the slice of the result's adjoint it filled.
+fn join(
+    em: &mut Emitter,
+    parts: &[Leaf],
+    (axis, new_axis): (usize, bool),
+    adjoint: &Leaf,
+    is_active: impl Fn(&Leaf) -> bool,
+    adjoints: &mut Adjoints,
+) -> Result<(), LoweringError> {
+    let mut start = 0;
+    for (index, part) in parts.iter().enumerate() {
+        let (_, extents) = tensor_parts(part.ty()).ok_or_else(|| LoweringError::Malformed {
+            detail: "derivative transform: a joined part of unknown shape".to_string(),
+        })?;
+        let range = |start: usize, end: usize| HirTensorAxis::Range {
+            start,
+            end,
+            reversed: false,
+            step: 1,
+        };
+        let mut axes: Vec<HirTensorAxis> = extents.iter().map(|e| range(0, *e)).collect();
+        if new_axis {
+            axes.insert(
+                axis,
+                HirTensorAxis::Position(emit::operand(&em.offset(index), em.span())),
+            );
+        } else {
+            axes[axis] = range(start, start + extents[axis]);
+            start += extents[axis];
+        }
+        if !is_active(part) {
+            continue;
+        }
+        let ty = part.value_ty().clone();
+        // An index that keeps no axis reads a number, not a tensor.
+        let contribution = if extents.is_empty() {
+            let element = em.element(adjoint, index)?;
+            em.literal(&[element], &ty)
+        } else {
+            let region = Region {
+                part: Part::Slice(axes),
+                ty,
+            };
+            em.read_element(adjoint, &Spot::Region(Box::new(region)))
+        };
+        adjoints.add(part, contribution);
+    }
+    Ok(())
 }
 
 fn binary(

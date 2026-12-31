@@ -5,6 +5,40 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-193: a static tensor read as a dynamic one fails to compile in a `@grad` body
+
+- **Status**: open, confirmed
+- **Area**: `hir-lowering` (`autodiff/tape/`)
+- **Severity**: minor. A well-typed program fails to compile
+
+**Minimal repro**
+
+```neuro
+func total(x: &Tensor<f32, [?, 2]>) -> f32 {
+    val y = x * 2.0
+    y.sum()
+}
+
+@grad
+func loss(x: &Tensor<f32, [2, 2]>) -> f32 { total(x) }
+
+func main() -> i32 {
+    val x: Tensor<f32, [2, 2]> = [[1.0, 4.0], [2.0, 4.0]]
+    val (l, g) = grad(loss(&x))
+    l as i32
+}
+```
+
+Expected: exit code 22. Observed: `internal error: no MLIR body computes the tensor operation`. A
+`val d: Tensor<f32, [?, 2]> = x * 1.0` in the body does the same, or fails with `'tensor.empty' op
+incorrect number of dynamic sizes`. Without `grad` the program is right.
+
+**Workaround**: write the literal extents in the callee's parameter or the annotation, or make the
+callee generic over them.
+
+**Fix sketch**: the tape keeps the operand's static type while the expressions after it keep `?`.
+Either give an entry the type its reader declares, or carry the static shape into those expressions.
+
 ## BUG-192: a traversal of a tensor just moved to the CPU warns about the GPU
 
 - **Status**: open, confirmed

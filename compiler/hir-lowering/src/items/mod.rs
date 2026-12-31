@@ -461,7 +461,7 @@ impl Lowerer {
         // `@grad` lowers to the function plus its derivative `__f__rev`, derived from the
         // lowered bodies.
         self.marks.cloned = self.clone_structs.clone();
-        let mut calls = crate::autodiff::Calls::default();
+        let mut calls = crate::autodiff::Calls::of(self.transfers);
         let derived = crate::autodiff::derive_reverses(
             &hir_items,
             &grads,

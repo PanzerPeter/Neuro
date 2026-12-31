@@ -13,6 +13,26 @@ means.
 
 ---
 
+## [6.12.0] - 2026-12-31
+
+### Added
+
+- A `@grad` body can pick elements out of a tensor: `.max()` and `.min()`, whole or along an axis,
+  `.sort`, `.topk`, `.gather`, `.select` with a mask, `.split_at`, and an `einsum` diagonal such as a
+  trace. At a tie the gradient goes to the first of the equal elements.
+- It can also use `Tensor::concat`, `Tensor::stack`, `.cast` between `f32`, `f64` and integers, tensor
+  comparisons, `.argmax`, `.argsort`, and random tensors, which are drawn once and are constants.
+- `@grad(order: 2)` takes a slice at a position computed at run time, a `for` over the rows of a matrix,
+  and `.clamp` on a tensor.
+
+### Changed
+
+- The gradient of a slice is added in place, where each slice used to build a zero tensor of the whole
+  matrix. A loss reading the 2000 rows of a `[2000, 64]` matrix one by one has its gradient about 30
+  times faster.
+
+---
+
 ## [6.11.0] - 2026-12-31
 
 ### Added

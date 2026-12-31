@@ -185,7 +185,7 @@ fn math_on_half_precision_in_a_grad_body_is_refused_where_it_is() {
     let test = CompileTest::new();
     let source = r#"
 @grad(wrt: [w])
-func loss(w: &Tensor<f32, [2]>, h: &Tensor<bf16, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, h: bf16) -> Tensor<f32, []> {
     val r = h.sqrt()
     return Tensor::scalar(w.sum())
 }

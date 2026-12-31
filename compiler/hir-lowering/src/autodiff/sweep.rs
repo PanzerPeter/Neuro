@@ -300,6 +300,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             && match at {
                 Spot::Axes(positions) => positions.iter().all(had),
                 Spot::Flat(at) => had(at),
+                Spot::Region(_) => false,
             }
     }
 
@@ -1415,9 +1416,24 @@ fn replay(em: &mut Emitter, entry: &Entry) -> Result<HirExpr, LoweringError> {
             object: read(object),
             axes: at.axes(span),
         },
-        Op::Slice { object, axes, .. } => HirExprKind::TensorIndex {
-            object: read(object),
-            axes: axes.clone(),
+        Op::Taken { value, .. } => return Ok(value.as_ref().clone()),
+        Op::Select {
+            mask,
+            on_true,
+            on_false,
+        } => HirExprKind::TensorSelect {
+            mask: read(mask),
+            on_true: read(on_true),
+            on_false: read(on_false),
+        },
+        Op::Join {
+            parts,
+            axis,
+            new_axis,
+        } => HirExprKind::TensorJoin {
+            parts: parts.iter().map(|leaf| emit::operand(leaf, span)).collect(),
+            axis: *axis,
+            new_axis: *new_axis,
         },
         Op::ShapeCast {
             receiver,

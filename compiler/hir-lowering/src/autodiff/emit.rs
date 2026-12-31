@@ -14,6 +14,7 @@ use neuro_hir::{
 use shared_types::{Literal, Span};
 
 use super::callee;
+use super::regions::{Part, Region, Regions};
 use super::sweep::{Kept, Sweep};
 use super::tape::{CLONE_METHOD, Lambda, Leaf, Slot, Spot};
 use crate::{LoweringError, is_full_float, is_integer};
@@ -422,14 +423,16 @@ pub(super) struct Emitter {
     pub(super) stmts: Vec<HirStmt>,
     counter: usize,
     span: Span,
+    regions: Regions,
 }
 
 impl Emitter {
-    pub(super) fn new(span: Span) -> Self {
+    pub(super) fn new(span: Span, regions: Regions) -> Self {
         Self {
             stmts: Vec::new(),
             counter: 0,
             span,
+            regions,
         }
     }
 
@@ -587,8 +590,8 @@ impl Emitter {
         Ok(())
     }
 
-    /// Store `value` at `at` in the tensor `name` holds or borrows, or `add` it to the element
-    /// there.
+    /// Store `value` at `at` in the tensor `name` holds or borrows, or `add` it to what is
+    /// there. A region is only ever added to.
     pub(super) fn write_element(
         &mut self,
         name: &str,
@@ -598,6 +601,11 @@ impl Emitter {
         add: bool,
     ) {
         let span = self.span;
+        if let Spot::Region(region) = at {
+            let added = self.regions.add(lent(name, ty, span), region, value, span);
+            self.stmts.push(HirStmt::Expr(added));
+            return;
+        }
         let tensor = HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span);
         let (place, held) = element_place(tensor, at, span);
         let mut value = operand(value, span);
@@ -614,10 +622,44 @@ impl Emitter {
         Leaf::Const(HirExpr::new(kind, HirType::U64, self.span))
     }
 
-    /// The element of `tensor` at `at`.
+    /// The element of `tensor` at `at`, or a copy of the region.
     pub(super) fn read_element(&mut self, tensor: &Leaf, at: &Spot) -> Leaf {
+        if let Spot::Region(region) = at {
+            let read = self.region(tensor, region);
+            return self.bind(read.kind, read.ty);
+        }
         let (_, read) = element_place(operand(tensor, self.span), at, self.span);
         self.bind(read.kind, read.ty)
+    }
+
+    /// `tensor[region]`, by the operation of the language that reads it where there is one.
+    pub(super) fn region(&self, tensor: &Leaf, region: &Region) -> HirExpr {
+        let read = || Box::new(operand(tensor, self.span));
+        let kind = match &region.part {
+            Part::Slice(axes) => HirExprKind::TensorIndex {
+                object: read(),
+                axes: axes.clone(),
+            },
+            Part::Rows { indices, axis } => HirExprKind::TensorGather {
+                object: read(),
+                indices: Box::new(operand(indices, self.span)),
+                axis: *axis,
+            },
+            Part::Along { .. } => return self.regions.pick(tensor, region, self.span),
+            Part::Diagonal(letters) => {
+                let extents = match &region.ty {
+                    HirType::Tensor { shape, .. } => shape.clone(),
+                    _ => Vec::new(),
+                };
+                HirExprKind::TensorEinsum {
+                    operands: vec![*read()],
+                    inputs: vec![letters.clone()],
+                    output: (0..extents.len()).collect(),
+                    extents,
+                }
+            }
+        };
+        HirExpr::new(kind, region.ty.clone(), self.span)
     }
 
     /// `for at in 0..count { body }`.
@@ -964,6 +1006,22 @@ impl Emitter {
         self.bind(kind, operand.value_ty().clone())
     }
 
+    /// `mask.select(on_true, on_false)`, of type `ty`.
+    pub(super) fn select(
+        &mut self,
+        mask: &Leaf,
+        on_true: &Leaf,
+        on_false: &Leaf,
+        ty: &HirType,
+    ) -> Leaf {
+        let kind = HirExprKind::TensorSelect {
+            mask: self.read(mask),
+            on_true: self.read(on_true),
+            on_false: self.read(on_false),
+        };
+        self.bind(kind, ty.clone())
+    }
+
     /// `on_true` where `left == right` and `on_false` where not: per element for a tensor
     /// `left`, through a mask and a select, and as an `if` for a scalar one. `on_false` may
     /// be a scalar, which a select broadcasts.
@@ -994,12 +1052,7 @@ impl Emitter {
             };
             let mask = equal(mask_ty.clone(), self);
             let mask = self.bind(mask.kind, mask_ty);
-            let kind = HirExprKind::TensorSelect {
-                mask: self.read(&mask),
-                on_true: self.read(on_true),
-                on_false: self.read(on_false),
-            };
-            return self.bind(kind, ty);
+            return self.select(&mask, on_true, on_false, &ty);
         }
         let kind = HirExprKind::If {
             condition: Box::new(equal(HirType::Bool, self)),
@@ -1016,98 +1069,6 @@ impl Emitter {
             value: self.read(value),
         };
         self.bind(kind, ty.clone())
-    }
-
-    /// A zero tensor of type `ty` holding `value` where a read along `axes` took it from:
-    /// the adjoint of a slice at a position known only at run time.
-    // ponytail: a whole zero tensor per slice, as PyTorch's `select` backward builds, so a
-    // loop over a tensor's rows costs O(rows) full tensors; adding into the running adjoint in
-    // place is the upgrade.
-    pub(super) fn scatter_slice(
-        &mut self,
-        value: &Leaf,
-        axes: &[HirTensorAxis],
-        ty: &HirType,
-    ) -> Result<Leaf, LoweringError> {
-        let (element, _) =
-            tensor_parts(ty).ok_or_else(|| malformed("a slice write into a non-tensor"))?;
-        let span = self.span;
-        let name = self.fresh();
-        let zero = self.zero(ty)?;
-        self.declare_mut(name.clone(), zero);
-        let whole = |value: usize| {
-            let literal = Literal::Integer(value as i128, None);
-            HirExpr::new(HirExprKind::Literal(literal), HirType::U64, span)
-        };
-        let combine = |op: BinaryOp, left: HirExpr, right: HirExpr| {
-            let kind = HirExprKind::Binary {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-            };
-            HirExpr::new(kind, HirType::U64, span)
-        };
-        let mut loops = Vec::new();
-        let mut target = Vec::with_capacity(axes.len());
-        let mut source = Vec::new();
-        for axis in axes {
-            let HirTensorAxis::Range {
-                start,
-                end,
-                reversed,
-                step,
-            } = axis
-            else {
-                target.push(axis.clone());
-                continue;
-            };
-            let counter = self.fresh();
-            let at = HirExpr::new(HirExprKind::Variable(counter.clone()), HirType::U64, span);
-            loops.push((counter, (end - start).div_ceil(*step)));
-            source.push(HirTensorAxis::Position(at.clone()));
-            let walked = combine(BinaryOp::Multiply, at, whole(*step));
-            target.push(HirTensorAxis::Position(if *reversed {
-                combine(BinaryOp::Subtract, whole(end.saturating_sub(1)), walked)
-            } else {
-                combine(BinaryOp::Add, whole(*start), walked)
-            }));
-        }
-        let read = HirExprKind::TensorIndex {
-            object: self.read(value),
-            axes: source,
-        };
-        let mut body = vec![HirStmt::Assign {
-            place: HirPlace::TensorIndex {
-                object: Box::new(HirExpr::new(
-                    HirExprKind::Variable(name.clone()),
-                    ty.clone(),
-                    span,
-                )),
-                axes: target,
-                ty: element.clone(),
-            },
-            value: HirExpr::new(read, element.clone(), span),
-            span,
-        }];
-        for (iterator, count) in loops.into_iter().rev() {
-            body = vec![HirStmt::ForRange {
-                label: None,
-                index: None,
-                iterator,
-                start: whole(0),
-                end: whole(count),
-                inclusive: false,
-                reversed: false,
-                step: None,
-                body,
-                span,
-            }];
-        }
-        self.stmts.extend(body);
-        Ok(Leaf::Var {
-            name,
-            ty: ty.clone(),
-        })
     }
 
     /// A tensor of `like`'s type and extents with `value` at every element. The fill node takes

@@ -44,6 +44,7 @@ use crate::{LoweringError, is_numeric};
 
 use super::emit::{self, Emitter};
 use super::names::Reads;
+use super::regions::Regions;
 use super::rules::Adjoints;
 use super::sweep::{self, Sweep};
 use super::tape::{self, Functions, Leaf, Rerun, Tape, is_float_valued, is_place_type};
@@ -257,9 +258,18 @@ pub(crate) struct Calls {
     ready: Vec<HirItem>,
     /// How many closures and types were ever generated, which numbers the next.
     made: usize,
+    /// The functions adding into a part of a tensor.
+    pub(super) regions: Regions,
 }
 
 impl Calls {
+    /// The calls of a program that moves a tensor to a device, or of one that does not.
+    pub(crate) fn of(transfers: bool) -> Self {
+        let calls = Self::default();
+        calls.regions.set_transfers(transfers);
+        calls
+    }
+
     /// The forward pass of a call with `signature`, for a call no adjoint reaches.
     pub(super) fn forward(&mut self, root: &str, signature: &Signature, span: Span) -> String {
         self.name(FORWARD_PREFIX, (root, span), signature, None, false)
@@ -356,7 +366,9 @@ pub(super) fn derive_callees(functions: &Functions<'_>) -> Result<Vec<HirItem>, 
     loop {
         let mut calls = functions.calls.borrow_mut();
         let Some(request) = calls.pending.pop() else {
-            return Ok(std::mem::take(&mut calls.ready));
+            let mut ready = std::mem::take(&mut calls.ready);
+            ready.extend(calls.regions.take_ready());
+            return Ok(ready);
         };
         drop(calls);
         let function = generate(functions, &request)?;
@@ -461,7 +473,6 @@ impl Prepared {
         &self,
         functions: &Functions<'_>,
         active: &[usize],
-        split: bool,
         rerun: Rerun,
     ) -> Result<Tape, LoweringError> {
         let differentiated: Vec<&str> = active
@@ -476,12 +487,6 @@ impl Prepared {
             &[],
             rerun,
         )
-        .and_then(|tape| match (split, tape::run_time_read(&tape.nodes)) {
-            // A second derivative cannot read back the element store a run-time read's
-            // adjoint is.
-            (true, Some(span)) => Err(super::run_time_read(&self.primal.name, span)),
-            _ => Ok(tape),
-        })
     }
 
     fn function(
@@ -623,9 +628,9 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
         Some(_) if marked => Rerun::Loops,
         Some(_) => Rerun::Inlined,
     };
-    let tape = callee.tape(functions, active, request.split, rerun)?;
+    let tape = callee.tape(functions, active, rerun)?;
     let span = callee.primal.span;
-    let mut em = Emitter::new(span);
+    let mut em = Emitter::new(span, functions.regions());
     let mut sweep = Sweep::new(functions, &request.root, request.split, &tape.active);
     let mut params = callee.primal.params.clone();
     let (reverse, ty) = if request.active.is_some() {
@@ -695,9 +700,9 @@ pub(super) fn pair(
         true => Rerun::Body,
         false => Rerun::Inlined,
     };
-    let tape = callee.tape(functions, active.inputs, false, rerun)?;
+    let tape = callee.tape(functions, active.inputs, rerun)?;
     let span = callee.primal.span;
-    let mut em = Emitter::new(span);
+    let mut em = Emitter::new(span, functions.regions());
     let mut sweep = Sweep::new(functions, root, false, &tape.active);
     let seeds = callee.seeds();
     let (mut reverse, adjoint_ty) = callee.reverse(&mut sweep, &mut em, &tape, &seeds, active)?;

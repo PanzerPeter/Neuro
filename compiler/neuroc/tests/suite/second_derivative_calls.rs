@@ -173,25 +173,28 @@ func main() -> i32 {
     );
 }
 
-/// A run-time slice inside a chained callee is refused at the slice.
+/// A run-time slice inside a chained callee has a second derivative too: here
+/// `(t[i, 0] + t[i, 1])^2`, whose Hessian is 2 over the row and 0 elsewhere.
 #[test]
-fn a_run_time_slice_in_a_callee_under_order_two_is_reported_at_the_slice() {
-    let test = CompileTest::new();
+fn a_run_time_slice_in_a_callee_differentiates_twice() {
     let source = r#"
 func pick(t: &Tensor<f32, [2, 2]>, i: i64) -> f32 { t[i, ..].sum() }
 
 @grad(order: 2)
-func loss(w: &Tensor<f32, [2, 2]>, i: i64) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2, 2]>, i: i64) -> f32 {
     val s = pick(w, i)
-    Tensor::scalar(s * s)
+    s * s
+}
+
+func main() -> i32 {
+    val w: Tensor<f32, [2, 2]> = [[1.0, 2.0], [3.0, 4.0]]
+    val (l, g, h) = grad(loss(&w, 1))
+    println("{l} {g[0, 0]} {g[1, 0]} {g[1, 1]} {h[1, 0, 1, 1]} {h.sum()}")
+    0
 }
 "#;
-    let diagnostics = test
-        .check("hessian_run_time_slice.nr", source)
-        .expect_err("a run-time slice has no second derivative");
-    assert!(
-        diagnostics.contains("a slice at a position known only at run time"),
-        "{diagnostics}"
+    assert_eq!(
+        stdout_of("hessian_run_time_slice.nr", source),
+        "49.0 0.0 14.0 14.0 2.0 8.0\n"
     );
-    assert!(diagnostics.contains(":2:53"), "{diagnostics}");
 }

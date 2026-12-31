@@ -33,12 +33,12 @@ use crate::{LoweringError, is_numeric};
 
 use super::callee::{Calls, Signature};
 use super::emit::{self, tensor_parts};
+use super::regions::{Region, Regions};
 use super::{FieldPath, METHOD_SEPARATOR, Marks, RECEIVER, WrtField};
 use exits::{Frame, FrameKind, Guard};
 use leaf::{Step, TAG_PART, clone_call, cloned_tensor, is_arithmetic, payload_part};
 use positions::{
     bool_leaf, describe_expr, integer_leaf, is_scalar, is_slot_type, known_bool, literal_index,
-    repeats, slice_sources,
 };
 
 mod calls;
@@ -50,6 +50,9 @@ mod matching;
 mod merge;
 mod positions;
 mod stacks;
+mod tensors;
+
+use tensors::is_tensor;
 
 pub(super) use leaf::is_place_type;
 pub(super) use positions::is_float_valued;
@@ -135,17 +138,19 @@ impl Leaf {
     }
 }
 
-/// Where one element of a tensor is.
+/// Where an element of a tensor is, or a larger part of it.
 #[derive(Debug, Clone)]
 pub(super) enum Spot {
     /// A position per axis, each of which may be known only at run time.
     Axes(Vec<Leaf>),
     /// The row-major offset in the whole tensor, in range by construction.
     Flat(Leaf),
+    /// More than one element.
+    Region(Box<Region>),
 }
 
 impl Spot {
-    /// The index a read or a write of the element is written with.
+    /// The index a read or a write of the element is written with. A region has none.
     pub(super) fn axes(&self, span: Span) -> Vec<HirTensorAxis> {
         match self {
             Spot::Axes(positions) => positions
@@ -153,6 +158,7 @@ impl Spot {
                 .map(|leaf| HirTensorAxis::Position(emit::operand(leaf, span)))
                 .collect(),
             Spot::Flat(at) => vec![HirTensorAxis::Flat(emit::operand(at, span))],
+            Spot::Region(_) => Vec::new(),
         }
     }
 }
@@ -191,12 +197,24 @@ pub(super) enum Op {
         value: Box<Leaf>,
         add: bool,
     },
-    /// A slice. `sources[r]` is the row-major offset in `object` of the result's element
-    /// `r`, or `None` when some position is known only at run time.
-    Slice {
+    /// Elements picked out of `object`: a slice, a gather, an extreme, a sort. `value` reads
+    /// them, and `at` is where they were.
+    Taken {
+        value: Box<HirExpr>,
         object: Leaf,
-        axes: Vec<HirTensorAxis>,
-        sources: Option<Vec<usize>>,
+        at: Spot,
+    },
+    /// `mask.select(on_true, on_false)`, the mask read but never differentiated.
+    Select {
+        mask: Box<Leaf>,
+        on_true: Leaf,
+        on_false: Leaf,
+    },
+    /// `Tensor::concat` or `Tensor::stack`, as the HIR node has them.
+    Join {
+        parts: Vec<Leaf>,
+        axis: usize,
+        new_axis: bool,
     },
     /// `.t()`, `.permute(...)`, `.reshape(...)` or `.flatten(...)`. The node consumes its
     /// receiver, so the replay casts a copy.
@@ -506,6 +524,11 @@ impl<'f> Functions<'f> {
         }
     }
 
+    /// The generated functions adding into a part of a tensor.
+    pub(super) fn regions(&self) -> Regions {
+        self.calls.borrow().regions.clone()
+    }
+
     pub(super) fn function(&self, name: &str) -> Option<&'f HirFunction> {
         self.named.get(name).copied()
     }
@@ -805,8 +828,12 @@ impl<'f> Linearizer<'f> {
                 Op::Unary { operand, .. } => self.is_active(operand),
                 Op::Reduce { receiver, .. } => self.is_active(receiver),
                 Op::Literal(elements) => elements.iter().any(|leaf| self.is_active(leaf)),
-                Op::Read { object, .. } | Op::Slice { object, .. } => self.is_active(object),
+                Op::Read { object, .. } | Op::Taken { object, .. } => self.is_active(object),
                 Op::Write { object, value, .. } => self.is_active(object) || self.is_active(value),
+                Op::Select {
+                    on_true, on_false, ..
+                } => self.is_active(on_true) || self.is_active(on_false),
+                Op::Join { parts, .. } => parts.iter().any(|leaf| self.is_active(leaf)),
                 Op::ShapeCast { receiver, .. } => self.is_active(receiver),
                 Op::Convert(operand) | Op::Math { operand, .. } => self.is_active(operand),
                 Op::Einsum { operands, .. } => operands.iter().any(|leaf| self.is_active(leaf)),
@@ -832,13 +859,14 @@ impl<'f> Linearizer<'f> {
         }
     }
 
-    /// Refuse an operator on two tensors one of which has a run-time extent, when either has
+    /// Refuse an operator on several tensors one of which has a run-time extent, when either has
     /// an adjoint: how far an operand was stretched is known only at run time.
-    fn known_extents(&self, operands: [&Leaf; 2], span: Span) -> Result<(), LoweringError> {
+    fn known_extents(&self, operands: &[&Leaf], span: Span) -> Result<(), LoweringError> {
         let tensor = |leaf: &Leaf| matches!(leaf.value_ty(), HirType::Tensor { .. });
         let known = |leaf: &Leaf| tensor_parts(leaf.ty()).is_some();
         let active = operands.iter().any(|leaf| self.is_active(leaf));
-        if active && operands.iter().all(|l| tensor(l)) && !operands.iter().all(|l| known(l)) {
+        let tensors: Vec<_> = operands.iter().filter(|leaf| tensor(leaf)).collect();
+        if active && tensors.len() > 1 && !tensors.iter().all(|leaf| known(leaf)) {
             return Err(self.refuse(
                 "an operator joining two shapes, one of them known only at run time",
                 span,
@@ -1157,12 +1185,13 @@ impl<'f> Linearizer<'f> {
                 right,
             } => self.short_circuit(*op, left, right, expr),
             HirExprKind::Binary { op, left, right }
-                if (is_arithmetic(*op) && is_float_valued(&expr.ty))
+                if is_tensor(&expr.ty)
+                    || (is_arithmetic(*op) && is_float_valued(&expr.ty))
                     || (is_scalar(&expr.ty) && is_compared(&left.ty) && is_compared(&right.ty)) =>
             {
                 let left = self.leaf(left)?;
                 let right = self.leaf(right)?;
-                self.known_extents([&left, &right], expr.span)?;
+                self.known_extents(&[&left, &right], expr.span)?;
                 let op = Op::Binary {
                     op: *op,
                     left,
@@ -1171,7 +1200,9 @@ impl<'f> Linearizer<'f> {
                 Ok(self.push(&expr.ty, expr.span, op))
             }
             HirExprKind::Unary { op, operand }
-                if (*op == UnaryOp::Negate && is_float_valued(&expr.ty)) || is_scalar(&expr.ty) =>
+                if is_tensor(&expr.ty)
+                    || (*op == UnaryOp::Negate && is_float_valued(&expr.ty))
+                    || is_scalar(&expr.ty) =>
             {
                 let operand = self.leaf(operand)?;
                 if let (UnaryOp::Not, Some(known)) = (op, known_bool(&operand)) {
@@ -1260,28 +1291,6 @@ impl<'f> Linearizer<'f> {
                 let op = Op::Read { object, at };
                 Ok(self.push(&expr.ty, expr.span, op))
             }
-            HirExprKind::TensorIndex { object, axes }
-                if tensor_parts(&expr.ty).is_some() && tensor_parts(&object.ty).is_some() =>
-            {
-                let sources = slice_sources(&object.ty, axes);
-                let object = self.leaf(object)?;
-                let mut read = Vec::with_capacity(axes.len());
-                for axis in axes {
-                    read.push(match axis {
-                        HirTensorAxis::Position(position) => {
-                            let position = self.leaf(position)?;
-                            HirTensorAxis::Position(emit::operand(&position, expr.span))
-                        }
-                        other => other.clone(),
-                    });
-                }
-                let op = Op::Slice {
-                    object,
-                    axes: read,
-                    sources,
-                };
-                Ok(self.push(&expr.ty, expr.span, op))
-            }
             HirExprKind::TensorShapeCast {
                 receiver,
                 permutation,
@@ -1305,7 +1314,9 @@ impl<'f> Linearizer<'f> {
                 let operand = self.leaf(value)?;
                 Ok(self.push(&expr.ty, expr.span, Op::Convert(operand)))
             }
-            HirExprKind::Math { op, operand, args } if is_float_valued(&expr.ty) => {
+            HirExprKind::Math { op, operand, args }
+                if is_float_valued(&expr.ty) || is_tensor(&expr.ty) =>
+            {
                 let operand = self.leaf(operand)?;
                 let args = args
                     .iter()
@@ -1324,11 +1335,6 @@ impl<'f> Linearizer<'f> {
                 output,
                 extents,
             } if is_float_valued(&expr.ty) => {
-                // The adjoint of an operand walked along its diagonal would have to be
-                // written back along that diagonal, which no contraction can express.
-                if inputs.iter().any(|letters| repeats(letters)) {
-                    return Err(self.refuse("an `einsum` operand that repeats a letter", expr.span));
-                }
                 let Some(extents) = extents.iter().copied().collect::<Option<Vec<usize>>>() else {
                     return Err(self.refuse("an `einsum` over a dynamic extent", expr.span));
                 };
@@ -1356,11 +1362,16 @@ impl<'f> Linearizer<'f> {
                 let detached = HirExpr::new(kind, expr.ty.clone(), expr.span);
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(detached)))
             }
-            HirExprKind::Call { callee, args } => match self.stack_step(callee, args, expr.span)? {
-                Some(value) => Ok(value),
-                None => self.call(callee, args, expr),
-            },
-            _ => Err(self.refuse(describe_expr(expr), expr.span)),
+            HirExprKind::Call { callee, args } => {
+                if let Some(value) = self.stack_step(callee, args, expr.span)? {
+                    return Ok(value);
+                }
+                match self.region_step(callee, args, expr)? {
+                    Some(value) => Ok(value),
+                    None => self.call(callee, args, expr),
+                }
+            }
+            _ => self.tensor(expr),
         }
     }
 }
@@ -1368,26 +1379,6 @@ impl<'f> Linearizer<'f> {
 /// Whether an operator that gives a number or a `bool` may take an operand of `ty`.
 fn is_compared(ty: &HirType) -> bool {
     is_scalar(ty) || *ty.referent() == HirType::String
-}
-
-/// Where the first active slice at a position known only at run time is in `nodes`. Its
-/// adjoint is a loop of element stores into a zero tensor, which no second derivative reads
-/// back.
-pub(super) fn run_time_read(nodes: &[Node]) -> Option<Span> {
-    nodes.iter().find_map(|node| match node {
-        Node::Entry(Entry {
-            op: Op::Slice { sources: None, .. },
-            active: true,
-            span,
-            ..
-        }) => Some(*span),
-        Node::Entry(_) => None,
-        Node::Branch(branch) => branch.arms.iter().find_map(|arm| run_time_read(&arm.nodes)),
-        Node::Loop(looped) => {
-            run_time_read(&looped.condition).or_else(|| run_time_read(&looped.body))
-        }
-        Node::Push { .. } | Node::Pop { .. } => None,
-    })
 }
 
 /// The row-major offset an element read names, when every position is a literal inside

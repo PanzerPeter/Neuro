@@ -1,5 +1,5 @@
 use super::{function_body, lower, operation, outlined_operation};
-use crate::{LoweringError, lower_program};
+use crate::lower_program;
 
 use neuro_hir::{AxisNames, HirExprKind, HirMathOp, HirProgram, HirStmt, HirType};
 
@@ -167,18 +167,14 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 #[test]
-fn half_precision_math_is_refused_at_the_call() {
+fn half_precision_math_on_a_constant_runs_as_written() {
     let src = r#"
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [2]>, h: &Tensor<bf16, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, h: &Tensor<bf16, [2]>) -> f32 {
     val r = h.sqrt()
-    return Tensor::scalar(w.sum())
+    w.sum() * r.cast::<f32>().sum()
 }
 "#;
     let ast = syntax_parsing::parse(src).expect("source should parse");
-    let error = lower_program(&ast).expect_err("half precision has no derivative");
-    let LoweringError::NotDifferentiable { span, .. } = error else {
-        panic!("expected NotDifferentiable, got {error:?}");
-    };
-    assert_eq!(span.start, src.find("h.sqrt()").expect("call in source"));
+    let _ = lower_program(&ast).expect("a constant needs no derivative");
 }

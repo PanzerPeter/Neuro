@@ -272,7 +272,7 @@ impl Functions<'_> {
         args: &[HirType],
     ) -> Result<Option<Vec<HirStmt>>, LoweringError> {
         let span = from.span;
-        let mut em = Emitter::new(span);
+        let mut em = Emitter::new(span, self.regions());
         em.declare_stack(BUILT, ty);
         let built = HirExpr::new(HirExprKind::Variable(BUILT.to_string()), ty.clone(), span);
         let read = |method: &str, args: Vec<HirExpr>, ty: &HirType| {

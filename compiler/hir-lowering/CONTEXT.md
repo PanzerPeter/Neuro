@@ -330,9 +330,20 @@ exists. `callee.rs` handles calls.
 - `.map` / `.zip` stay one `TensorApply` forward, and their reverse is one loop with one joint call per
   element for all active inputs. `.reduce`, and a traversal with a capture no call can pass, is a tape
   loop over the flat offset (`walk`), so its function runs once.
-- Only those loops write a tensor element (`Op::Write`), into a fill nothing reads until the loop ends.
-  The replay moves the tensor and writes in place, which is wrong for any tensor still read.
+- Only those loops and the region functions below write a tensor (`Op::Write`), into one nothing reads
+  until the writing ends. The replay moves the tensor and writes in place, which is wrong for any tensor
+  still read.
 - A call to a `@gpu` or `@kernel` function is refused: its derivative would run on the host.
+
+**Parts of a tensor (`regions.rs`).** Slices, gathers, sorts, extremes and diagonals are one operation,
+`Op::Taken`: a value and where its elements were read from. The adjoint is added there in place by a
+generated `__ad_region<N>` loop function.
+- It is a function so that a second derivative recognises the call by name. Written out as a loop, the
+  second pass would differentiate it element by element.
+- A whole `.max()` finds its element by scanning for the value in the reverse pass, and along an axis it
+  keeps `.argmax`'s positions. Both take the lowest index at a tie, as the language rules.
+- An element read of a device tensor copies one element, so in a program that uses `.to` these functions
+  first copy what they read to the host.
 
 **Constants.** `.detach()` and a `@no_grad` call are fences (`Op::Constant`). Detach runs on a clone
 of its receiver, so a second pass still meets the fence. A `@no_grad` call runs as written, by-value
@@ -348,8 +359,7 @@ and `assemble_hessian` calls it once per element. The first derivative's calls a
 so no record crosses a call and none needs an adjoint type. The tape must be able to read its
 own output back, which is why it accepts `loop { C; if !t { break }; B }`, reads one part of a
 tuple-returning call (`Op::Part`) and has `Push` and `Pop` nodes, each the other's adjoint through an
-adjoint stack (`tape/stacks.rs`). It reads an element
-store (`Op::Write`) but not a slice store, so a run-time slice is refused under `order: 2`.
+adjoint stack (`tape/stacks.rs`).
 
 **`grad(f(..))`** (`autodiff/calls.rs`) never reaches a backend. The wrapped call is lowered as written and
 its callee is then renamed to the `__rev` function, so arguments bind and evaluate as they would without
@@ -368,6 +378,11 @@ included; the signature rules are the checker's. Points that are easy to get wro
   positions. The counter advances after the body, not in it, so a `continue` cannot skip it. An
   inclusive range stops on a flag rather than stepping past its end, and a `.step(n)` test is formed so
   it cannot overflow. The backend's guard on a stride covers only a `for`, so the tape emits its own.
+- A mask, a position and an integer tensor run as written and are kept, never differentiated. So is a
+  random tensor, but it advances its generator: it is drawn on a copy of the `Rng`, whose position the
+  tape then moves by the element count. Replaying the call itself would draw other numbers.
+- Casting an active value to a half-precision type is refused. No rule widens its adjoint, and a missing
+  one would be a silent zero.
 - `clamp`'s bounds and `pow`'s exponent are not differentiated. `clamp` passes the adjoint where the
   result equals the input.
 

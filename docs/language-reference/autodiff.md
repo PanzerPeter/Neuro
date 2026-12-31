@@ -231,16 +231,15 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
 - **The cost grows with the parameter.** The Hessian of an `n`-element parameter is built one row at a
   time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
   buffer holds `n²` elements.
-- Under `order: 2`, a row or another slice of a differentiated tensor taken at a position computed at
-  run time (`w[i]` of a matrix in a loop, or a `for` over its rows) is refused where it is taken, in the
-  `@grad` function or in any function it calls. A single element can be read at any position.
+- **The body follows the same rules.** Whatever a `@grad` body may contain, it may contain under
+  `order: 2`.
 
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
 Two fences keep a value out of the derivative, at two granularities. `t.detach()` returns `t`'s data
 as a constant to the derivative, however it was computed. `@no_grad` on a function or method makes every
 call to it from a `@grad` body a constant. The call runs as written and its body is never
-differentiated, so the body may use anything, `.max()` and method calls included.
+differentiated, so the body may use anything the language has.
 
 Semi-gradient temporal-difference learning needs exactly this. Its target is built from the weights
 being trained, and must not be trained itself. Either fence does it:
@@ -301,16 +300,37 @@ expression. Its values may use:
 | `.sum()` and `.mean()`, over the whole tensor or along one `axis:` | the adjoint spread back over what was reduced |
 | a tensor literal or `Tensor::scalar(v)` built from values | each element's adjoint sent back to the value it came from |
 | an element read `t[i, j]`, at literal positions or ones computed at run time, or `.item()` on a rank-0 tensor | the adjoint lands on that one element |
-| a slice `t[1..3, ..]`, `t[(0..3).rev(), 1]` or `t[(0..6).step(2)]` at literal bounds | each element's adjoint lands where it was read from |
+| a slice `t[1..3, ..]`, `t[i, ..]`, `t[(0..3).rev(), 1]` or `t[(0..6).step(2)]`, a row a `for` walks, `.split_at(...)` | each element's adjoint lands where it was read from |
+| `.max()` and `.min()`, over the whole tensor or along one `axis:` | the adjoint goes to the element returned. Of equal elements, that is the first |
+| `.sort(...)` and `.topk(...)` | each element's adjoint goes back to where it was before the sort |
+| `.gather(indices, axis:)` | each row's adjoint is added to the row it was read from, so a row read twice gets both |
+| `mask.select(a, b)` | the adjoint goes to `a` where the mask is true and to `b` elsewhere |
+| `Tensor::concat(...)` and `Tensor::stack(...)` | each part gets its piece of the adjoint |
 | `.t()`, `.permute(...)`, `.reshape(...)`, `.flatten(...)` | the adjoint put back in the receiver's shape and axis order |
-| `einsum(...)` | each operand's adjoint is the contraction of the result's adjoint with the other operands |
-| `as` between integer and float types | the adjoint converted back; zero through an integer |
+| `einsum(...)`, diagonals such as `"ii->"` included | each operand's adjoint is the contraction of the result's adjoint with the other operands |
+| `as` and `.cast::<T>()` between `f32`, `f64` and integer types | the adjoint converted back; zero through an integer |
 | `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)`, `.clamp(lo, hi)` on a float or a float tensor | `exp(x)`, `1/x`, `1/(2·sqrt(x))`, `1 - tanh(x)²`, `cos(x)`, `-sin(x)`, `2/√π·exp(-x²)`, `sign(x)` (0 at exactly 0), `p·x^(p-1)` with the exponent not differentiated, and 1 inside `[lo, hi]`, 0 outside, with the bounds not differentiated |
 | `.clone()` of a tensor | the copy's adjoint goes to the original |
 | `.0` of a newtype that comes from outside the body | none: a constant. A newtype value built in the body is refused |
 | `.detach()`, and a call to a `@no_grad` function or method | none: the value is a constant ([Stopping the gradient](#stopping-the-gradient-detach-and-no_grad)) |
 | `Tensor::zeros()`, `ones()`, `identity()`, literals | constants |
+| `Tensor::random_uniform(&mut r, ...)` and `random_normal`, with `r` a `mut` binding of the body | none: a constant, drawn once |
+| tensor comparisons, mask operators, `.argmax()`, `.argmin()`, `.argsort()`, integer tensors | none: they choose elements, and carry no gradient |
 | comparisons, `&&`, `||`, `!`, and integer arithmetic | none: they decide which path runs, and carry no gradient |
+
+[`examples/tensors/gradient_selection.nr`](../../examples/tensors/gradient_selection.nr) prints the
+gradient of one loss for each way of picking elements. The first takes the largest:
+
+```neuro
+// The largest element. Of equal ones the first gets the gradient.
+@grad
+func peak(x: &Tensor<f32, [4]>) -> f32 {
+    x.max() * 2.0
+}
+```
+
+[`examples/integration/training/word_pooling.nr`](../../examples/integration/training/word_pooling.nr)
+uses them together, in a classifier with an embedding table and dropout.
 
 The statements may be:
 
@@ -414,9 +434,7 @@ cannot be recursive. [`examples/tensors/gradient_methods.nr`](../../examples/ten
 trains a linear layer through its own `forward` method and a batch struct the loss builds.
 
 A callee may read a `&mut` parameter but not write through it, unless it is a `&mut self` method called
-on a struct the body holds. It must return a value. The
-reverse pass of a call runs the callee's forward computation a second time before differentiating
-it, so nothing the callee computes is kept between the two passes. A call that passes a function
+on a struct the body holds. It must return a value. A call that passes a function
 value gets a derivative of the callee for each function passed, the way a generic function gets one
 per type argument, and a passed closure's captures get their gradients like any other input.
 [`examples/tensors/gradient_function_value.nr`](../../examples/tensors/gradient_function_value.nr)
@@ -485,14 +503,16 @@ another function value. What it reads gets the sum of its partials over every el
 [`examples/tensors/gradient_traversal.nr`](../../examples/tensors/gradient_traversal.nr) and
 [`examples/tensors/gradient_fold.nr`](../../examples/tensors/gradient_fold.nr).
 
-An operator that joins a tensor with a dynamic axis to a tensor of another shape is refused when
-either is being differentiated, and so is a reduction along an axis of such a tensor. A scalar
-operand, a math method, `.sum()` and `.mean()` work.
+Some operations on a tensor with a dynamic axis are refused when it is being differentiated: an
+operator or a `.select` joining it to another tensor, `Tensor::concat`, `Tensor::stack`, a slice, and
+`.sum` or `.mean` along an axis. A scalar operand, a math method, a whole-tensor reduction, `.max`,
+`.min` and sorts along an axis, `.gather` and `.cast` work.
+
+A value the loss depends on cannot be cast to `f16`, `bf16` or FP8. A constant can.
 
 Any other construct in a `@grad` body is a compile error that points at it: an assignment to a
 parameter, `&mut` of a local passed to a call or walked by a `for`, a store into a tensor element, a
-`Vec` or an array element at a position computed at run time, `.max()` / `.min()`, and an `einsum`
-operand that repeats a letter (a diagonal, as in a trace). A branch or a loop may change numbers,
+`Vec` or an array element at a position computed at run time. A branch or a loop may change numbers,
 strings, tensors with literal extents, and structs, tuples, arrays and enums of them. It cannot pick
 between two borrowed collections, or replace an enum with a payload that came from outside the body.
 

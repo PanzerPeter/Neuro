@@ -557,51 +557,57 @@ func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     );
 }
 
+/// The cast would drop the gradient without a word, since no half-precision value has one.
 #[test]
-fn a_max_reduction_is_refused() {
-    let error = lowering_error(
-        r#"
-@grad
-func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-    return Tensor::scalar(w.max())
-}
-"#,
-    );
-    assert!(
-        matches!(error, LoweringError::NotDifferentiable { .. }),
-        "got {error:?}"
-    );
-}
-
-#[test]
-fn a_slice_at_a_computed_position_is_refused_only_under_order_two() {
-    let source = |order: &str| {
+fn a_half_precision_cast_is_refused_only_where_a_gradient_goes_through_it() {
+    let source = |of: &str| {
         format!(
             r#"
-@grad{order}
-func loss(w: &mut Tensor<f32, [2, 2]>, row: i64) -> Tensor<f32, []> {{
-    val picked = w[row, ..]
-    return Tensor::scalar(picked.sum())
+@grad(wrt: [w])
+func loss(w: &Tensor<f32, [2]>, x: &Tensor<f32, [2]>) -> f32 {{
+    val h = {of}.cast::<bf16>()
+    w.sum() * h.cast::<f32>().sum()
 }}
 "#
         )
     };
-    let _ = lower(&source(""));
-    refusal_at(&source("(order: 2)"), "w[row, ..]");
+    let _ = lower(&source("x"));
+    refusal_at(&source("w"), "w.cast::<bf16>()");
 }
 
+/// Reading every row of a tensor in a loop adds each row into one running sum. A zero tensor per
+/// row would make the loop quadratic.
 #[test]
-fn an_einsum_along_a_diagonal_is_refused_at_the_contraction() {
-    refusal_at(
-        r#"
-@grad
-func loss(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
-    val trace = einsum("ii->", w)
-    return Tensor::scalar(trace)
-}
-"#,
-        "einsum(",
-    );
+fn a_row_read_in_a_loop_is_added_in_place() {
+    let source = |order: &str| {
+        format!(
+            r#"
+@grad{order}
+func loss(w: &Tensor<f32, [3, 2]>) -> f32 {{
+    mut s = 0.0f32
+    for i in 0..3 {{
+        val x = w[i, ..]
+        s = s + (&x * &x).sum()
+    }}
+    s
+}}
+"#
+        )
+    };
+    let program = lower(&source(""));
+    let reverse = item_function(&program, "__loss__rev");
+    let sums = all_stmts(&reverse.body)
+        .iter()
+        .filter(|stmt| {
+            matches!(stmt, HirStmt::VarDecl { ty, init: Some(init), .. }
+                if *ty == tensor(&[3, 2]) && matches!(init.kind, HirExprKind::TensorFill { .. }))
+        })
+        .count();
+    assert_eq!(sums, 1);
+    let helper = item_function(&program, "__ad_region0");
+    assert_eq!(helper.return_type, HirType::Void);
+    // The second derivative reads the same call back.
+    let _ = lower(&source("(order: 2)"));
 }
 
 const TRAINING_STEP: &str = r#"
@@ -1112,26 +1118,6 @@ func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         all_stmts(&rev.body)
             .iter()
             .any(|stmt| matches!(stmt, HirStmt::While { .. }))
-    );
-}
-
-/// The adjoint of a slice at a run-time position is a loop of element stores, which the
-/// second sweep would have to read back; it is refused at the slice.
-#[test]
-fn a_run_time_slice_is_refused_under_order_two() {
-    refusal_at(
-        r#"
-@grad(order: 2)
-func loss(w: &Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
-    mut s = 0.0f32
-    for i in 0..3 {
-        val x = w[i, ..]
-        s = s + (&x * &x).sum()
-    }
-    return Tensor::scalar(s)
-}
-"#,
-        "w[i, ..]",
     );
 }
 

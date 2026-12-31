@@ -1799,6 +1799,116 @@ func parting_names(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         (0.75, -1.25),
         lambda a, b: (3.0 * a * a * b, a**3),
     ),
+    TensorCase(
+        "whole_extremes",
+        """
+@grad
+func whole_extremes(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    Tensor::scalar(w.max() * w.max() + w.min() * 3.0)
+}
+""",
+        (2, 2),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda a, b, c, d: (0.0, 2.0 * b, 3.0, 0.0),
+    ),
+    TensorCase(
+        "extremes_along_an_axis",
+        """
+@grad
+func extremes_along_an_axis(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    val top = w.max(axis: 1)
+    val low = w.min(axis: 0, keep: true)
+    Tensor::scalar((&top * &top).sum() + (&low * &low * 0.5).sum())
+}
+""",
+        (2, 2),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda a, b, c, d: (0.0, 2.0 * b, c, 2.0 * d + d),
+    ),
+    TensorCase(
+        "selected_by_a_mask",
+        """
+@grad
+func selected_by_a_mask(w: &Tensor<f32, [4]>) -> Tensor<f32, []> {
+    val kept = ((w > 0.0) & (w < 1.5)).select(w * w, w * 0.25)
+    Tensor::scalar(kept.sum())
+}
+""",
+        (4,),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda a, b, c, d: (2.0 * a, 0.25, 0.25, 2.0 * d),
+    ),
+    TensorCase(
+        "gathered_with_repeats",
+        """
+@grad
+func gathered_with_repeats(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    val ids: Tensor<i32, [3]> = [1, 0, 1]
+    val rows = w.gather(&ids)
+    val columns = w.gather(&ids, axis: 1)
+    Tensor::scalar((&rows * &rows).sum() + (&columns * &columns).sum())
+}
+""",
+        (2, 2),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda a, b, c, d: (4.0 * a, 6.0 * b, 6.0 * c, 8.0 * d),
+    ),
+    TensorCase(
+        "joined_parts",
+        """
+@grad
+func joined_parts(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    val doubled = w * 2.0
+    val along: Tensor<f32, [1, 4]> = [[1.0, 2.0, 3.0, 4.0]]
+    val side = Tensor::concat([w, &doubled], axis: 1)
+    val deep = Tensor::stack([&doubled, w], axis: 1)
+    Tensor::scalar((side * along).sum() + (&deep * &deep).sum())
+}
+""",
+        (2, 2),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda *w: tuple(x * 10.0 + k for x, k in zip(w, (7.0, 10.0) * 2)),
+    ),
+    TensorCase(
+        "cast_and_back",
+        """
+@grad
+func cast_and_back(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val wide = w.cast::<f64>()
+    Tensor::scalar((&wide * &wide).cast::<f32>().sum())
+}
+""",
+        (3,),
+        (0.5, 2.0, -1.5),
+        lambda *w: tuple(2.0 * x for x in w),
+    ),
+    TensorCase(
+        "sorted_and_weighted",
+        """
+@grad
+func sorted_and_weighted(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val weights: Tensor<f32, [3]> = [1.0, 10.0, 100.0]
+    val (top, _) = w.topk(k: 2)
+    Tensor::scalar((w.sort() * weights).sum() + (&top * &top).sum())
+}
+""",
+        (3,),
+        (0.5, 2.0, -1.5),
+        lambda a, b, c: (10.0 + 2.0 * a, 100.0 + 2.0 * b, 1.0),
+    ),
+    TensorCase(
+        "along_a_diagonal",
+        """
+@grad
+func along_a_diagonal(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    val d = einsum("ii->i", w)
+    Tensor::scalar((&d * &d).sum() + einsum("ii,ij->", w, w))
+}
+""",
+        (2, 2),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda a, b, c, d: (4.0 * a + b, a, d, 4.0 * d + c),
+    ),
 ]
 
 
@@ -2125,6 +2235,55 @@ func instantiate_generic_cross(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         lambda a, b: (2.0 * a * b, a * a),
         lambda a, b: [2.0 * b, 2.0 * a, 2.0 * a, 0.0],
         callee="generic_cross",
+    ),
+    HessianCase(
+        "rows_at_run_time_twice",
+        """
+@grad(order: 2)
+func rows_at_run_time_twice(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+    mut total = 0.0f32
+    for i in 0..2 {
+        val row = w[i, ..]
+        total += (&row * &row * &row).sum()
+    }
+    Tensor::scalar(total)
+}
+""",
+        (2, 2),
+        (0.5, 2.0, -1.5, 1.0),
+        lambda *w: tuple(3.0 * x * x for x in w),
+        lambda *w: diagonal([6.0 * x for x in w]),
+    ),
+    HessianCase(
+        "gathered_twice",
+        """
+@grad(order: 2)
+func gathered_twice(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val ids: Tensor<i32, [3]> = [1, 0, 1]
+    val rows = w.gather(ids)
+    Tensor::scalar((&rows * &rows * &rows).sum())
+}
+""",
+        (3,),
+        (0.5, 2.0, -1.5),
+        lambda a, b, c: (3.0 * a * a, 6.0 * b * b, 0.0),
+        lambda a, b, c: diagonal([6.0 * a, 12.0 * b, 0.0]),
+    ),
+    HessianCase(
+        "sorted_and_clamped_twice",
+        """
+@grad(order: 2)
+func sorted_and_clamped_twice(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
+    val weights: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
+    val s = w.sort()
+    val c = w.clamp(-1.0, 1.0)
+    Tensor::scalar((&s * &s * &s * weights).sum() + (&c * &c).sum())
+}
+""",
+        (3,),
+        (0.5, 2.0, -1.5),
+        lambda a, b, c: (6.0 * a * a + 2.0 * a, 9.0 * b * b, 3.0 * c * c),
+        lambda a, b, c: diagonal([12.0 * a + 2.0, 18.0 * b, 6.0 * c]),
     ),
 ]
 

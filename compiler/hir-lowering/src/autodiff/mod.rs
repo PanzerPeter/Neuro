@@ -51,6 +51,7 @@ mod callee;
 mod calls;
 mod emit;
 mod names;
+mod regions;
 mod rules;
 mod sweep;
 mod tape;
@@ -593,9 +594,6 @@ struct Derivative {
     /// The loss, held where the reverse sweep cannot overwrite it.
     loss: Leaf,
     gradients: Vec<Gradient>,
-    /// Where the first element read at a position known only at run time is, whose adjoint
-    /// is an element store no tape can read back.
-    run_time_read: Option<Span>,
 }
 
 /// One gradient a derivative takes: its name, the value holding it, its type, the
@@ -630,7 +628,7 @@ fn differentiate(
         .collect();
     let tape = tape::linearize(primal, &names, functions, bound, fields, rerun)?;
 
-    let mut em = Emitter::new(primal.span);
+    let mut em = Emitter::new(primal.span, functions.regions());
     let mut sweep = Sweep::new(functions, &primal.name, split, &tape.active);
     let loss_ty = primal.return_type.referent();
 
@@ -699,7 +697,6 @@ fn differentiate(
         em,
         loss,
         gradients,
-        run_time_read: tape::run_time_read(&tape.nodes),
     })
 }
 
@@ -877,9 +874,6 @@ fn hessian_vector_product(
     extra: &[HirParam],
     fields: &[WrtField],
 ) -> Result<HirFunction, LoweringError> {
-    if let Some(span) = derivative.run_time_read {
-        return Err(run_time_read(&primal.name, span));
-    }
     let span = primal.span;
     let direction_ty = match &gradient.ty {
         tensor @ HirType::Tensor { .. } => HirType::Reference {
@@ -984,16 +978,6 @@ fn hessian_vector_product(
         target: HirTarget::Host,
         span,
     })
-}
-
-/// The refusal of a slice at a position known only at run time under `order: 2`: its adjoint
-/// is a loop of element stores, which the second sweep cannot read back.
-fn run_time_read(function: &str, span: Span) -> LoweringError {
-    LoweringError::NotDifferentiable {
-        function: function.to_string(),
-        construct: "a slice at a position known only at run time, under `order: 2`".to_string(),
-        span,
-    }
 }
 
 /// Emit into `em` the Hessian of a parameter of type `ty`, one row per element:

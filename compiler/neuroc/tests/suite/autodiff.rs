@@ -62,13 +62,13 @@ fn a_body_the_transform_refuses_is_reported_where_it_is() {
     let source = r#"
 @grad
 func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-    val top = w.max()
-    return Tensor::scalar(top)
+    val top = w.cast::<bf16>()
+    return Tensor::scalar(top.cast::<f32>().sum())
 }
 "#;
     let diagnostics = test
         .check("grad_refused.nr", source)
-        .expect_err("a `.max()` in a `@grad` body has no derivative rule yet");
+        .expect_err("a half-precision value has no derivative rule yet");
     assert!(
         diagnostics.contains("cannot differentiate"),
         "{diagnostics}"

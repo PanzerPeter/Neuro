@@ -113,11 +113,11 @@ impl<'f> Linearizer<'f> {
                 value,
                 ty,
                 span,
-            } if is_arithmetic(*op) && is_float_valued(ty) && self.is_local(place, *span) => {
+            } if (is_arithmetic(*op) || !is_float_valued(ty)) && self.is_local(place, *span) => {
                 let target = place.to_expr(*span);
                 let left = self.leaf(&target)?;
                 let right = self.leaf(value)?;
-                self.known_extents([&left, &right], *span)?;
+                self.known_extents(&[&left, &right], *span)?;
                 let op = Op::Binary {
                     op: *op,
                     left,
