@@ -41,7 +41,7 @@ impl TypeChecker {
     /// The impl's parameters bound for the instance `args` of `base`, or `None` when the
     /// instance is not one the impl covers: its pattern does not match, or a pattern impl's
     /// bounds are not met.
-    pub(super) fn impl_subst_for(
+    pub(crate) fn impl_subst_for(
         &mut self,
         imp: &ImplDef,
         base: &str,

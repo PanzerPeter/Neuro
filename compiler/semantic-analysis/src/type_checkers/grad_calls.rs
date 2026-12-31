@@ -2,9 +2,9 @@
 //
 // The wrapped call is checked as any call is, so its arguments, borrows and moves follow the
 // ordinary rules and end with it. Only its type changes: from `f`'s result to the pair
-// `check_grad_attributes` recorded for `f`. For a generic function that pair is written over
-// the function's own parameters, so it is substituted with the signature
-// (`check_generic_call`); for anything else it is the type itself.
+// `check_grad_attributes` recorded for `f`. Each place a call reads its callee's return type
+// asks `call_result`, which gives that pair in its place, so a generic callee's is
+// substituted with the rest of its signature.
 
 use ast_types::{Expr, Stmt};
 use shared_types::Span;
@@ -20,12 +20,12 @@ pub(crate) const GRAD_BUILTIN: &str = "grad";
 /// is told what replaced each.
 pub(crate) const REMOVED_METHODS: [&str; 4] = ["backward", "grad", "zero_grad", "hessian"];
 
-/// The `grad` call being checked: the span of the call it wraps, and what that call
-/// resolved to when it is a method.
+/// The `grad` call being checked: the span of the call it wraps, and whether that call
+/// resolved to a `@grad` function or method.
 #[derive(Debug, Clone)]
 pub(crate) struct GradCall {
     span: Span,
-    method: Option<String>,
+    differentiates: bool,
 }
 
 fn peel_parens(mut expr: &Expr) -> &Expr {
@@ -37,11 +37,11 @@ fn peel_parens(mut expr: &Expr) -> &Expr {
 
 /// The call `expr` is. Arguments written out of order with effects leave it at the end of a
 /// block binding them, which spans the call itself where a written block spans its braces.
-fn written_call(expr: &Expr) -> Option<(&Expr, Span)> {
+fn written_call(expr: &Expr) -> Option<Span> {
     match expr {
-        Expr::Call { func, span, .. } => Some((func, *span)),
+        Expr::Call { span, .. } => Some(*span),
         Expr::Block { stmts, span } => match stmts.last() {
-            Some(Stmt::Expr(last)) => written_call(last).filter(|(_, call)| call == span),
+            Some(Stmt::Expr(last)) => written_call(last).filter(|call| call == span),
             _ => None,
         },
         _ => None,
@@ -59,7 +59,7 @@ impl TypeChecker {
             return Type::Unknown;
         };
         let call = peel_parens(wrapped);
-        let Some((func, call_span)) = written_call(call) else {
+        let Some(call_span) = written_call(call) else {
             let _ = self.check_expr(wrapped, None);
             self.grad_call_error(
                 "takes a call to a `@grad` function written in place, `grad(loss(&x))`, not a value computed before",
@@ -69,50 +69,36 @@ impl TypeChecker {
         };
         let outer = self.grad_call.replace(GradCall {
             span: call_span,
-            method: None,
+            differentiates: false,
         });
         let found = self.check_expr(call, None);
         let resolved = std::mem::replace(&mut self.grad_call, outer);
         if matches!(found, None | Some(Type::Unknown)) {
             return Type::Unknown;
         }
-        let key = match func {
-            // A local of function type named like the function shadows it, and a call
-            // through a function value runs no derivative.
-            Expr::Identifier(callee) => self
-                .symbols
-                .lookup(&callee.name)
-                .is_none()
-                .then(|| callee.name.clone()),
-            Expr::Path { .. } => self.callee_key(func),
-            _ => resolved.and_then(|resolved| resolved.method),
-        };
-        let Some(result) = key.as_ref().and_then(|key| self.grad_results.get(key)) else {
+        if !resolved.is_some_and(|call| call.differentiates) {
             self.grad_call_error(
-                "takes a direct call to a `@grad` function or method, and this callee has no `@grad`",
+                "takes a direct call to a `@grad` function or method, and this callee has no `@grad`; a method called through a trait (`dyn Trait`, or a bound) has none, since the trait does not say which implementor's derivative to run",
                 call_span,
             );
             return Type::Unknown;
+        }
+        found.unwrap_or(Type::Unknown)
+    }
+
+    /// What the call at `span` of the function or method `key`, declared to return `ret`,
+    /// returns: the pair `grad` yields when a `grad` wraps the call.
+    pub(crate) fn call_result(&mut self, key: &str, ret: Type, span: Span) -> Type {
+        if self.grad_call.as_ref().is_none_or(|call| call.span != span) {
+            return ret;
+        }
+        let Some(result) = self.grad_result(key, span) else {
+            return ret;
         };
-        match key.is_some_and(|key| self.generic_funcs.contains_key(&key)) {
-            // Substituted with the rest of the signature.
-            true => found.unwrap_or(Type::Unknown),
-            false => result.clone(),
+        if let Some(call) = self.grad_call.as_mut() {
+            call.differentiates = true;
         }
-    }
-
-    /// Whether the call at `span` is the one a `grad` wraps.
-    pub(crate) fn is_differentiated_call(&self, span: Span) -> bool {
-        self.grad_call
-            .as_ref()
-            .is_some_and(|call| call.span == span)
-    }
-
-    /// Note that the method call at `span` resolved to the method `key`.
-    pub(crate) fn note_method_callee(&mut self, span: Span, key: &str) {
-        if let Some(call) = self.grad_call.as_mut().filter(|call| call.span == span) {
-            call.method = Some(key.to_string());
-        }
+        result
     }
 
     fn grad_call_error(&mut self, problem: &str, span: Span) {

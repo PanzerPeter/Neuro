@@ -58,6 +58,9 @@ const CLOSURE_PREFIX: &str = "__ad_lambda";
 const RECORD_PREFIX: &str = "__ad_record";
 const ARMS_PREFIX: &str = "__ad_arms";
 
+/// The prefix of a function copying a value a `@no_grad` call consumes.
+const COPY_PREFIX: &str = "__ad_copy";
+
 /// The reverse function's parameter holding the record, and the record's fields.
 const RECORD: &str = "__ad_kept";
 const FIELD_PREFIX: &str = "kept";
@@ -245,6 +248,8 @@ pub(crate) struct Calls {
     names: HashMap<String, String>,
     pairs: HashMap<String, Building>,
     pending: Vec<Request>,
+    /// The function copying a value of each type, by its mangled name, `None` for one nothing copies.
+    pub(super) copies: HashMap<String, Option<String>>,
     /// Every item built so far, which a second derivative reads like any other of the
     /// program's.
     pub(super) built: Vec<HirItem>,
@@ -281,7 +286,16 @@ impl Calls {
         name
     }
 
-    fn add(&mut self, item: HirItem) {
+    /// Note whether a value of `ty` can be copied, and name the function that does.
+    pub(super) fn copy(&mut self, ty: &HirType, copies: bool) -> String {
+        let name = format!("{COPY_PREFIX}{}", self.copies.len());
+        let _ = self
+            .copies
+            .insert(crate::mangle_type(ty), copies.then(|| name.clone()));
+        name
+    }
+
+    pub(super) fn add(&mut self, item: HirItem) {
         self.built.push(item.clone());
         self.ready.push(item);
     }

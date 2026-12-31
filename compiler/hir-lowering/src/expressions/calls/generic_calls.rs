@@ -74,9 +74,9 @@ impl Lowerer {
         let lowered_args = coerce_to_params(lowered_args, &param_tys);
 
         let mangled = crate::mangle_instance(name, &template.generics, &subst, &const_subst);
-        if crate::autodiff::is_grad(&template.attributes) {
+        if let Some(result) = self.written_grad_results.function(name).cloned() {
             let written = ast_types::FunctionDef {
-                return_type: Some(crate::autodiff::gradient_result(&template)),
+                return_type: Some(result),
                 body: Vec::new(),
                 ..(*template).clone()
             };

@@ -227,7 +227,7 @@ impl TypeChecker {
 
     /// What a generic method declares itself, read while its parameters are in scope so
     /// the const types and bounds resolve against them.
-    pub(super) fn method_generics(
+    pub(crate) fn method_generics(
         &self,
         generics: &[ast_types::GenericParam],
         where_predicates: &[ast_types::Expr],

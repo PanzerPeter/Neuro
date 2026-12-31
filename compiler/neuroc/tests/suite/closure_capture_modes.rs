@@ -696,3 +696,30 @@ func main() -> i32 {
     // 3 + 3 + ("four!" 5 + "four" 4)
     assert_eq!(test.run_leak_checked("capture_parts.nr", source), 3 + 3 + 9);
 }
+
+/// A program with a `@grad` function of several gradients lost what the checker recorded about
+/// each closure, so a moved `string` was freed by the closure and by its first owner.
+#[test]
+fn regression_a_moved_capture_beside_a_gradient_struct_was_freed_twice() {
+    let source = r#"
+@grad
+func two(x: f64, y: f64) -> f64 { x * y }
+func main() -> i32 {
+    for i in 0..3 {
+        val s = "owned{i}"
+        val f = || s
+        println("{f()}")
+    }
+    val (_, g) = grad(two(2.0, 3.0))
+    println("{g.x}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of(
+            "regression_a_moved_capture_beside_a_gradient_struct_was_freed_twice.nr",
+            source
+        ),
+        "owned0\nowned1\nowned2\n3.0\n"
+    );
+}

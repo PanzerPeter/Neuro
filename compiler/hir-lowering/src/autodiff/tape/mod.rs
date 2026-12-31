@@ -43,6 +43,7 @@ use positions::{
 
 mod calls;
 mod control;
+mod copies;
 mod exits;
 mod leaf;
 mod matching;
@@ -1127,6 +1128,10 @@ impl<'f> Linearizer<'f> {
             HirExprKind::TupleIndex { object, index } => {
                 let object = self.leaf(object)?;
                 self.project(&object, Step::Tuple(*index), &expr.ty, expr.span)
+            }
+            HirExprKind::NewtypeAccess { object } => {
+                let object = self.leaf(object)?;
+                self.project(&object, Step::Newtype, &expr.ty, expr.span)
             }
             HirExprKind::Index { object, index } => {
                 let object = self.leaf(object)?;

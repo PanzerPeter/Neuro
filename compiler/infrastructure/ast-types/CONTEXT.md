@@ -55,9 +55,10 @@ parser builds `Place::TupleIndex` for a newtype's `.0` too, and the checker refu
   handles it apart from the arithmetic family.
 - **`FunctionMode` variants are ordered weakest first**: `a <= b` means a value of mode `a` fits a
   slot of mode `b`.
-- **`Expr::Closure::capture` is written by the checker**: `ClosureCapture` holds, in a `RefCell`,
-  the names taken by value. Lowering must therefore run on the tree `type_check` saw (a later
-  clone carries the names). A `Span`-keyed side table would collide across modules.
+- **`Expr::Closure::capture` is written by the checker**: `ClosureCapture` holds, in an
+  `Rc<RefCell>`, the names taken by value. Every clone of the literal shares them, because the checker may
+  walk a clone (it declares gradient structs on one) while lowering reads the original. A
+  `Span`-keyed side table would collide across modules.
 - **A composition `f >> g`** is an `Expr::Closure` whose one parameter is `COMPOSE_PARAM`
   (`$compose`, which no source can spell). Checker and lowering give it the first stage's
   parameter type when no context types it.

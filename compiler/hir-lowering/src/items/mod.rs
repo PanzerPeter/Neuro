@@ -328,8 +328,6 @@ impl Lowerer {
         // The `@grad` functions, concrete and instantiated, whose derivatives are derived
         // once everything they might call has been lowered.
         let mut grads = Vec::new();
-        // The `@grad` methods, as (type, method): each gains a derivative method of its own.
-        let mut grad_methods = Vec::new();
         for item in items {
             match item {
                 // A generic template is not lowered directly; only its concrete
@@ -351,15 +349,7 @@ impl Lowerer {
                 Item::Struct(def) => hir_items.push(HirItem::Struct(self.lower_struct(def)?)),
                 Item::Enum(def) => hir_items.push(HirItem::Enum(self.lower_enum(def)?)),
                 Item::Impl(def) => {
-                    let lowered = self.lower_impl(def)?;
-                    for method in &def.methods {
-                        if crate::autodiff::is_grad(&method.attributes) {
-                            let owner = &lowered.type_name;
-                            hir_items.extend(self.gradient_struct_item(owner, method));
-                            grad_methods.push((owner.clone(), method.name.name.clone()));
-                        }
-                    }
-                    hir_items.push(HirItem::Impl(lowered));
+                    hir_items.push(HirItem::Impl(self.lower_impl(def)?));
                 }
                 Item::Const(def) => hir_items.push(HirItem::Const(self.lower_const(def)?)),
                 // A newtype is transparent at runtime and produces no HIR item; it
@@ -470,6 +460,7 @@ impl Lowerer {
         hir_items.append(&mut self.closure_items);
         // `@grad` lowers to the function plus its derivative `__f__rev`, derived from the
         // lowered bodies.
+        self.marks.cloned = self.clone_structs.clone();
         let mut calls = crate::autodiff::Calls::default();
         let derived = crate::autodiff::derive_reverses(
             &hir_items,
@@ -482,7 +473,6 @@ impl Lowerer {
         hir_items.extend(derived);
         crate::autodiff::derive_method_reverses(
             &mut hir_items,
-            &grad_methods,
             &self.grad_specializations,
             &self.grad_params,
             &self.structs,

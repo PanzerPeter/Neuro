@@ -155,7 +155,8 @@ Parameters with bounds and written `const` ones are left alone.
 A name only passed on to another type (`impl<S> Layer<S>`) is settled by `kind_passed_sizes` from
 that type's declaration. It runs per file, and again over the resolved program, where names are
 canonical and aliased tensors have become `Type::Tensor`. `loss::Grad<N>` is settled from the `@grad`
-function's own parameters, since the struct is only declared after parsing.
+function's own parameters, since the struct is only declared after parsing. A method's needs a second
+pass: it lists the block's parameters too, and the first pass is what gives those their kinds.
 
 ### Items
 - `parse_item_list` serves both a file and a `module { }` block. Aliases from every nesting level

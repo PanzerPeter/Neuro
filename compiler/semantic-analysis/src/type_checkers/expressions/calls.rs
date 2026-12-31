@@ -147,6 +147,7 @@ impl TypeChecker {
             }
         };
 
+        let return_type = self.call_result(func_name, return_type, span);
         let args = self.borrow_kernel_inputs(func_name, args);
         let found = self.check_call_args(&args, &param_types, span);
         Some(self.dynamic_call_result(&param_types, &found, &return_type, span))
@@ -680,7 +681,6 @@ impl TypeChecker {
                 // Calling a `&mut self` method takes an exclusive borrow of the
                 // receiver for the call: the receiver must be a mutable
                 // place and must not already be borrowed.
-                self.note_method_callee(*span, &mangled);
                 if self.mut_self_methods.contains(&mangled) {
                     self.check_mut_self_receiver(object, &obj_ty, *fa_span);
                 }
@@ -702,7 +702,9 @@ impl TypeChecker {
                     let first = methods.first().and_then(|m| m.rhs.clone());
                     let (arg_ty, method) = self.select_operator_method(false, arg, methods);
                     return Some(match (method, first) {
-                        (Some(method), _) => method.result,
+                        (Some(method), _) => {
+                            self.call_result(&method.mangled, method.result, *span)
+                        }
                         (None, Some(expected)) if !matches!(arg_ty, Type::Unknown) => {
                             self.record_type_mismatch(&expected, arg_ty, arg.span());
                             Type::Unknown
@@ -720,6 +722,7 @@ impl TypeChecker {
                     _ => return Some(Type::Unknown),
                 };
 
+                let return_type = self.call_result(&mangled, return_type, *span);
                 let visible_params = if param_types.is_empty() {
                     &param_types[..]
                 } else {
@@ -837,6 +840,7 @@ impl TypeChecker {
                 // Its own parameters, if it declares any, follow the type's in the one
                 // turbofish the call can write.
                 let callee = format!("{}::{}", type_name.name, member.name);
+                let return_type = self.call_result(&mangled, return_type, *span);
                 if let Some(sig) = self.assoc_generic_signature(
                     &type_name.name,
                     &mangled,

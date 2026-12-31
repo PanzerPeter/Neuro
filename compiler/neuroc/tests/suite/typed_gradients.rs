@@ -548,3 +548,29 @@ fn a_local_closure_owning_a_string_must_be_written_at_the_call() {
     let direct = program("    println(\"{grad(f(1.0, move |v: f64| v * (s.len() as f64))).1}\")\n");
     prints("direct.nr", &direct, "3.0\n");
 }
+
+/// A closure calling a captured closure, in the body of a function with several gradients:
+/// `2 w0 sum(w)` at `w = [1, 2, 3, 4]`, `y = 2`.
+#[test]
+fn regression_a_captured_closure_beside_a_gradient_struct_was_refused() {
+    let source = r#"
+@grad
+func two(w: &Tensor<f32, [4]>, y: f32) -> f32 {
+    val f = |t: f32| -> f32 { t * w[0] }
+    w.map(|x| f(x)).sum() * y
+}
+func main() -> i32 {
+    val w: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
+    val (l, g) = grad(two(&w, 2.0))
+    println("{l} {g.w[0]} {g.w[1]} {g.y}")
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of(
+            "regression_a_captured_closure_beside_a_gradient_struct_was_refused.nr",
+            source
+        ),
+        "20.0 22.0 2.0 10.0\n"
+    );
+}

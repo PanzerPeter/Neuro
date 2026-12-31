@@ -122,10 +122,19 @@ impl Lowerer {
         let HirExprKind::Call { callee, args } = &mut expr.kind else {
             return Err(not_a_call());
         };
+        let key = grad_key(callee).ok_or_else(not_a_call)?;
+        let grad = self
+            .grad_params
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| LoweringError::Malformed {
+                detail: format!("`grad` of a call to '{key}', which has no derivative"),
+            })?;
         // `Obj::loss(&o, &x)` runs the derivative `o.loss(&x)` would: a method called by
-        // path takes its receiver as the first argument.
+        // path takes its receiver as the first argument, which an associated function's
+        // declared parameters account for.
         if let HirExprKind::Path { member, .. } = &callee.kind
-            && !args.is_empty()
+            && args.len() > grad.names.len()
         {
             let receiver = match args.remove(0) {
                 HirExpr {
@@ -139,18 +148,17 @@ impl Lowerer {
                 field: member.clone(),
             };
         }
-        let key = self.grad_key(callee).ok_or_else(not_a_call)?;
-        let grad = self
-            .grad_params
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| LoweringError::Malformed {
-                detail: format!("`grad` of a call to '{key}', which has no derivative"),
-            })?;
+        let owner = grad_owner(callee).map(|owner| method_key(owner, ""));
         let (key, captured) = self.specialize(key, args, &grad)?;
+        let name = owner
+            .and_then(|owner| key.strip_prefix(&owner))
+            .unwrap_or(&key);
         match &mut callee.kind {
-            HirExprKind::Variable(function) => {
-                *function = reverse_name(&key);
+            HirExprKind::Variable(function)
+            | HirExprKind::Path {
+                member: function, ..
+            } => {
+                *function = reverse_name(name);
                 let HirType::Function { params, ret } = &mut callee.ty else {
                     return Err(not_a_call());
                 };
@@ -159,12 +167,8 @@ impl Lowerer {
             }
             // The method-name callee carries the call's result type, as every method call's
             // does.
-            HirExprKind::FieldAccess { object, field } => {
-                let HirType::Struct(owner) = object.ty.referent() else {
-                    return Err(not_a_call());
-                };
-                let method = key.strip_prefix(&method_key(owner, "")).unwrap_or(&key);
-                *field = reverse_name(method);
+            HirExprKind::FieldAccess { field, .. } => {
+                *field = reverse_name(name);
                 callee.ty = grad.result.clone();
             }
             _ => return Err(not_a_call()),
@@ -347,18 +351,31 @@ impl Lowerer {
         }
         Some(reads)
     }
+}
 
-    /// The key `callee` names a derivative under: a function's own name, or the
-    /// `Type__method` key of a method called on a receiver of a known struct type.
-    fn grad_key(&self, callee: &HirExpr) -> Option<String> {
-        match &callee.kind {
-            HirExprKind::Variable(function) => Some(function.clone()),
-            HirExprKind::FieldAccess { object, field } => match object.ty.referent() {
-                HirType::Struct(type_name) => self.impl_methods.get(type_name)?.get(field).cloned(),
-                _ => None,
-            },
+/// The type whose method or associated function `callee` names.
+fn grad_owner(callee: &HirExpr) -> Option<&str> {
+    match &callee.kind {
+        HirExprKind::Path { type_name, .. } => Some(type_name),
+        HirExprKind::FieldAccess { object, .. } => match object.ty.referent() {
+            HirType::Struct(name) | HirType::Enum(name) | HirType::Newtype { name, .. } => {
+                Some(name)
+            }
             _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The key `callee` names a derivative under: a function's own name, or `Type__name` for a
+/// method called on a receiver of a known type and an associated function.
+fn grad_key(callee: &HirExpr) -> Option<String> {
+    match &callee.kind {
+        HirExprKind::Variable(function) => Some(function.clone()),
+        HirExprKind::FieldAccess { field: name, .. } | HirExprKind::Path { member: name, .. } => {
+            Some(method_key(grad_owner(callee)?, name))
         }
+        _ => None,
     }
 }
 

@@ -491,6 +491,8 @@ struct Lowerer {
     /// Lowered name of each `@grad` function, generic instances included → its parameter
     /// names in order and what it differentiates.
     grad_params: HashMap<String, autodiff::GradParams>,
+    /// What `grad` of a call to each `@grad` function or method returns, as written.
+    written_grad_results: autodiff::GradResults,
     /// The `@no_grad` and `@checkpoint` functions lowered so far.
     marks: autodiff::Marks,
     /// The derivatives `grad` calls passing function values asked for, one per
@@ -607,6 +609,8 @@ struct GenericMethod {
     type_name: String,
     self_type: HirType,
     def: ast_types::MethodDef,
+    /// What `grad` of a call to it returns, for a `@grad` method.
+    grad_result: Option<ast_types::Type>,
     subst: HashMap<String, HirType>,
     const_subst: HashMap<String, u64>,
     const_types: HashMap<String, HirType>,
@@ -648,7 +652,8 @@ struct MonoEnum {
 /// program never triggers these.
 pub fn lower_program(items: &[Item]) -> Result<HirProgram, LoweringError> {
     let mut lowerer = Lowerer::new();
-    let items = autodiff::with_gradient_structs(items);
+    let (items, written) = autodiff::with_gradient_structs(items);
+    lowerer.written_grad_results = written;
     let items = lowerer.kernel_signatures(&items);
     lowerer.register_items(&items)?;
     lowerer.lower_program(&items)
@@ -730,6 +735,7 @@ impl Lowerer {
             rev_head: None,
             flat_counter: 0,
             grad_params: HashMap::new(),
+            written_grad_results: autodiff::GradResults::default(),
             marks: autodiff::Marks::default(),
             grad_specializations: Vec::new(),
             grad_takes_functions: false,

@@ -180,45 +180,64 @@ impl Net {
 
 /// The forms a derivative is not yet derived for, each refused at the attribute.
 #[test]
-fn grad_on_an_associated_function_a_trait_impl_or_a_generic_impl_is_not_supported_yet() {
-    for src in [
-        r#"
-struct Net { scale: f32 }
-impl Net {
-    @grad
-    func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-        Tensor::scalar(w.sum())
-    }
-}
-"#,
+fn grad_on_an_associated_function_a_trait_impl_and_a_generic_impl_types_the_gradient() {
+    let errors = semantic_errors(
         r#"
 struct Net { scale: f32 }
 trait Objective {
-    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []>
+    func score(&self, w: &Tensor<f32, [2]>) -> f32
+}
+impl Net {
+    @grad(order: 2)
+    func loss(w: &Tensor<f32, [2]>) -> f32 { w.sum() }
 }
 impl Objective for Net {
     @grad
-    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-        Tensor::scalar(w.sum())
-    }
+    func score(&self, w: &Tensor<f32, [2]>) -> f32 { w.sum() * self.scale }
 }
-"#,
-        r#"
 struct Holder<T> { value: T }
 impl<T> Holder<T> {
     @grad
-    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-        Tensor::scalar(w.sum())
-    }
+    func loss(&self, w: &Tensor<f32, [2]>) -> f32 { w.sum() }
 }
+func f(n: &Net, h: &Holder<i32>, w: &Tensor<f32, [2]>) {
+    val a: (f32, Tensor<f32, [2]>, Tensor<f32, [2, 2]>) = grad(Net::loss(w))
+    val b: (f32, Tensor<f32, [2]>) = grad(n.score(w))
+    val c: (f32, Tensor<f32, [2]>) = grad(Net::score(n, w))
+    val d: (f32, Tensor<f32, [2]>) = grad(h.loss(w))
+}
+func main() -> i32 { 0 }
 "#,
-    ] {
-        let error = single_error(src);
+    );
+    assert!(errors.is_empty(), "got {errors:?}");
+}
+
+#[test]
+fn grad_through_a_trait_object_or_a_bound_is_refused() {
+    for signature in ["f(n: &dyn Objective, ", "f<T: Objective>(n: &T, "] {
+        let src = format!(
+            r#"
+struct Net {{ scale: f32 }}
+trait Objective {{
+    func score(&self, x: f32) -> f32
+}}
+impl Objective for Net {{
+    @grad
+    func score(&self, x: f32) -> f32 {{ x * self.scale }}
+}}
+func {signature}x: f32) -> f32 {{
+    val (l, _) = grad(n.score(x))
+    l
+}}
+func main() -> i32 {{ 0 }}
+"#
+        );
+        let error = single_error(&src);
         assert!(
-            matches!(error, TypeError::GradFormUnsupported { .. }),
+            error.to_string().contains("through a trait"),
             "got {error:?}"
         );
-        assert_eq!(error.span().start, offset_of(src, "@grad"));
+        assert_eq!(error.span().start, offset_of(&src, "n.score(x)"));
     }
 }
 
@@ -546,22 +565,24 @@ fn an_order_beyond_two_is_rejected_at_the_value() {
 /// A method's derivative takes first derivatives only; `order: 2` there is refused at the
 /// argument rather than silently ignored.
 #[test]
-fn order_two_on_a_method_is_not_supported_yet() {
-    let src = r#"
-struct Net { scale: f32 }
+fn order_two_on_a_method_adds_the_second_derivative() {
+    let errors = semantic_errors(
+        r#"
+struct Net { export w: Tensor<f32, [3]> }
 impl Net {
-    @grad(order: 2)
-    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-        Tensor::scalar(w.sum() * self.scale)
-    }
+    @grad(wrt: [self.w, x], order: 2)
+    func loss(&self, x: &Tensor<f32, [2]>) -> f32 { self.w.sum() * x.sum() }
 }
-"#;
-    let error = single_error(src);
-    assert!(
-        matches!(error, TypeError::GradFormUnsupported { .. }),
-        "got {error:?}"
+func f(n: &Net, x: &Tensor<f32, [2]>) {
+    val (_, g, h) = grad(n.loss(x))
+    val first: &Tensor<f32, [3]> = &g.w
+    val second: &Tensor<f32, [3, 3]> = &h.w
+    val other: &Tensor<f32, [2, 2]> = &h.x
+}
+func main() -> i32 { 0 }
+"#,
     );
-    assert_eq!(error.span().start, offset_of(src, "order"));
+    assert!(errors.is_empty(), "got {errors:?}");
 }
 
 #[test]
@@ -578,12 +599,11 @@ func eval(x: &Tensor<f32, [2]>) -> f32 {
 }
 
 #[test]
-fn no_grad_is_refused_beside_grad_with_arguments_and_on_a_method() {
+fn no_grad_is_refused_beside_grad_and_with_arguments() {
     for src in [
         "@grad\n@no_grad\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
         "@no_grad(fast)\nfunc eval(x: f32) -> f32 {\n    x\n}\n",
         "@no_grad(fast: true)\nfunc eval(x: f32) -> f32 {\n    x\n}\n",
-        "struct S { x: f32 }\nimpl S {\n    @no_grad\n    func get(&self) -> f32 {\n        self.x\n    }\n}\n",
     ] {
         let error = single_error(src);
         assert!(

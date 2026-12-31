@@ -247,8 +247,10 @@ it. Closures capture it like any scalar.
 differentiated parameter's own type or the struct `f::Grad`. `autodiff/types.rs` decides which, and the
 checker holds a copy to keep in step.
 Derivation runs after every function, instance and closure is lowered, since a body may call any of
-them. A generic template is derived per instance. A method's reverse joins the same `impl` as
-`__method__rev`. User names cannot contain `__`, so generated ones never clash.
+them. A generic template is derived per instance. A method's reverse is `__method__rev` in an `impl` of
+its own that names no trait, since a trait's `impl` may hold only what the trait lists. Its
+Hessian-vector products are free functions taking `self` as their first parameter. User names cannot
+contain `__`, so generated ones never clash.
 
 **Pipeline.** `tape/` flattens a body into one-operation entries and marks activity. Every branch is a
 `Branch`, every loop a `Loop`, and nothing on the tape jumps. `sweep.rs` emits the reverse
@@ -334,7 +336,10 @@ exists. `callee.rs` handles calls.
 
 **Constants.** `.detach()` and a `@no_grad` call are fences (`Op::Constant`). Detach runs on a clone
 of its receiver, so a second pass still meets the fence. A `@no_grad` call runs as written, by-value
-arguments copied, since the reverse pass reads them again; one that cannot be copied is refused. The
+arguments copied (`tape/copies.rs`), since the reverse pass reads them again. A type's own `clone` wins,
+because a part-by-part copy of a `Drop` type would release a resource twice; without one it is refused.
+Enums and collections are copied by generated `__ad_copy<N>` functions. A newtype value is always a
+constant: a body that builds one is refused. The
 receiver of a method is a constant except for its `wrt:` paths: an entry seeds the activity set while
 staying inactive, so the sweep leaves its adjoint for the gradient.
 

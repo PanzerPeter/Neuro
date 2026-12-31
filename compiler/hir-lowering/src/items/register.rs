@@ -60,20 +60,12 @@ impl Lowerer {
                 }
             }
         }
-        let grad_methods = crate::autodiff::methods_with_gradient_struct(items);
-        for (name, ..) in &grad_methods {
-            self.structs.insert(name.clone(), Vec::new());
-        }
         for item in items {
             if let Item::Struct(def) = item
                 && def.generics.is_empty()
             {
                 self.register_struct(def)?;
             }
-        }
-        for (name, owner, method) in grad_methods {
-            let fields = self.method_gradients(owner, method)?;
-            self.structs.insert(name, fields);
         }
         self.grad_takes_functions = crate::autodiff::grad_takes_functions(items);
         for item in items {
@@ -347,6 +339,10 @@ impl Lowerer {
                     type_name: struct_name.to_string(),
                     self_type: self_ty,
                     def: method.clone(),
+                    grad_result: self
+                        .written_grad_results
+                        .method(def, &method.name.name)
+                        .cloned(),
                     subst: self.type_subst.clone(),
                     const_subst: self.const_subst.clone(),
                     const_types: self.const_types.clone(),
@@ -365,18 +361,32 @@ impl Lowerer {
             {
                 self.extent_sigs.insert(mangled.clone(), sig);
             }
-            if crate::autodiff::is_grad(&method.attributes) {
-                let result = self.method_gradient_result(struct_name, method)?;
-                let grad =
-                    crate::autodiff::GradParams::of(&method.params, &method.attributes, result)?;
-                self.grad_params.insert(mangled.clone(), grad);
-            }
+            let result = self.written_grad_results.method(def, &method.name.name);
+            self.register_grad_method(&mangled, method, result.cloned().as_ref())?;
             self.impl_methods
                 .entry(struct_name.to_string())
                 .or_default()
                 .insert(method.name.name.clone(), mangled);
         }
         self.register_operator_impl(def, struct_name)?;
+        Ok(())
+    }
+
+    /// Record what the derivative of the `@grad` method `method`, lowered as `key`, takes and
+    /// returns; `result` is what `grad` of a call to it is written to return, resolved under
+    /// the substitution in force. `None` for any other method.
+    pub(super) fn register_grad_method(
+        &mut self,
+        key: &str,
+        method: &MethodDef,
+        result: Option<&ast_types::Type>,
+    ) -> Result<(), LoweringError> {
+        let Some(result) = result else {
+            return Ok(());
+        };
+        let result = self.resolve_type(result)?;
+        let grad = crate::autodiff::GradParams::of(&method.params, &method.attributes, result)?;
+        self.grad_params.insert(key.to_string(), grad);
         Ok(())
     }
 
@@ -583,8 +593,8 @@ impl Lowerer {
         {
             self.extent_sigs.insert(func.name.name.clone(), sig);
         }
-        if crate::autodiff::is_grad(&func.attributes) {
-            let result = self.resolve_type(&crate::autodiff::gradient_result(func))?;
+        if let Some(result) = self.written_grad_results.function(&func.name.name).cloned() {
+            let result = self.resolve_type(&result)?;
             let grad = crate::autodiff::GradParams::of(&func.params, &func.attributes, result)?;
             self.grad_params.insert(func.name.name.clone(), grad);
         }

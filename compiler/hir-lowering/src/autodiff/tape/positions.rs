@@ -206,6 +206,7 @@ pub(super) fn describe_expr(expr: &HirExpr) -> &'static str {
         HirExprKind::TensorGather { .. } => "a `.gather`",
         HirExprKind::TensorRandom { .. } => "a random tensor",
         HirExprKind::Cast { .. } => "a cast",
+        HirExprKind::NewtypeConstruct { .. } => "a newtype value built in the body",
         HirExprKind::Math { .. } => "elementwise math on half-precision elements",
         HirExprKind::FieldAccess { .. } => "a field holding a function, a `&mut` or a `&dyn`",
         HirExprKind::Unsafe { .. } | HirExprKind::Pool { .. } => "an `unsafe` or `pool` block",

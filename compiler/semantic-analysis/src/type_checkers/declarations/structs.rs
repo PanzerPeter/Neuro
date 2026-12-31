@@ -529,8 +529,12 @@ impl TypeChecker {
             for (gp, arg) in template.generics.iter().zip(args.iter()) {
                 // Validate each argument's kind: a const parameter takes a value, a
                 // shape parameter a shape, a type parameter a type.
+                // A generic method's own parameter is out of scope while an instance of its
+                // `impl` is registered, and was checked with the method.
+                let open = matches!(arg, Type::Generic(name)
+                    if !self.generic_scope.contains(name) && !self.const_scope.contains_key(name));
                 let expected = generic_arg_kind(&gp.kind);
-                if !matches!(arg, Type::Unknown) && self.arg_kind(arg) != expected {
+                if !open && !matches!(arg, Type::Unknown) && self.arg_kind(arg) != expected {
                     self.record_error(TypeError::TurbofishKindMismatch {
                         param: gp.name.name.clone(),
                         expected: expected.to_string(),

@@ -165,11 +165,6 @@ fn no_grad_is_bare_on_a_free_function_that_is_not_grad() {
             "@no_grad(fast)\nfunc f(x: f32) -> f32 { x }\nfunc main() -> i32 { 0 }\n",
             "takes no arguments",
         ),
-        (
-            "no_grad_method.nr",
-            "struct S { x: f32 }\nimpl S {\n    @no_grad\n    func get(&self) -> f32 { self.x }\n}\nfunc main() -> i32 { 0 }\n",
-            "on a method is not supported yet",
-        ),
     ] {
         let error = refused(&test, name, source);
         assert!(error.contains(expected), "{name}: {error}");

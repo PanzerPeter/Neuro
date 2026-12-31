@@ -35,6 +35,8 @@ pub(super) fn payload_part(tag: u32, slot: usize) -> String {
 pub(super) enum Step<'a> {
     Field(&'a str),
     Tuple(usize),
+    /// `.0` of a newtype. A body builds no newtype value, so this always reads a constant.
+    Newtype,
     Element(&'a Leaf),
 }
 
@@ -118,9 +120,14 @@ pub(super) fn is_aggregate(ty: &HirType) -> bool {
     )
 }
 
-/// Whether a value of `ty` is read where it lives: an aggregate, a collection or a string.
+/// Whether a value of `ty` is read where it lives: an aggregate, a collection, a string or a
+/// newtype.
 pub(in crate::autodiff) fn is_place_type(ty: &HirType) -> bool {
-    is_aggregate(ty) || matches!(ty, HirType::Collection { .. } | HirType::String)
+    is_aggregate(ty)
+        || matches!(
+            ty,
+            HirType::Collection { .. } | HirType::String | HirType::Newtype { .. }
+        )
 }
 
 /// The expression naming the storage `leaf` stands for, `None` for a value that has none.
@@ -205,6 +212,7 @@ impl<'f> Linearizer<'f> {
             let key = match step {
                 Step::Field(name) => name.to_string(),
                 Step::Tuple(index) => index.to_string(),
+                Step::Newtype => return Err(self.refuse("a part of this value", span)),
                 Step::Element(index) => match literal_index(index).flatten() {
                     Some(index) => index.to_string(),
                     None => return Err(self.malformed("a run-time element of a built value")),
@@ -225,6 +233,7 @@ impl<'f> Linearizer<'f> {
                 field: field.to_string(),
             },
             Step::Tuple(index) => HirExprKind::TupleIndex { object, index },
+            Step::Newtype => HirExprKind::NewtypeAccess { object },
             Step::Element(index) => {
                 let Some(index) = place_of(index, span) else {
                     return Err(self.malformed("an element position with no value"));

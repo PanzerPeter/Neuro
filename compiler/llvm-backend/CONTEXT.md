@@ -234,7 +234,9 @@ A tensor value is a pointer to a `DLManagedTensorVersioned`, so an FFI boundary 
   `i1`: a payload of the wrong variant is undefined, and `and false, poison` is poison.
 - **Payload ownership crosses at the arm.** The match disowns the scrutinee as soon as any arm binds. An
   arm that binds nothing restores the flags. One that binds releases what its pattern left
-  (`release_arm_remainder`), after its guard, so a failed guard leaves the value whole.
+  (`release_arm_remainder`), after its guard, so a failed guard leaves the value whole. A `match`
+  through a `&` borrow lends (`ArmOwnership::Lent`): its bindings own nothing. Only generated code binds
+  an owning payload that way, since the checker refuses it.
 - **`val`-else** shares those helpers; its bindings stay registered in the enclosing scope.
 - **`&&` / `||`** capture each phi predecessor after its side is emitted, since a side may append blocks.
 - **Range loops** keep an ascending counter and mirror it onto the binding for `.rev()`, because counting

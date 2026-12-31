@@ -54,7 +54,8 @@ Calling `squared_error` without `grad` computes the loss alone and runs no deriv
   `&Tensor<f32, [3, 1]>` is a `Tensor<f32, [3, 1]>`, and that of an `f64` is an `f64`.
 - With several, it is a struct with one field per parameter, named like the parameter. The struct's
   name is the function's followed by `::Grad`: `squared_error::Grad`, `Model::loss::Grad` for a method,
-  and `loss::Grad<3>` for a generic function's instance. A signature may name it, as `Sgd::apply` does in
+  and `loss::Grad<3>` for a generic function's instance. A method of a generic type lists the type's
+  parameters, then its own: `Linear::loss::Grad<I, O, B>`. A signature may name it, as `Sgd::apply` does in
   [`examples/showcase/trainer/`](../../examples/showcase/trainer/main.nr).
 
 **A gradient is an ordinary value.** You own it, so you can keep it past the next step, return it, or
@@ -64,8 +65,9 @@ gradient computed inside a `pool` is still a heap allocation, freed when its bin
 
 **`grad` needs the call itself.** `grad(loss(&w))` is accepted, and a loss computed on an earlier line
 is not, because the derivative depends on the arguments. The callee must be named directly: a `@grad`
-function, a method (`grad(model.loss(&x))`) or a method called by path
-(`grad(Model::loss(&model, &x))`), but not a function value. `grad` cannot be stored or passed. If a
+function, a method (`grad(model.loss(&x))`), a method called by path
+(`grad(Model::loss(&model, &x))`) or an associated function (`grad(Model::penalty(&w))`), but not a
+function value. `grad` cannot be stored or passed. If a
 program declares its own function called `grad`, that one is used.
 
 **`grad` is not differentiated itself.** Using it inside a function that a derivative goes through is a
@@ -84,7 +86,7 @@ A `@grad` function:
 - takes no `&mut` parameter. The derivative reads its inputs again after the forward computation, so the
   function may not have changed them.
 - may take other parameters of any type. They are constants and have no gradient.
-- is a free function or a method (see [Methods](#methods)). A generic function is differentiated once
+- is a free function, a method or an associated function (see [Methods](#methods)). A generic function is differentiated once
   per instance the program uses, at that instance's concrete shapes.
 
 Breaking any of these rules is a type error at the offending parameter or return type.
@@ -169,12 +171,16 @@ where an ordinary method of the same type trains it with `grad(self.loss(&w, &b)
 - The body may read a field of the receiver, or of a struct parameter, through any chain of struct
   fields and literal array positions (`self.penalty.strength`, `self.heads[1]`). A number, `bool` or
   `char` is copied, a tensor is read through a borrow (`x @ &self.w`), and a struct or array field may
-  be passed on or have its methods called. A string or enum field, and an array element at a run-time
-  position, is refused.
-- `@grad` is not yet accepted on an associated function (one without `self`), on a method of a trait
-  `impl`, or on a method of a generic `impl`. A `@grad` body may call any method (see
-  [Calls](#calls)).
-- A method takes first derivatives only. `@grad(order: 2)` on a method is refused at `order`.
+  be passed on or have its methods called.
+- `@grad` goes on any method with a body: of a struct, an enum or a newtype, in a trait `impl` or a
+  generic `impl`, with parameters of its own, and on an associated function (one without `self`), whose
+  parameters follow a free function's rules. A generic one is differentiated once per instance.
+- `grad(...)` needs the receiver's type. Through `&dyn Trait` or a bound (`T: Trait`) the call is refused,
+  because a trait does not say which implementor's derivative to run.
+- `order: 2` works on every form, and a `wrt:` path gets its Hessian like a parameter.
+
+[`examples/tensors/gradient_generic_methods.nr`](../../examples/tensors/gradient_generic_methods.nr) trains
+one generic layer at two sizes, and differentiates two trait `impl`s and an associated function.
 
 ## Second derivatives: `order: 2`
 
@@ -232,7 +238,7 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
 Two fences keep a value out of the derivative, at two granularities. `t.detach()` returns `t`'s data
-as a constant to the derivative, however it was computed. `@no_grad` on a free function makes every
+as a constant to the derivative, however it was computed. `@no_grad` on a function or method makes every
 call to it from a `@grad` body a constant. The call runs as written and its body is never
 differentiated, so the body may use anything, `.max()` and method calls included.
 
@@ -271,12 +277,12 @@ settles on a different line.
 
 - **`.detach()` consumes an owned receiver and reads a borrowed one**, like a shape cast. An owned
   buffer is handed on, not shared; a borrowed one is copied. Outside a `@grad` body, `.detach()` only moves or copies the tensor.
-- **`@no_grad` takes no arguments and annotates a free function.** It cannot share a function with
-  `@grad`, and it is not accepted on a method yet. Outside a derivative the function is an ordinary one.
+- **`@no_grad` takes no arguments and annotates a function, a method or an associated function.** It
+  cannot share one with `@grad`. Outside a derivative the function is an ordinary one.
 - **A `@no_grad` call only reads its arguments.** The derivative reads them again after the call, so an
-  argument taken by value is passed as a copy: a tensor or string cloned, a struct or array copied
-  field by field. An argument the function borrows `&mut` is refused, and so is one taken by value that
-  the derivative cannot copy: an enum, a collection, or a type with a `Drop` impl. A `@no_grad` call
+  argument taken by value is passed as a copy, made by the type's own `clone` when it has one and part
+  by part otherwise. A type with a `Drop` impl needs a `Clone`, and a function value cannot be copied;
+  pass either by reference. An argument or a receiver the function borrows `&mut` is refused. A `@no_grad` call
   may return nothing, as a statement (`log(loss)`). Inside a branch or a loop, the derivative may run
   it more than once.
 - **Both fences hold at every order.** Under `order: 2` a fenced value is a constant to the second
@@ -301,7 +307,8 @@ expression. Its values may use:
 | `as` between integer and float types | the adjoint converted back; zero through an integer |
 | `.exp()`, `.log()`, `.sqrt()`, `.tanh()`, `.sin()`, `.cos()`, `.erf()`, `.abs()`, `.pow(p)`, `.clamp(lo, hi)` on a float or a float tensor | `exp(x)`, `1/x`, `1/(2·sqrt(x))`, `1 - tanh(x)²`, `cos(x)`, `-sin(x)`, `2/√π·exp(-x²)`, `sign(x)` (0 at exactly 0), `p·x^(p-1)` with the exponent not differentiated, and 1 inside `[lo, hi]`, 0 outside, with the bounds not differentiated |
 | `.clone()` of a tensor | the copy's adjoint goes to the original |
-| `.detach()`, and a call to a `@no_grad` function | none: the value is a constant ([Stopping the gradient](#stopping-the-gradient-detach-and-no_grad)) |
+| `.0` of a newtype that comes from outside the body | none: a constant. A newtype value built in the body is refused |
+| `.detach()`, and a call to a `@no_grad` function or method | none: the value is a constant ([Stopping the gradient](#stopping-the-gradient-detach-and-no_grad)) |
 | `Tensor::zeros()`, `ones()`, `identity()`, literals | constants |
 | comparisons, `&&`, `||`, `!`, and integer arithmetic | none: they decide which path runs, and carry no gradient |
 

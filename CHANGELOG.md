@@ -13,6 +13,30 @@ means.
 
 ---
 
+## [6.11.0] - 2026-12-31
+
+### Added
+
+- `@grad` goes on every kind of method: an associated function, a method in a trait `impl` or a generic
+  `impl`, one with generic parameters of its own, and methods of enums and newtypes. Each generic instance
+  gets its own derivative, and a signature can name its gradient: `Linear::loss::Grad<I, O, B>`.
+- `@grad(order: 2)` works on methods, for parameters and for `wrt:` fields.
+- `@no_grad` goes on methods and associated functions. A `@no_grad` call in a `@grad` body can take an
+  enum, a `Vec`, a map, a `StringBuilder`, or a type with a `Drop` and a `Clone` by value; the derivative
+  passes a copy.
+- A `@grad` body can read `.0` of a newtype that comes from outside it.
+
+### Fixed
+
+- In a program with a `@grad` function of several gradients, a closure that moved a captured `string` or
+  `Vec` freed it twice, and a closure calling another captured closure could be refused inside a `@grad`
+  body.
+- A generic method of a generic type could not return a struct sized by both sets of parameters: a correct
+  call failed with "turbofish argument has the wrong kind".
+- `Net::zeros::<2, 3>()` was refused on a type whose parameters are tensor extents.
+
+---
+
 ## [6.10.0] - 2026-12-31
 
 ### Added

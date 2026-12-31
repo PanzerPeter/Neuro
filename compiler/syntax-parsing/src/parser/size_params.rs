@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 
 use ast_types::{
-    ArraySize, GenericArg, GenericParam, GenericParamKind, Item, TensorDim, TensorExtent, Type,
-    VariantPayload,
+    ArraySize, Attribute, GenericArg, GenericParam, GenericParamKind, Item, TensorDim,
+    TensorExtent, Type, VariantPayload,
 };
 
 /// Re-kind every bound-less type parameter that `types` use as an array length or a
@@ -149,6 +149,10 @@ pub fn kind_passed_sizes(items: &mut [Item]) {
     let mut declared: HashMap<String, Option<SizeKinds>> = HashMap::new();
     collect_extent_positions(items, &mut declared);
     rekind_impls(items, &declared);
+    // A method's gradient structs take its block's parameters, whose kinds are known now.
+    if collect_method_gradients(items, &mut declared) {
+        rekind_impls(items, &declared);
+    }
 }
 
 /// Re-kind each declaration's own size parameters again, as its parse did. Module resolution
@@ -192,17 +196,17 @@ fn rekind_own_sizes(items: &mut [Item]) {
 /// Per parameter of a declaration, its kind when it is a size.
 type SizeKinds = Vec<Option<GenericParamKind>>;
 
-/// For each generic struct, enum and gradient struct, the kind of each parameter when it is a size (an
-/// extent or a shape), or `None` for a name declared more than once.
+/// For each generic struct and enum, and the gradient structs of each `@grad` function, the
+/// kind of each parameter when it is a size (an extent or a shape), or `None` for a name
+/// declared more than once.
 fn collect_extent_positions(items: &[Item], out: &mut HashMap<String, Option<SizeKinds>>) {
     for item in items {
         let (names, generics) = match item {
             Item::Struct(def) => (vec![def.name.name.clone()], &def.generics),
             Item::Enum(def) => (vec![def.name.name.clone()], &def.generics),
             // The structs of a `@grad` function's gradients take its own parameters.
-            Item::Function(def) if def.attributes.iter().any(|a| a.name.name == "grad") => {
-                let owned = |kind| format!("{}::{kind}", def.name.name);
-                (vec![owned("Grad"), owned("Hessian")], &def.generics)
+            Item::Function(def) if is_grad(&def.attributes) => {
+                (gradient_names(&def.name.name), &def.generics)
             }
             Item::Module(def) => {
                 collect_extent_positions(&def.items, out);
@@ -210,18 +214,56 @@ fn collect_extent_positions(items: &[Item], out: &mut HashMap<String, Option<Siz
             }
             _ => continue,
         };
-        let positions: SizeKinds = generics
-            .iter()
-            .map(|g| {
-                matches!(g.kind, GenericParamKind::Extent | GenericParamKind::Shape)
-                    .then(|| g.kind.clone())
-            })
-            .collect();
-        for name in names {
-            out.entry(name)
-                .and_modify(|seen| *seen = None)
-                .or_insert_with(|| Some(positions.clone()));
+        declare(names, generics, out);
+    }
+}
+
+/// The same for the gradient structs of each `@grad` method of an `impl`, over the block's
+/// parameters and then the method's. Whether there was one.
+fn collect_method_gradients(items: &[Item], out: &mut HashMap<String, Option<SizeKinds>>) -> bool {
+    let mut found = false;
+    for item in items {
+        match item {
+            Item::Impl(def) => {
+                for method in def.methods.iter().filter(|m| is_grad(&m.attributes)) {
+                    let owner = format!("{}::{}", def.type_name.name, method.name.name);
+                    let generics = def.generics.iter().chain(&method.generics);
+                    declare(gradient_names(&owner), generics, out);
+                    found = true;
+                }
+            }
+            Item::Module(def) => found |= collect_method_gradients(&def.items, out),
+            _ => {}
         }
+    }
+    found
+}
+
+fn is_grad(attributes: &[Attribute]) -> bool {
+    attributes.iter().any(|attr| attr.name.name == "grad")
+}
+
+/// The structs holding the gradients and the Hessians of the `@grad` signature `owner`.
+fn gradient_names(owner: &str) -> Vec<String> {
+    vec![format!("{owner}::Grad"), format!("{owner}::Hessian")]
+}
+
+fn declare<'a>(
+    names: Vec<String>,
+    generics: impl IntoIterator<Item = &'a GenericParam>,
+    out: &mut HashMap<String, Option<SizeKinds>>,
+) {
+    let positions: SizeKinds = generics
+        .into_iter()
+        .map(|g| {
+            matches!(g.kind, GenericParamKind::Extent | GenericParamKind::Shape)
+                .then(|| g.kind.clone())
+        })
+        .collect();
+    for name in names {
+        out.entry(name)
+            .and_modify(|seen| *seen = None)
+            .or_insert_with(|| Some(positions.clone()));
     }
 }
 
@@ -374,6 +416,22 @@ mod tests {
         assert_eq!(
             kinds(&items[0]),
             [&GenericParamKind::Type, &GenericParamKind::Extent]
+        );
+    }
+
+    #[test]
+    fn a_methods_gradient_struct_takes_the_kinds_of_its_block_and_its_own() {
+        let items = parsed(
+            "func step<I, B>(g: &Net::loss::Grad<I, B>) { }\n\
+             struct Net<I> { export w: Tensor<f32, [I]> }\n\
+             impl<I> Net<I> {\n\
+                 @grad(wrt: [self.w, k])\n\
+                 func loss<B>(&self, k: f32, x: &Tensor<f32, [B]>) -> f32 { k }\n\
+             }",
+        );
+        assert_eq!(
+            kinds(&items[0]),
+            [&GenericParamKind::Extent, &GenericParamKind::Extent]
         );
     }
 

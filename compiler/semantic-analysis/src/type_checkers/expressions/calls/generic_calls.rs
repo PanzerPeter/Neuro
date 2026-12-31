@@ -24,7 +24,7 @@ impl TypeChecker {
     /// follow the type's in the one turbofish a call or an instance can write. `None` for a
     /// function that is generic over nothing.
     pub(crate) fn assoc_generic_signature(
-        &self,
+        &mut self,
         type_name: &str,
         mangled: &str,
         params: Vec<Type>,
@@ -34,9 +34,21 @@ impl TypeChecker {
         let Some((_, type_params)) = self.instance_parts(type_name) else {
             return method_generics.map(|own| own.signature(params, ret));
         };
+        let declared = match self.generic_enums.get(type_name) {
+            Some(def) => def.generics.clone(),
+            None => self
+                .generic_structs
+                .get(type_name)
+                .map(|def| def.generics.clone())
+                .unwrap_or_default(),
+        };
+        // The type's extent and const parameters take a value in the turbofish.
+        let saved = self.enter_method_generics(&declared, &[]);
+        let type_consts = self.method_generics(&declared, &[]).const_types;
+        self.exit_method_generics(saved);
         let mut sig = GenericFnSig {
             param_names: type_params.iter().map(|g| g.to_string()).collect(),
-            const_types: HashMap::new(),
+            const_types: type_consts,
             params,
             ret,
             where_predicates: Vec::new(),
@@ -45,7 +57,7 @@ impl TypeChecker {
         };
         if let Some(own) = method_generics {
             sig.param_names.extend(own.param_names);
-            sig.const_types = own.const_types;
+            sig.const_types.extend(own.const_types);
             sig.where_predicates = own.where_predicates;
             sig.bounds = own.bounds;
         }
@@ -265,11 +277,7 @@ impl TypeChecker {
             Some(s) => s.clone(),
             None => return Type::Unknown,
         };
-        if self.is_differentiated_call(span)
-            && let Some(result) = self.grad_results.get(func_name)
-        {
-            sig.ret = result.clone();
-        }
+        sig.ret = self.call_result(func_name, sig.ret, span);
         self.check_generic_call_with(func_name, &sig, type_args, args, None, span)
     }
 

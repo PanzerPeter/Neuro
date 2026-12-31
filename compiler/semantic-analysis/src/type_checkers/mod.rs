@@ -102,6 +102,8 @@ pub(crate) struct TypeChecker {
     /// Functions carrying a `@grad`, generic templates included by name, with the type
     /// `grad` of a call to each has.
     grad_results: HashMap<String, Type>,
+    /// The same as written, for every `@grad` function and method.
+    written_grad_results: grad_types::GradResults,
     /// Generic struct templates, keyed by name. A generic struct is NOT a
     /// usable type on its own; each distinct set of type arguments is monomorphized
     /// into a distinct nominal struct registered in `struct_defs` on demand. The
@@ -622,6 +624,7 @@ impl TypeChecker {
             generic_funcs: HashMap::new(),
             generic_methods: HashMap::new(),
             grad_results: HashMap::new(),
+            written_grad_results: grad_types::GradResults::default(),
             generic_structs: HashMap::new(),
             generic_impls: HashMap::new(),
             registering_instances: Vec::new(),
@@ -1255,7 +1258,9 @@ impl TypeChecker {
 
     /// Check a complete program
     pub(crate) fn check_program(&mut self, items: &[Item]) -> Result<(), ()> {
-        let items = &*grad_types::with_gradient_structs(items);
+        let (items, written) = grad_types::with_gradient_structs(items);
+        let items = &*items;
+        self.written_grad_results = written;
         // Pass 0z: reject declared names containing the reserved `__` separator before
         // anything mangles with it, so a collision surfaces as a diagnostic on the
         // declaration rather than as a duplicate symbol in the backend.
@@ -1303,12 +1308,10 @@ impl TypeChecker {
             })
             .filter(|def| self.predeclare_struct(def))
             .collect();
-        let grad_methods = self.predeclare_method_gradients(items);
         for def in structs {
             self.resolve_struct_fields(def);
         }
         self.refresh_early_instances();
-        self.resolve_method_gradients(&grad_methods);
 
         // A hand-written `impl Copy` makes its struct `Copy` exactly as the derive does, so
         // it is recorded with the derives, before anything asks.

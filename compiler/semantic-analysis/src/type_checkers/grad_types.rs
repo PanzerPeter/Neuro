@@ -2,19 +2,23 @@
 //!
 //! The pair is the call's result and the gradient. One differentiated parameter gives its
 //! tangent bare; several give the struct `f::Grad`, declared here as an ordinary struct of
-//! `f`'s own generic parameters, so an instance of `f` has its instance of it. `order: 2`
+//! `f`'s own generic parameters, so an instance of `f` has its instance of it. A method's
+//! is `Type::method::Grad`, over its block's parameters and then its own. `order: 2`
 //! adds the Hessian, in the same form. `hir-lowering` holds a copy of these rules
 //! (`autodiff/types.rs`): the two must agree on names, fields and order.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use ast_types::{
-    Attribute, Expr, FieldDef, FunctionDef, GenericArg, Item, Parameter, StructDef, TensorDim,
-    TensorExtent, Type,
+    ArraySize, Attribute, Expr, FieldDef, FunctionDef, GenericArg, GenericParam, ImplDef, Item,
+    MethodDef, ModuleId, Parameter, StructDef, TensorDim, TensorExtent, Type,
 };
 use shared_types::{Identifier, Literal, Span};
 
-use super::grad::{GRAD_ATTRIBUTE, ORDER_LABEL, RECEIVER, SECOND_ORDER, WRT_LABEL, grad_attribute};
+use super::grad::{
+    GRAD_ATTRIBUTE, ORDER_LABEL, RECEIVER, SECOND_ORDER, WRT_LABEL, field_path_name, grad_attribute,
+};
 
 fn is_grad(attributes: &[Attribute]) -> bool {
     grad_attribute(attributes).is_some()
@@ -130,79 +134,460 @@ fn has_static_shape(ty: &Type) -> bool {
     })
 }
 
-fn derivative_kinds(func: &FunctionDef) -> &'static [&'static str] {
-    match is_second_order(&func.attributes) {
-        true => &[GRADIENT, HESSIAN],
-        false => &[GRADIENT],
-    }
+/// Every struct a program declares, by name: what a `wrt:` field path walks.
+type Structs<'a> = HashMap<&'a str, &'a StructDef>;
+
+/// A signature `@grad` differentiates: a free function's, or a method's with its block.
+struct Declaration<'a> {
+    /// What the generated structs are named after, `loss` or `Model::loss`.
+    name: String,
+    span: Span,
+    exported: bool,
+    module: ModuleId,
+    /// The parameters of the block, then the function's own.
+    generics: Vec<GenericParam>,
+    params: &'a [Parameter],
+    return_type: Option<&'a Type>,
+    attributes: &'a [Attribute],
+    block: Option<&'a ImplDef>,
 }
 
-/// `items` with the gradient structs of every `@grad` function declared beside it.
-pub(crate) fn with_gradient_structs(items: &[Item]) -> Cow<'_, [Item]> {
-    let declared: Vec<Item> = items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Function(func) if is_grad(&func.attributes) => Some(func),
-            _ => None,
-        })
-        .flat_map(gradient_structs)
-        .map(Item::Struct)
-        .collect();
-    if declared.is_empty() {
-        return Cow::Borrowed(items);
-    }
-    Cow::Owned(items.iter().cloned().chain(declared).collect())
-}
-
-fn gradient_structs(func: &FunctionDef) -> Vec<StructDef> {
-    let params = differentiated(&func.params, &func.attributes);
-    if params.len() < 2 {
-        return Vec::new();
-    }
-    let field = |param: &Parameter, kind: &str| FieldDef {
-        name: param.name.clone(),
-        exported: true,
-        ty: derivative_type(&param.ty, kind),
-        span: param.span,
-    };
-    derivative_kinds(func)
-        .iter()
-        .map(|kind| StructDef {
-            name: Identifier {
-                name: struct_name(&func.name.name, kind),
-                span: func.name.span,
-            },
+impl<'a> Declaration<'a> {
+    fn of_function(func: &'a FunctionDef) -> Self {
+        Self {
+            name: func.name.name.clone(),
+            span: func.name.span,
             exported: func.exported,
             module: func.module,
             generics: func.generics.clone(),
+            params: &func.params,
+            return_type: func.return_type.as_ref(),
+            attributes: &func.attributes,
+            block: None,
+        }
+    }
+
+    fn of_method(def: &'a ImplDef, method: &'a MethodDef) -> Self {
+        let generics = def.generics.iter().chain(&method.generics);
+        Self {
+            name: struct_name(&def.type_name.name, &method.name.name),
+            span: method.name.span,
+            exported: true,
+            module: def.module,
+            generics: generics.cloned().collect(),
+            params: &method.params,
+            return_type: method.return_type.as_ref(),
+            attributes: &method.attributes,
+            block: Some(def),
+        }
+    }
+
+    /// Every gradient by name, with the type of the value it is the derivative of: the
+    /// differentiated parameters, then the fields of the receiver its `wrt:` lists. A path
+    /// that reaches nothing is left out; the signature rules report it.
+    fn gradients(&self, structs: &Structs<'_>) -> Vec<(String, Type)> {
+        let mut gradients: Vec<(String, Type)> = differentiated(self.params, self.attributes)
+            .into_iter()
+            .map(|param| (param.name.name.clone(), param.ty.clone()))
+            .collect();
+        let (Some(def), Some(Expr::ArrayLiteral { elements, .. })) =
+            (self.block, grad_argument(self.attributes, WRT_LABEL))
+        else {
+            return gradients;
+        };
+        for entry in elements {
+            if let Some(name) = field_path_name(entry)
+                && let Some(ty) = path_type(entry, def, structs)
+            {
+                gradients.push((name, ty));
+            }
+        }
+        gradients
+    }
+
+    fn kinds(&self) -> &'static [&'static str] {
+        match is_second_order(self.attributes) {
+            true => &[GRADIENT, HESSIAN],
+            false => &[GRADIENT],
+        }
+    }
+
+    /// The structs holding its gradients and its Hessians, when it has several.
+    fn structs(&self, structs: &Structs<'_>) -> Vec<StructDef> {
+        let gradients = self.gradients(structs);
+        if gradients.len() < 2 {
+            return Vec::new();
+        }
+        let field = |(name, ty): &(String, Type), kind: &str| FieldDef {
+            name: Identifier {
+                name: name.clone(),
+                span: self.span,
+            },
+            exported: true,
+            ty: derivative_type(ty, kind),
+            span: self.span,
+        };
+        self.kinds()
+            .iter()
+            .map(|kind| StructDef {
+                name: Identifier {
+                    name: struct_name(&self.name, kind),
+                    span: self.span,
+                },
+                exported: self.exported,
+                module: self.module,
+                generics: self.generics.clone(),
+                lifetimes: Vec::new(),
+                where_predicates: Vec::new(),
+                // An extent known only at run time is refused at the signature.
+                fields: gradients
+                    .iter()
+                    .filter(|(_, ty)| has_static_shape(ty))
+                    .map(|gradient| field(gradient, kind))
+                    .collect(),
+                attributes: Vec::new(),
+                span: self.span,
+            })
+            .collect()
+    }
+
+    /// The type of `grad` of a call: `(result, gradient)`, and the Hessian last under
+    /// `order: 2`.
+    fn result(&self, structs: &Structs<'_>) -> Type {
+        let gradients = self.gradients(structs);
+        let result = self.return_type.cloned();
+        let mut elements = vec![result.unwrap_or_else(|| void(self.span))];
+        for kind in self.kinds() {
+            elements.push(match gradients.as_slice() {
+                [(_, ty)] => derivative_type(ty, kind),
+                _ => self.applied(&struct_name(&self.name, kind)),
+            });
+        }
+        Type::Tuple {
+            elements,
+            span: self.span,
+        }
+    }
+
+    /// The struct `name` at the declaration's own generic parameters.
+    fn applied(&self, name: &str) -> Type {
+        let name = Identifier {
+            name: name.to_string(),
+            span: self.span,
+        };
+        if self.generics.is_empty() {
+            return Type::Named(name);
+        }
+        let own = |param: &GenericParam| GenericArg::Type(Type::Named(param.name.clone()));
+        Type::Generic {
+            name,
+            args: self.generics.iter().map(own).collect(),
             lifetimes: Vec::new(),
-            where_predicates: Vec::new(),
-            // An extent known only at run time is refused at the signature.
-            fields: params
-                .iter()
-                .filter(|param| has_static_shape(&param.ty))
-                .map(|param| field(param, kind))
-                .collect(),
-            attributes: Vec::new(),
-            span: func.span,
-        })
-        .collect()
+            span: self.span,
+        }
+    }
 }
 
-/// The type of `grad(f(args))` for the free function `func`, over its own generic
-/// parameters: `(result, gradient)`, and the Hessian last under `order: 2`.
-pub(crate) fn gradient_result(func: &FunctionDef) -> Type {
-    let span = func.name.span;
-    let params = differentiated(&func.params, &func.attributes);
-    let result = func.return_type.clone().unwrap_or_else(|| void(span));
-    let mut elements = vec![result];
-    for kind in derivative_kinds(func) {
-        elements.push(match params.as_slice() {
-            [param] => derivative_type(&param.ty, kind),
-            _ => applied(&struct_name(&func.name.name, kind), func, span),
+/// `items` with the gradient structs of every `@grad` function and method declared beside
+/// it, and what `grad` of a call to each returns. A `@grad` method's signature comes back
+/// with its block's associated types written out, since a gradient struct has no `Self`.
+pub(crate) fn with_gradient_structs(items: &[Item]) -> (Cow<'_, [Item]>, GradResults) {
+    let mut results = GradResults::default();
+    let differentiates = |item: &Item| match item {
+        Item::Function(func) => is_grad(&func.attributes),
+        Item::Impl(def) => def.methods.iter().any(|method| is_grad(&method.attributes)),
+        _ => false,
+    };
+    if !items.iter().any(differentiates) {
+        return (Cow::Borrowed(items), results);
+    }
+    let mut items = items.to_vec();
+    for item in &mut items {
+        if let Item::Impl(def) = item {
+            write_out_assoc_types(def);
+        }
+    }
+    let structs: Structs<'_> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(def) => Some((def.name.name.as_str(), def)),
+            _ => None,
+        })
+        .collect();
+    let mut declared = Vec::new();
+    for item in &items {
+        match item {
+            Item::Function(func) if is_grad(&func.attributes) => {
+                let declaration = Declaration::of_function(func);
+                declared.extend(declaration.structs(&structs));
+                let result = declaration.result(&structs);
+                let _ = results.functions.insert(func.name.name.clone(), result);
+            }
+            Item::Impl(def) => {
+                for method in def.methods.iter().filter(|m| is_grad(&m.attributes)) {
+                    let declaration = Declaration::of_method(def, method);
+                    declared.extend(declaration.structs(&structs));
+                    let result = declaration.result(&structs);
+                    let key = (def.span, method.name.name.clone());
+                    let _ = results.methods.insert(key, result);
+                }
+            }
+            _ => {}
+        }
+    }
+    items.extend(declared.into_iter().map(Item::Struct));
+    (Cow::Owned(items), results)
+}
+
+/// What `grad` of a call returns, over the callee's own generic parameters and its block's.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GradResults {
+    functions: HashMap<String, Type>,
+    /// By the span of the block and the method's name: several blocks may declare one name.
+    methods: HashMap<(Span, String), Type>,
+}
+
+impl GradResults {
+    pub(crate) fn function(&self, name: &str) -> Option<&Type> {
+        self.functions.get(name)
+    }
+
+    pub(crate) fn method(&self, def: &ImplDef, method: &str) -> Option<&Type> {
+        self.methods.get(&(def.span, method.to_string()))
+    }
+}
+
+/// Write `Self::Name` in the signature of each `@grad` method of `def` as what the block
+/// binds it to.
+fn write_out_assoc_types(def: &mut ImplDef) {
+    let bound: Substitution = def
+        .inherited_assoc
+        .iter()
+        .chain(&def.assoc_types)
+        .map(|(name, ty)| {
+            let arg = GenericArg::Type(ty.clone());
+            (format!("Self::{}", name.name), arg)
+        })
+        .collect();
+    if bound.is_empty() {
+        return;
+    }
+    let differentiated = def.methods.iter_mut().filter(|m| is_grad(&m.attributes));
+    for method in differentiated {
+        let written = method.params.iter_mut().map(|param| &mut param.ty);
+        for ty in written.chain(&mut method.return_type) {
+            if let Some(expanded) = substituted(ty, &bound) {
+                *ty = expanded;
+            }
+        }
+    }
+}
+
+/// The type the `wrt:` field path `path` reaches from a receiver of the type `def`
+/// implements, written over the block's parameters.
+fn path_type(path: &Expr, def: &ImplDef, structs: &Structs<'_>) -> Option<Type> {
+    match path {
+        Expr::Identifier(name) if name.name == RECEIVER => Some(Type::Generic {
+            name: def.type_name.clone(),
+            args: def
+                .type_args
+                .iter()
+                .cloned()
+                .map(GenericArg::Type)
+                .collect(),
+            lifetimes: Vec::new(),
+            span: def.type_name.span,
+        }),
+        Expr::FieldAccess { object, field, .. } => {
+            let (owner, args) = match path_type(object, def, structs)? {
+                Type::Named(name) => (name, Vec::new()),
+                Type::Generic { name, args, .. } => (name, args),
+                _ => return None,
+            };
+            let owner = structs.get(owner.name.as_str())?;
+            let names = owner.generics.iter().map(|param| param.name.name.clone());
+            let field = owner.fields.iter().find(|f| f.name.name == field.name)?;
+            substituted(&field.ty, &names.zip(args).collect())
+        }
+        Expr::Index { object, .. } => match path_type(object, def, structs)? {
+            Type::Array { element, .. } => Some(*element),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What each generic parameter's name stands for.
+type Substitution = HashMap<String, GenericArg>;
+
+/// `ty` with the names `by` binds replaced, or `None` when an extent expression names one
+/// bound to a whole shape, which no expression can spell.
+fn substituted(ty: &Type, by: &Substitution) -> Option<Type> {
+    let of = |ty: &Type| substituted(ty, by);
+    let boxed = |ty: &Type| of(ty).map(Box::new);
+    Some(match ty {
+        Type::Named(name) => match by.get(&name.name) {
+            Some(GenericArg::Type(bound)) => bound.clone(),
+            _ => ty.clone(),
+        },
+        Type::Reference {
+            inner,
+            mutable,
+            lifetime,
+            span,
+        } => Type::Reference {
+            inner: boxed(inner)?,
+            mutable: *mutable,
+            lifetime: lifetime.clone(),
+            span: *span,
+        },
+        Type::Array {
+            element,
+            size,
+            span,
+        } => Type::Array {
+            element: boxed(element)?,
+            size: match size {
+                ArraySize::Const(name) => match by.get(&name.name) {
+                    Some(GenericArg::Type(Type::Named(bound))) => ArraySize::Const(bound.clone()),
+                    Some(GenericArg::Const { value, .. }) => {
+                        ArraySize::Literal(u64::try_from(*value).ok()?)
+                    }
+                    _ => size.clone(),
+                },
+                ArraySize::Literal(_) => size.clone(),
+            },
+            span: *span,
+        },
+        Type::Tuple { elements, span } => Type::Tuple {
+            elements: elements.iter().map(of).collect::<Option<_>>()?,
+            span: *span,
+        },
+        Type::Generic {
+            name,
+            args,
+            lifetimes,
+            span,
+        } => Type::Generic {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|arg| substituted_arg(arg, by))
+                .collect::<Option<_>>()?,
+            lifetimes: lifetimes.clone(),
+            span: *span,
+        },
+        Type::Tensor {
+            element_type,
+            shape,
+            span,
+        } => Type::Tensor {
+            element_type: boxed(element_type)?,
+            shape: substituted_shape(shape, by)?,
+            span: *span,
+        },
+        _ => ty.clone(),
+    })
+}
+
+/// A size parameter passed on parses as a type of its name, so a name may stand for either.
+fn substituted_arg(arg: &GenericArg, by: &Substitution) -> Option<GenericArg> {
+    Some(match arg {
+        GenericArg::Type(Type::Named(name)) if by.contains_key(&name.name) => {
+            by.get(&name.name)?.clone()
+        }
+        GenericArg::Type(ty) => GenericArg::Type(substituted(ty, by)?),
+        GenericArg::Const { .. } => arg.clone(),
+        GenericArg::Shape { dims, span } => GenericArg::Shape {
+            dims: substituted_shape(dims, by)?,
+            span: *span,
+        },
+    })
+}
+
+fn substituted_shape(shape: &[TensorDim], by: &Substitution) -> Option<Vec<TensorDim>> {
+    let mut axes = Vec::with_capacity(shape.len());
+    for axis in shape {
+        let extent = match &axis.extent {
+            TensorExtent::Param(name) => match by.get(&name.name) {
+                Some(GenericArg::Type(Type::Named(bound))) => TensorExtent::Param(bound.clone()),
+                Some(GenericArg::Const { value, .. }) => {
+                    TensorExtent::Literal(usize::try_from(*value).ok()?)
+                }
+                _ => axis.extent.clone(),
+            },
+            TensorExtent::Splice(name) => match by.get(&name.name) {
+                Some(GenericArg::Type(Type::Named(bound))) => TensorExtent::Splice(bound.clone()),
+                Some(GenericArg::Shape { dims, .. }) => {
+                    axes.extend(dims.iter().cloned());
+                    continue;
+                }
+                _ => axis.extent.clone(),
+            },
+            TensorExtent::Expr(expr) => TensorExtent::Expr(Box::new(substituted_extent(expr, by)?)),
+            _ => axis.extent.clone(),
+        };
+        axes.push(TensorDim {
+            name: axis.name.clone(),
+            extent,
         });
     }
-    Type::Tuple { elements, span }
+    Some(axes)
+}
+
+fn substituted_extent(expr: &Expr, by: &Substitution) -> Option<Expr> {
+    let of = |expr: &Expr| substituted_extent(expr, by);
+    Some(match expr {
+        Expr::Identifier(name) => match by.get(&name.name) {
+            Some(GenericArg::Type(Type::Named(bound))) => Expr::Identifier(bound.clone()),
+            Some(GenericArg::Const { value, .. }) => {
+                Expr::Literal(Literal::Integer(*value, None), name.span)
+            }
+            Some(_) => return None,
+            None => expr.clone(),
+        },
+        Expr::Paren(inner, span) => Expr::Paren(Box::new(of(inner)?), *span),
+        Expr::Binary {
+            left,
+            op,
+            right,
+            span,
+        } => Expr::Binary {
+            left: Box::new(of(left)?),
+            op: *op,
+            right: Box::new(of(right)?),
+            span: *span,
+        },
+        // `S.count()` and `S.rank()`.
+        Expr::Call {
+            func,
+            type_args,
+            args,
+            arg_labels,
+            span,
+        } => {
+            let Expr::FieldAccess {
+                object,
+                field,
+                span: at,
+            } = &**func
+            else {
+                return Some(expr.clone());
+            };
+            Expr::Call {
+                func: Box::new(Expr::FieldAccess {
+                    object: Box::new(of(object)?),
+                    field: field.clone(),
+                    span: *at,
+                }),
+                type_args: type_args.clone(),
+                args: args.clone(),
+                arg_labels: arg_labels.clone(),
+                span: *span,
+            }
+        }
+        _ => expr.clone(),
+    })
 }
 
 fn void(span: Span) -> Type {
@@ -210,25 +595,4 @@ fn void(span: Span) -> Type {
         name: "void".to_string(),
         span,
     })
-}
-
-/// The struct `name` at `func`'s own generic parameters.
-fn applied(name: &str, func: &FunctionDef, span: Span) -> Type {
-    let name = Identifier {
-        name: name.to_string(),
-        span,
-    };
-    if func.generics.is_empty() {
-        return Type::Named(name);
-    }
-    Type::Generic {
-        name,
-        args: func
-            .generics
-            .iter()
-            .map(|param| GenericArg::Type(Type::Named(param.name.clone())))
-            .collect(),
-        lifetimes: Vec::new(),
-        span,
-    }
 }

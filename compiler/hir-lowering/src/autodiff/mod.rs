@@ -61,8 +61,8 @@ use std::collections::{HashMap, HashSet};
 
 use ast_types::{Attribute, BinaryOp, Expr, Parameter};
 use neuro_hir::{
-    HirCapture, HirExpr, HirExprKind, HirFieldInit, HirFunction, HirItem, HirMethod, HirParam,
-    HirPlace, HirStmt, HirTarget, HirTensorAxis, HirType,
+    HirCapture, HirExpr, HirExprKind, HirFieldInit, HirFunction, HirImpl, HirItem, HirMethod,
+    HirParam, HirPlace, HirStmt, HirTarget, HirTensorAxis, HirType,
 };
 use shared_types::{Literal, Span};
 
@@ -73,9 +73,7 @@ use sweep::Sweep;
 use tape::{Functions, Leaf, Rerun};
 
 pub(crate) use callee::Calls;
-pub(crate) use types::{
-    grad_takes_functions, gradient_result, methods_with_gradient_struct, with_gradient_structs,
-};
+pub(crate) use types::{GradResults, grad_takes_functions, with_gradient_structs};
 
 /// The attribute asking for a derivative.
 const GRAD_ATTRIBUTE: &str = "grad";
@@ -141,6 +139,8 @@ pub(crate) struct Marks {
     /// The `@no_grad` functions, a constant to every derivative.
     pub(crate) no_grad: HashSet<String>,
     pub(crate) checkpoint: HashSet<String>,
+    /// The structs with a `Clone`, derived ones included.
+    pub(crate) cloned: HashSet<String>,
 }
 
 impl Marks {
@@ -336,6 +336,7 @@ pub(crate) fn reverse_name(function: &str) -> String {
 }
 
 /// A tensor a method's `wrt:` reaches through its receiver: the name of its gradient, its path, and the place the derivative reads it at.
+#[derive(Clone)]
 pub(super) struct WrtField {
     pub(super) name: String,
     pub(super) path: FieldPath,
@@ -400,6 +401,7 @@ pub(crate) fn derive_reverses(
             Vec::new(),
             grad_of(grad_params, name)?,
             &[],
+            None,
         )?);
     }
     for specialization in specializations {
@@ -417,6 +419,7 @@ pub(crate) fn derive_reverses(
             extra,
             grad_of(grad_params, &specialization.function)?,
             &[],
+            None,
         )?);
     }
     derived.extend(callee::derive_callees(&functions)?);
@@ -479,28 +482,32 @@ fn grad_of<'g>(
         })
 }
 
-/// Give each `@grad` method in `methods`, named as (type, method), a derivative method
-/// `__m__rev` in the `impl` that declares it, or one per entry of `specializations` when it
-/// takes a function value. The derivative is a method so that it takes the receiver exactly
-/// as the primal does, and every backend dispatches it like any other method of the type.
+/// Give each lowered `@grad` method, one `grad_params` has under its `Type__method` key, a
+/// derivative method `__m__rev` in an `impl` of its own, or one per entry of
+/// `specializations` when it takes a function value. The derivative is a method so that it
+/// takes the receiver exactly as the primal does, and every backend dispatches it like any
+/// other method of the type. The `impl` is never a trait's, whose methods the trait lists.
 pub(crate) fn derive_method_reverses(
     items: &mut Vec<HirItem>,
-    methods: &[(String, String)],
     specializations: &[Specialization],
     grad_params: &HashMap<String, GradParams>,
     structs: &StructFields,
     marks: &Marks,
     calls: &mut Calls,
 ) -> Result<(), LoweringError> {
-    let mut derived = Vec::with_capacity(methods.len());
-    let generated;
+    let mut derived = Vec::new();
     {
         let functions = Functions::of(items, marks, std::mem::take(calls));
-        for (type_name, method_name) in methods {
-            let Some((index, method)) = find_method(items, type_name, method_name) else {
-                return Err(LoweringError::Malformed {
-                    detail: format!("`@grad` method '{type_name}.{method_name}' was never lowered"),
-                });
+        let blocks = items.iter().filter_map(|item| match item {
+            HirItem::Impl(block) => Some(block),
+            _ => None,
+        });
+        let methods = blocks.flat_map(|block| block.methods.iter().map(move |m| (block, m)));
+        for (block, method) in methods {
+            let (type_name, method_name) = (&block.type_name, &method.name);
+            let key = method_key(type_name, method_name);
+            let Some(grad) = grad_params.get(&key) else {
+                continue;
             };
             // The primal as the transform reads it: named for diagnostics as the program
             // spells it, with `self` left a free variable of the body, which the replay
@@ -514,11 +521,9 @@ pub(crate) fn derive_method_reverses(
                 target: HirTarget::Host,
                 span: method.span,
             };
-            let key = method_key(type_name, method_name);
-            let grad = grad_of(grad_params, &key)?;
             let receiver = HirExpr::new(
                 HirExprKind::Variable(RECEIVER.to_string()),
-                HirType::Struct(type_name.clone()),
+                block.self_type.clone(),
                 method.span,
             );
             let mut fields = Vec::with_capacity(grad.wrt.fields.len());
@@ -530,10 +535,12 @@ pub(crate) fn derive_method_reverses(
                 });
             }
             let mut derive = |key: &str, bound: &HashMap<String, Leaf>, extra: Vec<HirParam>| {
-                let items = derive_reverse(&primal, key, &functions, bound, extra, grad, &fields)?;
-                let Ok([HirItem::Function(reverse)]) = <[HirItem; 1]>::try_from(items) else {
+                let held = method.self_param.as_ref().map(|_| &receiver);
+                let mut items =
+                    derive_reverse(&primal, key, &functions, bound, extra, grad, &fields, held)?;
+                let HirItem::Function(reverse) = items.remove(0) else {
                     return Err(LoweringError::Malformed {
-                        detail: format!("the derivative of '{}' is not one function", primal.name),
+                        detail: format!("the derivative of '{}' is no function", primal.name),
                     });
                 };
                 let reverse = HirMethod {
@@ -548,7 +555,15 @@ pub(crate) fn derive_method_reverses(
                     body: reverse.body,
                     span: reverse.span,
                 };
-                derived.push((index, reverse));
+                derived.push(HirItem::Impl(HirImpl {
+                    type_name: type_name.clone(),
+                    self_type: block.self_type.clone(),
+                    trait_name: None,
+                    span: reverse.span,
+                    methods: vec![reverse],
+                }));
+                // The Hessian-vector products of `order: 2`, and what they call.
+                derived.extend(items);
                 Ok(())
             };
             // Only a call site knows what a function-typed parameter calls.
@@ -561,41 +576,15 @@ pub(crate) fn derive_method_reverses(
                 derive(&key, &HashMap::new(), Vec::new())?;
             }
         }
-        generated = callee::derive_callees(&functions)?;
+        derived.extend(callee::derive_callees(&functions)?);
         *calls = functions.calls.into_inner();
     }
-    items.extend(generated);
-    for (index, reverse) in derived {
-        if let Some(HirItem::Impl(block)) = items.get_mut(index) {
-            block.methods.push(reverse);
-        }
-    }
+    items.extend(derived);
     Ok(())
 }
 
 fn method_key(type_name: &str, method: &str) -> String {
     format!("{type_name}{METHOD_SEPARATOR}{method}")
-}
-
-/// The inherent `impl` of `type_name` declaring `method_name`, by position in `items`.
-fn find_method<'i>(
-    items: &'i [HirItem],
-    type_name: &str,
-    method_name: &str,
-) -> Option<(usize, &'i HirMethod)> {
-    items
-        .iter()
-        .enumerate()
-        .find_map(|(index, item)| match item {
-            HirItem::Impl(block) if block.type_name == type_name && block.trait_name.is_none() => {
-                block
-                    .methods
-                    .iter()
-                    .find(|method| method.name == method_name)
-                    .map(|method| (index, method))
-            }
-            _ => None,
-        })
 }
 
 /// A first derivative's body, up to the gradients it takes.
@@ -719,8 +708,12 @@ fn differentiate(
 /// `Type__method` for a method. `bound` gives function-typed parameters their targets, and
 /// `extra` are the parameters the derivative takes after `primal`'s, for the captures those
 /// targets read. `grad` says what is differentiated and what the derivative returns, and
-/// `fields` are the receiver's tensors it picks. Second derivatives add one
-/// `__<key>__hvp__<param>` per differentiated parameter, after the derivative.
+/// `fields` are the tensors it picks of a method's `receiver`. Second derivatives add one
+/// `__<key>__hvp__<param>` per differentiated value, after the derivative.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate part of what is derived"
+)]
 fn derive_reverse(
     primal: &HirFunction,
     key: &str,
@@ -729,6 +722,7 @@ fn derive_reverse(
     extra: Vec<HirParam>,
     grad: &GradParams,
     fields: &[WrtField],
+    receiver: Option<&HirExpr>,
 ) -> Result<Vec<HirItem>, LoweringError> {
     // A second derivative linearizes the first one's body, so its calls are split: a record
     // crossing a call is something no tape reads.
@@ -740,19 +734,20 @@ fn derive_reverse(
         (false, false) => Rerun::Inlined,
     };
     let split = grad.hessian().is_some();
+    let mut held = primal.clone();
     let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, split, rerun)?;
     let span = primal.span;
     let mut hessians = Vec::new();
     let mut generated = Vec::new();
     if split {
-        if !fields.is_empty() {
-            return Err(LoweringError::Malformed {
-                detail: format!(
-                    "second derivatives of '{}' through its receiver",
-                    primal.name
-                ),
-            });
-        }
+        // A Hessian-vector product is a free function, so it takes the receiver as a
+        // parameter.
+        let taken = receiver.map(|receiver| HirParam {
+            name: RECEIVER.to_string(),
+            ty: receiver.ty.clone(),
+            span,
+        });
+        held.params = taken.into_iter().chain(held.params).collect();
         // The first derivative calls generated functions, which the second one chains like
         // any callee, so they are built first and made callable, with those an earlier
         // derivative built. Their bodies only call functions already built, so the functions
@@ -763,7 +758,8 @@ fn derive_reverse(
         callable.extend(built);
         let second = Functions::of(&callable, functions.marks, functions.calls.take());
         for gradient in &derivative.gradients {
-            let hvp = hessian_vector_product(primal, key, &second, &derivative, gradient, &extra)?;
+            let hvp =
+                hessian_vector_product(&held, key, &second, &derivative, gradient, &extra, fields)?;
             hessians.push(hvp);
         }
         generated.extend(callee::derive_callees(&second)?);
@@ -777,7 +773,7 @@ fn derive_reverse(
         .collect();
     let mut second = Vec::with_capacity(hessians.len());
     for (gradient, hvp) in derivative.gradients.iter().zip(&hessians) {
-        let hessian = assemble_hessian(&mut derivative.em, primal, hvp, &gradient.ty)?;
+        let hessian = assemble_hessian(&mut derivative.em, &held, hvp, &gradient.ty)?;
         second.push((gradient, hessian));
     }
 
@@ -866,7 +862,8 @@ fn gathered(ty: &HirType, derivatives: &[(&Gradient, Leaf)], span: Span) -> HirE
 /// `__<key>__hvp__<param>`: the product of `gradient`'s parameter's Hessian with a
 /// direction `v`, taking `primal`'s parameters (function-typed ones aside, which the
 /// derivative has already bound to their targets), `extra`, and `v` last. `functions` can
-/// also call the generated functions the derivative calls.
+/// also call the generated functions the derivative calls, and `gradient` may be one of
+/// `fields` rather than a parameter's.
 ///
 /// It is reverse mode applied to reverse mode. `derivative`'s body, followed by
 /// `<gradient, v>`, is a function of the parameters whose gradient is `H v`, since the
@@ -878,6 +875,7 @@ fn hessian_vector_product(
     derivative: &Derivative,
     gradient: &Gradient,
     extra: &[HirParam],
+    fields: &[WrtField],
 ) -> Result<HirFunction, LoweringError> {
     if let Some(span) = derivative.run_time_read {
         return Err(run_time_read(&primal.name, span));
@@ -946,8 +944,16 @@ fn hessian_vector_product(
         target: HirTarget::Host,
         span,
     };
+    let field: Vec<WrtField> = fields
+        .iter()
+        .filter(|field| field.name == gradient.field)
+        .cloned()
+        .collect();
     let wrt = Wrt {
-        params: vec![gradient.field.clone()],
+        params: match field.is_empty() {
+            true => vec![gradient.field.clone()],
+            false => Vec::new(),
+        },
         fields: Vec::new(),
     };
     let second = differentiate(
@@ -955,7 +961,7 @@ fn hessian_vector_product(
         functions,
         &bound,
         &wrt,
-        &[],
+        &field,
         false,
         Rerun::Nothing,
     )?;

@@ -7,7 +7,7 @@
 // own rule set, and the transform reports a construct it cannot differentiate itself.
 //
 // `order: 2` asks for second derivatives as well, `order: 1` is the default spelled out, and
-// there is no other. A method takes first derivatives only.
+// there is no other.
 //
 // `wrt: [...]` picks what is differentiated: a parameter by name, or a tensor reached from
 // a method's receiver through exported fields and literal array positions, `self.encoder.w`
@@ -24,7 +24,7 @@ use crate::errors::TypeError;
 use crate::types::{ArrayLen, Type};
 
 use super::TypeChecker;
-use super::grad_types::{self, GRADIENT, struct_name};
+use super::grad_types;
 
 /// The attribute that asks for a derivative.
 pub(super) const GRAD_ATTRIBUTE: &str = "grad";
@@ -53,13 +53,6 @@ pub(super) const RECEIVER: &str = "self";
 
 /// What a `@grad` signature differentiates, by the name of each gradient.
 type Gradients = Vec<String>;
-
-/// A `@grad` attribute's arguments.
-struct GradArguments<'a> {
-    wrt: Option<&'a AttributeNamedArg>,
-    /// The `order: 2` argument, when the attribute asks for second derivatives.
-    second_order: Option<&'a AttributeNamedArg>,
-}
 
 /// The receiver a method's `wrt:` paths start from.
 struct Receiver<'a> {
@@ -133,13 +126,13 @@ impl TypeChecker {
         for item in items {
             match item {
                 Item::Function(func) => {
-                    self.check_no_grad(&func.attributes, false);
+                    self.check_no_grad(&func.attributes);
                     self.check_checkpoint(&func.attributes);
                     self.check_grad_function(func);
                 }
                 Item::Impl(def) => {
                     for method in &def.methods {
-                        self.check_no_grad(&method.attributes, true);
+                        self.check_no_grad(&method.attributes);
                         self.check_checkpoint(&method.attributes);
                         self.check_grad_method(def, method);
                     }
@@ -154,20 +147,16 @@ impl TypeChecker {
         }
     }
 
-    /// `@no_grad` is bare and annotates a free function, never one that is `@grad` too: a
-    /// function is either differentiated or a constant to every derivative that calls it.
-    /// A method call is not differentiated through at all, so on a method it would promise
-    /// nothing.
-    fn check_no_grad(&mut self, attributes: &[Attribute], on_method: bool) {
+    /// `@no_grad` is bare and annotates a function or a method, never one that is `@grad` too:
+    /// it is either differentiated or a constant to every derivative that calls it.
+    fn check_no_grad(&mut self, attributes: &[Attribute]) {
         let Some(attr) = attributes
             .iter()
             .find(|attr| attr.name.name == NO_GRAD_ATTRIBUTE)
         else {
             return;
         };
-        let problem = if on_method {
-            "on a method is not supported yet; move the work into a free `@no_grad` function"
-        } else if !attr.args.is_empty() || !attr.named.is_empty() {
+        let problem = if !attr.args.is_empty() || !attr.named.is_empty() {
             "takes no arguments"
         } else if grad_attribute(attributes).is_some() {
             "cannot share a function with `@grad`: a function is either differentiated or a constant to every derivative that calls it"
@@ -211,7 +200,7 @@ impl TypeChecker {
         let Some(attr) = grad_attribute(&func.attributes) else {
             return;
         };
-        let Some(GradArguments { wrt, .. }) = self.grad_arguments(attr) else {
+        let Some(wrt) = self.grad_arguments(attr) else {
             return;
         };
         // A generic template is checked once, with its parameters abstract; the
@@ -232,7 +221,8 @@ impl TypeChecker {
             (params, *ret)
         };
         self.enter_generic_scope(&func.generics, &func.lifetimes);
-        let result = self.resolve_quietly(&grad_types::gradient_result(func));
+        let result = self.written_grad_results.function(&func.name.name).cloned();
+        let result = result.and_then(|ty| self.resolve_quietly(&ty));
         self.exit_generic_scope();
         let name = &func.name.name;
         let signature = SignatureSite {
@@ -258,122 +248,29 @@ impl TypeChecker {
         resolved
     }
 
-    /// Declare the struct holding the gradients of each `@grad` method that differentiates
-    /// several values, `Model::loss::Grad`, so a signature may name it. Returns the methods.
-    pub(crate) fn predeclare_method_gradients<'a>(
-        &mut self,
-        items: &'a [Item],
-    ) -> Vec<(&'a ImplDef, &'a MethodDef)> {
-        let mut declared = Vec::new();
-        for item in items {
-            let Item::Impl(def) = item else { continue };
-            for method in &def.methods {
-                let Some(attr) = grad_attribute(&method.attributes) else {
-                    continue;
-                };
-                let listed = attr.named.iter().find(|arg| arg.label.name == WRT_LABEL);
-                let count = match listed.map(|arg| &arg.value) {
-                    Some(Expr::ArrayLiteral { elements, .. }) => elements.len(),
-                    _ => grad_types::differentiated(&method.params, &method.attributes).len(),
-                };
-                if count > 1 {
-                    self.struct_defs
-                        .insert(method_struct_name(def, method), Vec::new());
-                    self.struct_modules
-                        .insert(method_struct_name(def, method), def.module);
-                    declared.push((def, method));
-                }
-            }
-        }
-        declared
-    }
-
-    /// Give each struct [`Self::predeclare_method_gradients`] declared its fields. A gradient
-    /// the signature rules refuse is left out; they report it.
-    pub(crate) fn resolve_method_gradients(&mut self, methods: &[(&ImplDef, &MethodDef)]) {
-        for (def, method) in methods {
-            let fields = self.method_gradients(def, method);
-            self.struct_defs
-                .insert(method_struct_name(def, method), fields);
-        }
-    }
-
-    /// The name and type of each gradient of a `@grad` method: its differentiated
-    /// parameters, then the paths its `wrt:` lists.
-    fn method_gradients(&mut self, def: &ImplDef, method: &MethodDef) -> Vec<(String, Type)> {
-        let mut gradients = Vec::new();
-        for param in grad_types::differentiated(&method.params, &method.attributes) {
-            if let Some(ty) = self.resolve_quietly(&param.ty) {
-                gradients.push((param.name.name.clone(), ty.referent().clone()));
-            }
-        }
-        if let Some(Expr::ArrayLiteral { elements, .. }) =
-            grad_types::grad_argument(&method.attributes, WRT_LABEL)
-        {
-            for entry in elements {
-                if let Some(name) = field_path_name(entry)
-                    && let Ok(ty) = self.field_path_type(entry, &def.type_name.name)
-                {
-                    gradients.push((name, ty));
-                }
-            }
-        }
-        gradients
-    }
-
-    /// A `@grad` method. Its signature rules are a free function's, applied to the
-    /// parameters after `self`, and its `wrt:` may also list tensors reached through the
-    /// receiver. Its generated names carry the `Type__method` key, whose `__` no declared
-    /// name can contain, so they cannot clash with anything the program declares.
+    /// A `@grad` method or associated function. Its signature rules are a free function's,
+    /// applied to the parameters after `self`, and a method's `wrt:` may also list tensors
+    /// reached through the receiver. Its generated names carry the `Type__method` key, whose
+    /// `__` no declared name can contain, so they cannot clash with anything the program
+    /// declares. A generic one is checked once, as a template.
     fn check_grad_method(&mut self, def: &ImplDef, method: &MethodDef) {
         let Some(attr) = grad_attribute(&method.attributes) else {
             return;
         };
-        let Some(GradArguments { wrt, second_order }) = self.grad_arguments(attr) else {
+        let Some(wrt) = self.grad_arguments(attr) else {
             return;
         };
-        // The second derivative is taken over the first derivative's body, a function of
-        // the parameters alone; a method's `wrt:` fields would have to be threaded through
-        // it as well.
-        if let Some(order) = second_order {
-            self.record_error(TypeError::GradFormUnsupported {
-                form: "with `order: 2` on a method".to_string(),
-                span: order.label.span,
-            });
-            return;
-        }
-        let form = if def.trait_name.is_some() {
-            Some("on a method of a trait `impl`")
-        } else if !def.generics.is_empty() || !def.type_args.is_empty() {
-            Some("on a method of a generic `impl`")
-        } else if !method.generics.is_empty() {
-            Some("on a generic method")
-        } else if method.self_param.is_none() {
-            Some("on an associated function")
-        } else {
-            None
-        };
-        if let Some(form) = form {
-            self.record_error(TypeError::GradFormUnsupported {
-                form: form.to_string(),
-                span: attr.span,
-            });
-            return;
-        }
-        let type_name = &def.type_name.name;
-        let name = format!("{type_name}.{}", method.name.name);
+        let owner = self.registered_owner(def);
+        let key = format!("{owner}__{}", method.name.name);
         // A signature that failed to register was already reported.
-        let Some(key) = self
-            .impl_methods
-            .get(type_name)
-            .and_then(|methods| methods.get(&method.name.name))
-            .cloned()
-        else {
-            return;
-        };
         let Some(Type::Function { params, ret, .. }) = self.functions.get(&key).cloned() else {
             return;
         };
+        let name = format!("{}.{}", def.type_name.name, method.name.name);
+        self.enter_generic_scope(&def.generics, &def.lifetimes);
+        let own = self.enter_method_generics(&method.generics, &method.lifetimes);
+        let result = self.written_grad_results.method(def, &method.name.name);
+        let result = result.cloned().and_then(|ty| self.resolve_quietly(&ty));
 
         // The derivative reads the receiver after the forward computation, so a method that
         // writes or consumes it has no one value to differentiate at.
@@ -392,33 +289,67 @@ impl TypeChecker {
             });
         }
         // The registered signature carries the receiver as its first parameter.
+        let visible = params.get(usize::from(method.self_param.is_some())..);
         let signature = SignatureSite {
             name: &name,
             name_span: method.name.span,
             return_span: method.return_type.as_ref().map(|ty| ty.span()),
             params: &method.params,
-            generic: false,
+            generic: !def.generics.is_empty() || !method.generics.is_empty(),
         };
-        let receiver = Receiver { type_name };
+        let receiver = method
+            .self_param
+            .as_ref()
+            .map(|_| Receiver { type_name: &owner });
         let _ = self.check_grad_signature(
             &signature,
-            params.get(1..).unwrap_or_default(),
+            visible.unwrap_or_default(),
             &ret,
             wrt,
-            Some(&receiver),
+            receiver.as_ref(),
         );
-        let gradient = match self.method_gradients(def, method).as_slice() {
-            [(_, only)] => only.clone(),
-            [] => Type::Unknown,
-            _ => Type::Struct(method_struct_name(def, method)),
-        };
+        self.exit_method_generics(own);
+        self.exit_generic_scope();
         self.grad_results
-            .insert(key, Type::Tuple(vec![(*ret).clone(), gradient]));
+            .insert(key, result.unwrap_or(Type::Unknown));
     }
 
-    /// The arguments of `attr`, or `None` when it takes one `@grad` does not, or an
-    /// `order:` there is none of, which is reported here.
-    fn grad_arguments<'a>(&mut self, attr: &'a Attribute) -> Option<GradArguments<'a>> {
+    /// The type name the methods of `def` are registered under: an impl for some instances of
+    /// a generic type (`impl Model<4>`) is registered for the instance it spells.
+    fn registered_owner(&self, def: &ImplDef) -> String {
+        let impls = self.generic_impls.get(&def.type_name.name);
+        impls
+            .into_iter()
+            .flatten()
+            .find(|registered| registered.span == def.span)
+            .map_or(&def.type_name.name, |registered| &registered.type_name.name)
+            .clone()
+    }
+
+    /// What `grad` of a call to the function or method `key` returns, over the parameters its
+    /// signature is still generic over. An instance's method takes its template's, at the
+    /// arguments of the instance.
+    pub(super) fn grad_result(&mut self, key: &str, span: Span) -> Option<Type> {
+        if let Some(result) = self.grad_results.get(key) {
+            return Some(result.clone());
+        }
+        let (instance, method) = key.rsplit_once("__")?;
+        let (base, args) = self.instance_parts(instance)?;
+        for def in self.generic_impls.get(&base).cloned()? {
+            let template = format!("{}__{method}", def.type_name.name);
+            let Some(result) = self.grad_results.get(&template).cloned() else {
+                continue;
+            };
+            if let Some(subst) = self.impl_subst_for(&def, &base, &args, span) {
+                return Some(self.substitute_generic(&result, &subst, span));
+            }
+        }
+        None
+    }
+
+    /// The `wrt:` argument of `attr`, if any, or `None` when it takes an argument `@grad` does
+    /// not, or an `order:` there is none of, which is reported here.
+    fn grad_arguments<'a>(&mut self, attr: &'a Attribute) -> Option<Option<&'a AttributeNamedArg>> {
         if let Some(arg) = attr.args.first() {
             self.record_error(TypeError::GradFormUnsupported {
                 form: format!("with the bare argument '{}'", arg.name),
@@ -448,25 +379,19 @@ impl TypeChecker {
             }
             *seen = Some(arg);
         }
-        let second_order = match order {
-            None => None,
-            Some(arg) => match &arg.value {
-                Expr::Literal(Literal::Integer(FIRST_ORDER, _), _) => None,
-                Expr::Literal(Literal::Integer(SECOND_ORDER, _), _) => Some(arg),
-                other => {
-                    let found = match other {
-                        Expr::Literal(Literal::Integer(value, _), _) => format!("order {value}"),
-                        _ => "an order that is not an integer literal".to_string(),
-                    };
-                    self.record_error(TypeError::GradOrderUnsupported {
-                        found,
-                        span: other.span(),
-                    });
-                    return None;
-                }
-            },
+        let Some(order) = order.map(|arg: &AttributeNamedArg| &arg.value) else {
+            return Some(wrt);
         };
-        Some(GradArguments { wrt, second_order })
+        let found = match order {
+            Expr::Literal(Literal::Integer(FIRST_ORDER | SECOND_ORDER, _), _) => return Some(wrt),
+            Expr::Literal(Literal::Integer(value, _), _) => format!("order {value}"),
+            _ => "an order that is not an integer literal".to_string(),
+        };
+        self.record_error(TypeError::GradOrderUnsupported {
+            found,
+            span: order.span(),
+        });
+        None
     }
 
     /// The rules every `@grad` signature obeys, whatever declares it: the loss is one float,
@@ -731,16 +656,10 @@ fn param_problem(signature: &SignatureSite<'_>, params: &[Type], name: &str) -> 
     })
 }
 
-/// The struct holding the gradients of the method `method` of `def`'s type.
-fn method_struct_name(def: &ImplDef, method: &MethodDef) -> String {
-    let owner = struct_name(&def.type_name.name, &method.name.name);
-    struct_name(&owner, GRADIENT)
-}
-
 /// What the gradient of the field path `entry` is named: the path's last field, followed by
 /// the array positions read from it, `w` for `self.layer.w` and `heads_1` for
 /// `self.heads[1]`.
-fn field_path_name(entry: &Expr) -> Option<String> {
+pub(super) fn field_path_name(entry: &Expr) -> Option<String> {
     match entry {
         Expr::FieldAccess { object, field, .. } => {
             field_path_text(object).map(|_| field.name.clone())

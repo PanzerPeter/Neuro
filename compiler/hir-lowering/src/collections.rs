@@ -12,7 +12,7 @@ use neuro_hir::{HirCollectionKind, HirExpr, HirExprKind, HirType};
 use crate::{Lowerer, LoweringError, MonoArg};
 
 /// The prelude enum the fallible readers (`Vec::pop`, `Map::get`, `int.checked_*`) return.
-const OPTION_ENUM: &str = "Option";
+pub(crate) const OPTION_ENUM: &str = "Option";
 
 pub(crate) const COLLECTION_CTOR: &str = "new";
 

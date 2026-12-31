@@ -374,12 +374,13 @@ impl CallLabels {
 /// type and every consuming position) or a function value's call mode. Lowering must
 /// capture exactly what the checker moved, or a value is released twice. So the checker
 /// records the names here, on the literal, and lowering reads them: a field needs no key,
-/// where a side table's `Span` key would collide across modules.
+/// where a side table's `Span` key would collide across modules. A copy of the literal
+/// shares the record, since the checker may walk a copy of the items lowering reads.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClosureCapture {
     /// The `move` keyword.
     pub is_move: bool,
-    moved: RefCell<Vec<String>>,
+    moved: Rc<RefCell<Vec<String>>>,
 }
 
 impl ClosureCapture {
@@ -387,7 +388,7 @@ impl ClosureCapture {
     pub fn new(is_move: bool) -> Self {
         Self {
             is_move,
-            moved: RefCell::default(),
+            moved: Rc::default(),
         }
     }
 

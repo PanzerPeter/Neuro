@@ -377,6 +377,10 @@ impl Lowerer {
                         type_name: mangled.to_string(),
                         self_type: self_ty.clone(),
                         def: method.clone(),
+                        grad_result: self
+                            .written_grad_results
+                            .method(imp, &method.name.name)
+                            .cloned(),
                         subst: impl_subst.clone(),
                         const_subst: const_subst.clone(),
                         const_types: self.const_param_types(&base_generics)?,
@@ -414,6 +418,8 @@ impl Lowerer {
                     Some(t) => self.resolve_type(t)?,
                     None => HirType::Void,
                 };
+                let result = self.written_grad_results.method(imp, &method.name.name);
+                self.register_grad_method(&inst_key, method, result.cloned().as_ref())?;
                 self.type_subst = saved_ty;
                 self.const_subst = saved_c;
                 self.functions.insert(inst_key.clone(), (params, ret));
@@ -903,11 +909,13 @@ impl Lowerer {
         let saved_ty = std::mem::replace(&mut self.type_subst, subst.clone());
         let saved_c = std::mem::replace(&mut self.const_subst, const_subst.clone());
         let signature = self.method_signature(&template.self_type, def);
+        let instance_key = format!("{}__{}", template.type_name, name);
+        let grad = self.register_grad_method(&instance_key, def, template.grad_result.as_ref());
         self.type_subst = saved_ty;
         self.const_subst = saved_c;
         let (params, ret) = signature?;
+        grad?;
 
-        let instance_key = format!("{}__{}", template.type_name, name);
         self.functions
             .insert(instance_key.clone(), (params.clone(), ret.clone()));
         if self.mono_seen.insert(instance_key) {

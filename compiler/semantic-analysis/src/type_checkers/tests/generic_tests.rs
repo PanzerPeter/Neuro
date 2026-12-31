@@ -796,22 +796,22 @@ func main() -> i32 {
 }
 
 #[test]
-fn grad_on_a_generic_method_is_refused() {
+fn grad_on_a_generic_method_returns_the_instance_gradient() {
     let errors = semantic_errors(
         r#"
-struct B { v: f32 }
-impl B {
-    @grad
-    func g<U>(&self, x: f32, u: U) -> f32 { x }
+struct B<N> { export v: Tensor<f32, [N]> }
+impl<N> B<N> {
+    @grad(wrt: [self.v, u])
+    func g<M>(&self, u: &Tensor<f32, [M]>) -> f32 { self.v.sum() * u.sum() }
+}
+func use_it<N>(b: &B<N>, u: &Tensor<f32, [4]>) -> B::g::Grad<N, 4> {
+    val (_, g) = grad(b.g(u))
+    g
 }
 func main() -> i32 { 0 }
 "#,
     );
-    assert!(
-        errors.iter().any(|e| matches!(e,
-            TypeError::GradFormUnsupported { form, .. } if form == "on a generic method")),
-        "got {errors:?}"
-    );
+    assert!(errors.is_empty(), "got {errors:?}");
 }
 
 /// BUG-152: an instance registered every method signature of its impls, and a method

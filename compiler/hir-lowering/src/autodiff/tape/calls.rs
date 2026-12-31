@@ -5,10 +5,8 @@
 use std::collections::HashMap;
 
 use ast_types::BinaryOp;
-use neuro_hir::{
-    HirCapture, HirExpr, HirExprKind, HirFieldInit, HirParam, HirStmt, HirTensorApply, HirType,
-};
-use shared_types::{Literal, Span};
+use neuro_hir::{HirCapture, HirExpr, HirExprKind, HirParam, HirStmt, HirTensorApply, HirType};
+use shared_types::Span;
 
 use crate::LoweringError;
 use crate::autodiff::callee::{self, passed_type};
@@ -84,6 +82,10 @@ impl<'f> Linearizer<'f> {
                 if self.functions.callee(&key).is_none() {
                     return Err(self.refuse("a call to a builtin or a method", span));
                 }
+                if self.functions.marks.no_grad.contains(&key) {
+                    let args: Vec<&HirExpr> = args.iter().collect();
+                    return self.constant_call(&key, callee.clone(), &args, span);
+                }
                 let leaves = args
                     .iter()
                     .map(|arg| self.leaf(arg))
@@ -107,7 +109,9 @@ impl<'f> Linearizer<'f> {
             return Err(self.refuse("a call to a builtin or a method", span));
         };
         if self.functions.marks.no_grad.contains(&target) {
-            return self.constant_call(&target, &ty, args, span);
+            let args: Vec<&HirExpr> = args.iter().collect();
+            let callee = HirExpr::new(HirExprKind::Variable(target.clone()), ty, span);
+            return self.constant_call(&target, callee, &args, span);
         }
         let mut leaves = Vec::with_capacity(args.len());
         for arg in args {
@@ -143,6 +147,20 @@ impl<'f> Linearizer<'f> {
             }
             return self.builtin_method(object, method, args, expr);
         };
+        if self.functions.marks.no_grad.contains(&key) {
+            // Called by its path, where the receiver is the first argument.
+            let path = HirExprKind::Path {
+                type_name: owner.cloned().unwrap_or_default(),
+                member: method.to_string(),
+            };
+            let ty = self.functions.callee(&key).map(|callee| HirType::Function {
+                params: callee.params.iter().map(|param| param.ty.clone()).collect(),
+                ret: Box::new(callee.return_type.clone()),
+            });
+            let callee = HirExpr::new(path, ty.unwrap_or(HirType::Void), span);
+            let args: Vec<&HirExpr> = std::iter::once(object).chain(args).collect();
+            return self.constant_call(&key, callee, &args, span);
+        }
         let receiver = self.leaf(object)?;
         let mut leaves = Vec::with_capacity(args.len() + 1);
         leaves.push(receiver);
@@ -420,22 +438,23 @@ impl<'f> Linearizer<'f> {
         }
     }
 
-    /// A call to the `@no_grad` function `target`, run as written and a constant to the
-    /// derivative. Its arguments are read, never consumed or written: the reverse pass reads
-    /// a tape value again after the call, so a value taken by value is passed as a copy, a
-    /// borrow as a shared one, and a number as it is. A call returning nothing is an entry
-    /// the replay emits as a statement.
+    /// A call to the `@no_grad` function or method `target`, named by `callee`, run as written
+    /// and a constant to the derivative. Its arguments are read, never consumed or written:
+    /// the reverse pass reads a tape value again after the call, so a value taken by value is
+    /// passed as a copy, a borrow as a shared one, and a number as it is. A call returning
+    /// nothing is an entry the replay emits as a statement.
     pub(super) fn constant_call(
         &mut self,
         target: &str,
-        ty: &HirType,
-        args: &[HirExpr],
+        callee: HirExpr,
+        args: &[&HirExpr],
         span: Span,
     ) -> Result<Leaf, LoweringError> {
-        let Some(function) = self.functions.function(target) else {
+        let functions = self.functions;
+        let Some(function) = functions.callee(target) else {
             return Err(self.malformed("a `@no_grad` call names no function"));
         };
-        if super::visible_params(function).len() != args.len() {
+        if function.params.len() != args.len() {
             return Err(self.malformed("a call whose argument count is not its callee's"));
         }
         let mut operands = Vec::with_capacity(args.len());
@@ -474,11 +493,11 @@ impl<'f> Linearizer<'f> {
                 HirType::Reference { mutable: false, .. } => read,
                 // A struct the body built is a fresh literal already.
                 _ if matches!(leaf, Leaf::Built { .. }) => read,
-                other => match self.copied(read, other) {
+                other => match functions.copied(read, other)? {
                     Some(copy) => copy,
                     None => {
                         return Err(self.refuse(
-                            "an argument a `@no_grad` call takes by value that the derivative cannot copy (an enum, a collection, or a type with a `Drop` impl); pass it by reference",
+                            "an argument a `@no_grad` call takes by value that the derivative cannot copy (a function value, or a type with a `Drop` impl and no `Clone`); pass it by reference",
                             arg.span,
                         ));
                     }
@@ -486,60 +505,12 @@ impl<'f> Linearizer<'f> {
             };
             operands.push(operand);
         }
-        let callee = HirExpr::new(HirExprKind::Variable(target.to_string()), ty.clone(), span);
         let call = HirExprKind::Call {
             callee: Box::new(callee),
             args: operands,
         };
         let call = HirExpr::new(call, function.return_type.clone(), span);
-        Ok(self.push(&function.return_type, span, Op::Constant(call)))
-    }
-
-    /// A copy of the value `read` of type `ty`, field by field: the derivative reads its
-    /// arguments again after a call that takes one by value, so the call is given a copy.
-    /// `None` for a value the derivative cannot copy: an enum, a collection, or a type
-    /// whose `Drop` impl a copy would run twice.
-    fn copied(&self, read: HirExpr, ty: &HirType) -> Option<HirExpr> {
-        let span = read.span;
-        let part = |kind: HirExprKind, ty: &HirType| HirExpr::new(kind, ty.clone(), span);
-        let kind = match ty {
-            _ if is_copied_field(ty) => return Some(read),
-            HirType::Tensor { .. } | HirType::String => return Some(clone_call(read, ty)),
-            HirType::Struct(name) if !self.functions.dropped.contains(name.as_str()) => {
-                let declared = self.functions.structs.get(name.as_str())?;
-                let mut fields = Vec::with_capacity(declared.fields.len());
-                for field in &declared.fields {
-                    let access = HirExprKind::FieldAccess {
-                        object: Box::new(read.clone()),
-                        field: field.name.clone(),
-                    };
-                    fields.push(HirFieldInit {
-                        name: field.name.clone(),
-                        value: Box::new(self.copied(part(access, &field.ty), &field.ty)?),
-                        span,
-                    });
-                }
-                HirExprKind::StructLiteral {
-                    name: name.clone(),
-                    fields,
-                    base: None,
-                }
-            }
-            HirType::Array { element, size } => {
-                let mut elements = Vec::with_capacity(*size);
-                for index in 0..*size {
-                    let position = HirExprKind::Literal(Literal::Integer(index as i128, None));
-                    let access = HirExprKind::Index {
-                        object: Box::new(read.clone()),
-                        index: Box::new(part(position, &HirType::U64)),
-                    };
-                    elements.push(self.copied(part(access, element), element)?);
-                }
-                HirExprKind::ArrayLiteral { elements }
-            }
-            _ => return None,
-        };
-        Some(part(kind, ty))
+        Ok(self.push(function.return_type, span, Op::Constant(call)))
     }
 
     /// The body of the function or closure `target` run at the call on `args`, under

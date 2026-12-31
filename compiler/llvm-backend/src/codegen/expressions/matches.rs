@@ -12,7 +12,9 @@ use inkwell::IntPredicate;
 use inkwell::basic_block::BasicBlock;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
-use neuro_hir::{HirExpr, HirExprKind, HirMatchArm, HirMatchBinding, HirMatchTest, HirPatternStep};
+use neuro_hir::{
+    HirExpr, HirExprKind, HirMatchArm, HirMatchBinding, HirMatchTest, HirPatternStep, HirType,
+};
 
 use crate::codegen::context::CodegenContext;
 use crate::codegen::drops::is_pure_place;
@@ -75,6 +77,9 @@ pub(crate) enum ArmOwnership {
     /// they take is theirs for the arm's duration. `shares` says the scrutinee keeps its
     /// function values, so a binding of one takes a count of its own.
     Arm { shares: bool },
+    /// The scrutinee is matched through a shared borrow, whose owner keeps every payload. The
+    /// checker refuses such an arm in a program; a derivative's copy of an enum is one.
+    Lent,
 }
 
 impl<'ctx> CodegenContext<'ctx> {
@@ -111,7 +116,15 @@ impl<'ctx> CodegenContext<'ctx> {
         if !copies && arms.iter().any(|arm| self.arm_takes_scrutinee(arm)) {
             disowned = self.mark_held_moved_for_drop(scrutinee)?;
         }
-        let shares = is_pure_place(scrutinee) && disowned.is_empty();
+        let lent = !copies
+            && matches!(&scrutinee.kind, HirExprKind::Deref { operand }
+                if matches!(operand.ty, HirType::Reference { mutable: false, .. }));
+        let ownership = match lent {
+            true => ArmOwnership::Lent,
+            false => ArmOwnership::Arm {
+                shares: is_pure_place(scrutinee) && disowned.is_empty(),
+            },
+        };
         // What an arm that binds leaves unbound is the arm's to release, when the match
         // took the scrutinee over: a place it disowned, which owned what the flags held,
         // or a temporary no one else owns.
@@ -185,7 +198,7 @@ impl<'ctx> CodegenContext<'ctx> {
             self.codegen_arm_body(
                 arm,
                 &slots_of_arm,
-                ArmOwnership::Arm { shares },
+                ownership,
                 (result_slot, remainder),
                 merge_bb,
                 guard_failed,

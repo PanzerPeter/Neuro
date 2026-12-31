@@ -74,9 +74,9 @@ A `@grad` function is held to the rules its derivative needs:
 
 - It returns `f32` or `f64`, or a rank-0 `Tensor` of one.
 - Every differentiated parameter is a float number or a tensor of floats, by value or by `&`. No parameter may be `&mut`, and a method's receiver is `&self`.
-- The only attribute arguments are `wrt:` and `order:`. `order:` must be the literal 1 or 2, and 2 is refused on a method.
+- The only attribute arguments are `wrt:` and `order:`. `order:` must be the literal 1 or 2.
 - Without `wrt:`, every float parameter is differentiated. With it, only the parameters it names, and on a method the tensors reached from `self` through exported fields.
-- A `@grad` method is an instance method of a non-generic inherent `impl`.
+- `grad(...)` around a method call needs a receiver of a known type, so a call through `&dyn Trait` or a bound is refused.
 
 These rules live in [`type_checkers/grad.rs`](../../../compiler/semantic-analysis/src/type_checkers/grad.rs). Which constructs a `@grad` body may use is not checked here. The derivative transform in [HIR lowering](hir-lowering.md#grad-functions) owns that rule and reports it with a span.
 

@@ -710,7 +710,7 @@ impl Emitter {
         )
     }
 
-    fn counter(&self, name: &str) -> Box<HirExpr> {
+    pub(super) fn counter(&self, name: &str) -> Box<HirExpr> {
         Box::new(HirExpr::new(
             HirExprKind::Variable(name.to_string()),
             HirType::I64,

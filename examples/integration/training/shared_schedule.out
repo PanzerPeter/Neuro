@@ -1,0 +1,5 @@
+stage 0: trend 3.594, season 5.667
+stage 1: trend 0.735, season 1.051
+stage 2: trend 0.514, season 0.667
+trend: 1.43 + 0.63 t
+season: 2.00 4.00
