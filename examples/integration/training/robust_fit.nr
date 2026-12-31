@@ -4,13 +4,13 @@
 // around each evaluation, and a `Vec` of trials. Where the body branches, the derivative
 // follows the branch the call took. Where it loops, the derivative undoes exactly the
 // iterations the call ran. Nothing is recorded at run time. This program only evaluates the
-// losses (see `gradient_loss.nr` for `.backward()`).
+// losses (see `gradient_loss.nr` for `grad`).
 
-// Every tensor parameter is differentiated, so `w` is borrowed `&mut`. `limit` and
-// `sweeps` are plain numbers, constants as far as the derivative is concerned.
+// `wrt:` picks `w`. `limit` and `sweeps` are constants as far as the derivative is
+// concerned.
 
-@grad
-func robust_fit(w: &mut Tensor<f32, [2, 1]>, limit: f32, sweeps: i32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func robust_fit(w: &Tensor<f32, [2, 1]>, limit: f32, sweeps: i32) -> Tensor<f32, []> {
     // Three samples whose targets are exactly `x @ [1, 2]`.
     val x: Tensor<f32, [3, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0]]
     val y: Tensor<f32, [3, 1]> = [[5.0], [2.0], [2.0]]
@@ -43,7 +43,7 @@ func main() -> i32 {
         mut measured = 0.0f32
         pool {
             mut w: Tensor<f32, [2, 1]> = Tensor::from([[1.0f32], [2.0f32]])
-            val loss = robust_fit(&mut w, 1.0f32, sweeps)
+            val loss = robust_fit(&w, 1.0f32, sweeps)
             measured = loss.item()
         }
         trials.push(Trial { sweeps: sweeps, loss: measured })

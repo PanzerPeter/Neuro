@@ -542,7 +542,7 @@ impl TypeChecker {
 
         // The update rewrites the buffer every live borrow of the target reads, so a
         // borrowed binding refuses it exactly as it refuses `=`. Tested before the RHS, like
-        // `=`: the `w.grad()` in `w -= lr * w.grad()` is a borrow this update does not
+        // `=`: the `&w` in `w -= grad(loss(&w)).1` is a borrow this update does not
         // conflict with.
         self.refuse_store_while_borrowed(place);
 

@@ -60,8 +60,8 @@ const STEPS: i32 = 5
 
 @grad(wrt: [w, b])
 func loss(
-    w: &mut Tensor<f32, [3, 1]>,
-    b: &mut Tensor<f32, [1]>,
+    w: &Tensor<f32, [3, 1]>,
+    b: &Tensor<f32, [1]>,
     x: &Tensor<f32, [8, 3]>,
     y: &Tensor<f32, [8, 1]>
 ) -> Tensor<f32, []> {
@@ -75,13 +75,10 @@ func step(
     x: &Tensor<f32, [8, 3]>,
     y: &Tensor<f32, [8, 1]>
 ) -> f32 {
-    val l = loss(w, b, x, y)
+    val (l, g) = grad(loss(w, b, x, y))
     val value = l.item()
-    l.backward()
-    *w -= RATE * w.grad()
-    *b -= RATE * b.grad()
-    w.zero_grad()
-    b.zero_grad()
+    *w -= RATE * &g.w
+    *b -= RATE * &g.b
     value
 }
 
@@ -217,19 +214,16 @@ fn a_python_batch_trains_saves_reloads_and_continues_on_the_gpu() {
 fn host_and_gpu_training_agree_bit_for_bit_over_many_steps() {
     let source = r#"
 @grad(wrt: [w, b])
-func loss(w: &mut Tensor<f32, [3, 1]>, b: &mut Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3, 1]>, b: &Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> Tensor<f32, []> {
     val error = x @ w + b - y
     return Tensor::scalar((&error * &error).mean())
 }
 
 func step(w: &mut Tensor<f32, [3, 1]>, b: &mut Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> f32 {
-    val l = loss(w, b, x, y)
+    val (l, g) = grad(loss(w, b, x, y))
     val value = l.item()
-    l.backward()
-    *w -= 0.1f32 * w.grad()
-    *b -= 0.1f32 * b.grad()
-    w.zero_grad()
-    b.zero_grad()
+    *w -= 0.1f32 * &g.w
+    *b -= 0.1f32 * &g.b
     value
 }
 
@@ -277,18 +271,15 @@ func main() -> i32 {
 fn every_way_of_writing_the_run_lands_on_numpys_weights() {
     let source = r#"
 @grad(wrt: [w, b])
-func loss(w: &mut Tensor<f32, [3, 1]>, b: &mut Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3, 1]>, b: &Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> Tensor<f32, []> {
     val error = x @ w + b - y
     return Tensor::scalar((&error * &error).mean())
 }
 
 func step(w: &mut Tensor<f32, [3, 1]>, b: &mut Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) {
-    val l = loss(w, b, x, y)
-    l.backward()
-    *w -= 0.1f32 * w.grad()
-    *b -= 0.1f32 * b.grad()
-    w.zero_grad()
-    b.zero_grad()
+    val (_, g) = grad(loss(w, b, x, y))
+    *w -= 0.1f32 * &g.w
+    *b -= 0.1f32 * &g.b
 }
 
 func trained(count: i32, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> (Tensor<f32, [3, 1]>, Tensor<f32, [1]>) {
@@ -315,12 +306,9 @@ func main() -> i32 {
     mut w: Tensor<f32, [3, 1]> = Tensor::zeros()
     mut b: Tensor<f32, [1]> = Tensor::zeros()
     for _ in 0..10 {
-        val l = loss(&mut w, &mut b, &x, &y)
-        l.backward()
-        w -= 0.1f32 * w.grad()
-        b -= 0.1f32 * b.grad()
-        w.zero_grad()
-        b.zero_grad()
+        val (_, g) = grad(loss(&w, &b, &x, &y))
+        w -= 0.1f32 * &g.w
+        b -= 0.1f32 * &g.b
     }
     show(&w, &b)
 
@@ -377,7 +365,7 @@ func main() -> i32 {
 fn a_training_run_from_a_file_releases_everything() {
     let source = r#"
 @grad(wrt: [w, b])
-func loss(w: &mut Tensor<f32, [3, 1]>, b: &mut Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3, 1]>, b: &Tensor<f32, [1]>, x: &Tensor<f32, [8, 3]>, y: &Tensor<f32, [8, 1]>) -> Tensor<f32, []> {
     val error = x @ w + b - y
     return Tensor::scalar((&error * &error).mean())
 }
@@ -390,13 +378,10 @@ func round(path: &string) -> Result<f32, IoError> {
     mut b: Tensor<f32, [1]> = Tensor::zeros()
     mut last = 0.0f32
     for _ in 0..3 {
-        val l = loss(&mut w, &mut b, &x, &y)
+        val (l, g) = grad(loss(&w, &b, &x, &y))
         last = l.item()
-        l.backward()
-        w -= 0.1f32 * w.grad()
-        b -= 0.1f32 * b.grad()
-        w.zero_grad()
-        b.zero_grad()
+        w -= 0.1f32 * &g.w
+        b -= 0.1f32 * &g.b
     }
     mut out = std::safetensors::Writer::new()
     out.add("w", &w)

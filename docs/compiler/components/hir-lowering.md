@@ -67,7 +67,7 @@ Each trait lowers with its methods in declaration order, which is the canonical 
 
 ### `@grad` functions
 
-A `@grad` function lowers to itself plus two generated items: a `GradsOf_<f>` struct with one field per differentiated parameter, and `__<f>__rev`, which takes the same parameters and returns the loss and that struct. The derivative is built from the function's already-lowered HIR, where every value still carries its tensor shape. The work lives in [`src/autodiff/`](../../../compiler/hir-lowering/src/autodiff/):
+A `@grad` function lowers to itself plus `__<f>__rev`, which takes the same parameters and returns the loss and the gradient. The gradient is the differentiated parameter's own type, or with several of them the struct `<f>::Grad`, one field per parameter. The derivative is built from the function's already-lowered HIR, where every value still carries its tensor shape. The work lives in [`src/autodiff/`](../../../compiler/hir-lowering/src/autodiff/):
 
 - The body is flattened to one operation per binding. A reverse sweep adds each operation's adjoint, and sums contributions for values used more than once.
 - Control flow keeps its structure. The forward pass stores what the reverse pass reads: an enum for a branch, and one tuple per iteration for a loop.
@@ -75,13 +75,13 @@ A `@grad` function lowers to itself plus two generated items: a `GradsOf_<f>` st
 - A call to a user function calls one derivative per callee: a generated `__ad_fwd<N>` gives the value and a record of what the reverse pass reads, and a generated `__ad_rev<N>` takes that record and the result's adjoint and returns one adjoint per active argument, both shared by every call with the same argument types ([`callee.rs`](../../../compiler/hir-lowering/src/autodiff/callee.rs)). A recursive callee calls its own pair. Under `order: 2` the first derivative's calls go to an `__ad_joint<N>` that runs both passes. A call the pair cannot pass an input to is inlined into the flattened body, where a recursive call is refused.
 - A generic `@grad` template is derived once per instance, over concrete shapes.
 - `@grad(order: 2)` applies the transform twice. It generates `__<f>__hvp__<param>`, a Hessian-vector product, which the first derivative calls once per unit direction to build the Hessian row by row.
-- A `@grad` method is derived the same way. Its derivative `__<m>__rev` is a method of the same `impl`, and its struct is `GradsOf_<Type>__<m>`. The receiver is treated as a constant, except for a `wrt:` path, which is differentiated.
+- A `@grad` method is derived the same way. Its derivative `__<m>__rev` is a method of the same `impl`, and its struct is `<Type>::<m>::Grad`. The receiver is treated as a constant, except for a `wrt:` path, which is differentiated.
 
 A construct the transform has no rule for is `LoweringError::NotDifferentiable`. It carries the construct's span, and `neuroc` renders it as a located diagnostic. The accepted body is described in the [autodiff reference](../../language-reference/autodiff.md).
 
-### `.backward()`
+### `grad(...)`
 
-`.backward()` never reaches a backend. A block's `loss.backward()` statement pairs with the `val loss = f(...)` declared earlier in the same block. That declaration becomes a call of `__<f>__rev`, and the statement becomes one slot write per differentiated argument, moving that gradient out of the returned struct. A call with no `.backward()` stays the plain function. `.grad()`, `.hessian()` and `.zero_grad()` lower as tensor builtins.
+`grad(f(...))` never reaches a backend. The wrapped call is lowered as written and then sent to `__<f>__rev`, so its arguments bind and evaluate as they would without `grad`. A call outside `grad` stays the plain function. When `f` takes a function value, each distinct function passed gets its own derivative, and a passed closure's captures are handed to that derivative as extra arguments. The code is in [`src/autodiff/calls.rs`](../../../compiler/hir-lowering/src/autodiff/calls.rs).
 
 ### Tensor operations
 

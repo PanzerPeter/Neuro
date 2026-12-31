@@ -23,25 +23,23 @@ func swing(p: &Tensor<f32, [2]>, verbose: bool) -> f32 {
     position
 }
 
-@grad
-func miss(p: &mut Tensor<f32, [2]>, target: f32, verbose: bool) -> Tensor<f32, []> {
+@grad(wrt: [p])
+func miss(p: &Tensor<f32, [2]>, target: f32, verbose: bool) -> Tensor<f32, []> {
     val error = swing(p, verbose) - target
     Tensor::scalar(error * error)
 }
 
 func main() -> i32 {
     mut p: Tensor<f32, [2]> = [1.0, 0.1]
-    val first = miss(&mut p, 0.25, true)
-    first.backward()
+    val (first, gp) = grad(miss(&p, 0.25, true))
     println("")
-    println("miss {first.item():.4}, gradient ({p.grad()[0]:.3}, {p.grad()[1]:.3})")
+    println("miss {first.item():.4}, gradient ({gp[0]:.3}, {gp[1]:.3})")
 
     mut steps = 0
     mut last = first.item()
     while last > 0.0001 && steps < 200 {
-        val l = miss(&mut p, 0.25, false)
-        l.backward()
-        p -= p.grad() * 0.01
+        val (l, g) = grad(miss(&p, 0.25, false))
+        p -= &g * 0.01
         last = l.item()
         steps += 1
     }

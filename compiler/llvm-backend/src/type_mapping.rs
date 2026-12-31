@@ -291,17 +291,13 @@ impl<'ctx> TypeMapper<'ctx> {
     /// producer's context there), and reaches it by its fixed offset in the storage block,
     /// never through `manager_ctx`.
     ///
-    /// `grad` and `hessian` are the slots a `.backward()` fills, the second only under
-    /// `@grad(order: 2)`: each null, or a handle the slot owns. `shape` is the per-value
-    /// shape block of a dynamic tensor (`2 * rank` `i64`s, extents then strides), null for
-    /// a static one. It is last so the slots keep their offsets.
+    /// `shape` is the per-value shape block of a dynamic tensor (`2 * rank` `i64`s, extents
+    /// then strides), null for a static one.
     pub(crate) fn dlpack_control_block_type(&self) -> inkwell::types::StructType<'ctx> {
         let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
         self.context.struct_type(
             &[
                 self.context.i64_type().into(), // data_bytes
-                ptr_ty.into(),                  // grad
-                ptr_ty.into(),                  // hessian
                 ptr_ty.into(),                  // shape block
             ],
             false,
@@ -735,20 +731,17 @@ mod tests {
             .get_field_type_at_index(1)
             .and_then(|field| field.try_into().ok())
             .expect("the second field is the control block");
-        // The element buffer's byte length, the gradient and Hessian slots, then the
-        // shape block a dynamic tensor owns.
-        assert_eq!(control.count_fields(), 4);
+        // The element buffer's byte length, then the shape block a dynamic tensor owns.
+        assert_eq!(control.count_fields(), 2);
         assert!(
             control
                 .get_field_type_at_index(0)
                 .is_some_and(|field| field.into_int_type().get_bit_width() == 64)
         );
-        for slot in [1, 2, 3] {
-            assert!(
-                control
-                    .get_field_type_at_index(slot)
-                    .is_some_and(|field| field.is_pointer_type())
-            );
-        }
+        assert!(
+            control
+                .get_field_type_at_index(1)
+                .is_some_and(|field| field.is_pointer_type())
+        );
     }
 }

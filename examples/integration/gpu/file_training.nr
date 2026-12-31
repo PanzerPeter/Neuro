@@ -15,8 +15,8 @@ const GPU_STEPS: i32 = 6
 
 @grad(wrt: [w, b])
 func loss(
-    w: &mut Tensor<f32, [3, 1]>,
-    b: &mut Tensor<f32, [1]>,
+    w: &Tensor<f32, [3, 1]>,
+    b: &Tensor<f32, [1]>,
     x: &Tensor<f32, [8, 3]>,
     y: &Tensor<f32, [8, 1]>
 ) -> Tensor<f32, []> {
@@ -43,13 +43,10 @@ func step(
     x: &Tensor<f32, [8, 3]>,
     y: &Tensor<f32, [8, 1]>
 ) -> f32 {
-    val l = loss(w, b, x, y)
+    val (l, g) = grad(loss(w, b, x, y))
     val value = l.item()
-    l.backward()
-    *w -= RATE * w.grad()
-    *b -= RATE * b.grad()
-    w.zero_grad()
-    b.zero_grad()
+    *w -= RATE * &g.w
+    *b -= RATE * &g.b
     value
 }
 

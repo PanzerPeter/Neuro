@@ -11,14 +11,10 @@ export func fit(model: &mut Linear, opt: &Sgd, batch: &Batch, steps: i32) -> f32
     mut last = 0.0f32
     mut step = 0
     while step < steps {
-        // Everything a step computes lives in the arena. The gradients do not: they
-        // belong to the model's tensors, which outlive the block.
-        pool {
-            val loss = model.loss(&x, &y)
-            loss.backward()
-            opt.apply(model, step)
-            last = loss.item()
-        }
+        // The gradient is a value of this step, and `apply` takes it.
+        val (loss, g) = grad(model.loss(&x, &y))
+        opt.apply(model, g, step)
+        last = loss.item()
         step += 1
     }
     last

@@ -11,8 +11,8 @@ func curve(c: &Tensor<f32, [3]>, xs: &Tensor<f32, [?]>) -> Tensor<f32, [?]> {
 // The value of a stream of payments today: every step discounts what has been added so far.
 @grad(wrt: [c, decay])
 func shortfall(
-    c: &mut Tensor<f32, [3]>,
-    decay: &mut Tensor<f32, [1]>,
+    c: &Tensor<f32, [3]>,
+    decay: &Tensor<f32, [1]>,
     xs: &Tensor<f32, [?]>
 ) -> Tensor<f32, []> {
     val payments = curve(c, xs)
@@ -27,19 +27,17 @@ func main() -> i32 {
     val ages: Tensor<f32, [4]> = [0.0, 1.0, 2.0, 1.0]
     val xs: Tensor<f32, [?]> = ages
 
-    val first = shortfall(&mut c, &mut decay, &xs)
-    first.backward()
+    val (first, g_first) = grad(shortfall(&c, &decay, &xs))
     println("shortfall {first.item():.3}")
-    println("d/dc = ({c.grad()[0]:.3}, {c.grad()[1]:.3}, {c.grad()[2]:.3})")
-    println("d/ddecay = {decay.grad()[0]:.3}")
+    println("d/dc = ({g_first.c[0]:.3}, {g_first.c[1]:.3}, {g_first.c[2]:.3})")
+    println("d/ddecay = {g_first.decay[0]:.3}")
 
     mut steps = 0
     mut last = first.item()
     while last > 0.0001 && steps < 100 {
-        val l = shortfall(&mut c, &mut decay, &xs)
-        l.backward()
-        c -= c.grad() * 0.005
-        decay -= decay.grad() * 0.001
+        val (l, g) = grad(shortfall(&c, &decay, &xs))
+        c -= &g.c * 0.005
+        decay -= &g.decay * 0.001
         last = l.item()
         steps += 1
     }

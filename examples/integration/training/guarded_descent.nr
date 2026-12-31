@@ -1,7 +1,7 @@
 // A line fitted to data with holes and outliers, by a loss that leaves early.
 // Integration example: `match`, `continue`, `break` and an early `return` inside a `@grad`
 // method, a `HashMap` walked by the loss, a struct carried through the loop, `??`, a
-// `@no_grad` lookup, `wrt:` fields, and `.backward()` in a `pool` on every step. The
+// `@no_grad` lookup, `wrt:` fields, and `grad` in a `pool` on every step. The
 // compiler writes the derivative of the path each call took, so a sample the loss skips
 // pulls on nothing.
 
@@ -41,7 +41,7 @@ func residual(predicted: f32, reading: &Reading) -> Option<f32> {
 
 impl Line {
     @grad(wrt: [self.slope, self.offset])
-    func loss(&mut self, readings: &[Reading], table: &HashMap<i32, f32>) -> Tensor<f32, []> {
+    func loss(&self, readings: &[Reading], table: &HashMap<i32, f32>) -> Tensor<f32, []> {
         mut tally = Tally { total: 0.0, used: 0 }
         for (i, reading) in readings.enumerate() {
             match reading {
@@ -76,10 +76,9 @@ func main() -> i32 {
     loop {
         mut last = 0.0f32
         pool {
-            val l = line.loss(&readings, &table)
-            l.backward()
-            line.slope -= line.slope.grad() * 0.05
-            line.offset -= line.offset.grad() * 0.05
+            val (l, g) = grad(line.loss(&readings, &table))
+            line.slope -= &g.slope * 0.05
+            line.offset -= &g.offset * 0.05
             last = l.item()
         }
         steps += 1

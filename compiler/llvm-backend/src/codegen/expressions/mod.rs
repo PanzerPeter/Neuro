@@ -484,11 +484,8 @@ impl<'ctx> CodegenContext<'ctx> {
                 // Resolved ahead of the collection surface below because `.slice(range)`
                 // borrows a `Vec`'s buffer, so it hands back a `&[T]` view rather than
                 // performing an operation on the collection header.
-                //
-                // The gradient slot's operations: two of the three are unit, which the
-                // builtin table's value-returning path cannot express.
-                if let Some(method) = tensor_grad::resolve_grad_slot_method(&recv_ty, field) {
-                    return self.codegen_grad_slot_method(method, object, args);
+                if tensor_grad::is_derivative_home(&recv_ty, field) {
+                    return self.codegen_derivative_home(object, args).map(Some);
                 }
                 // `checked_*` builds an `Option<T>` instance, so the call's result type,
                 // which only the frontend can name, travels on the callee.

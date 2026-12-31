@@ -210,7 +210,7 @@ Every row is implemented, tested and usable today. Depth lives in the
 | **Arrays and collections** | `[T; N]`, tuples, slices `&[T]` / `&mut [T]`, and `Vec<T>` / `HashMap<K, V>` / `BTreeMap<K, V>` owning any sized element |
 | **Tensors** | `Tensor<T, [dims]>` with compile-time shapes, generic over shape and element type: broadcasting, `@`, comparisons and masks, slicing, reductions, sorting, `einsum`, named and dynamic axes, seeded `Rng` fills ([reference](docs/language-reference/tensors.md)) |
 | **GPU** | `@gpu` functions as NVIDIA kernels on Linux with an opt-in CPU fallback (AMD kernels compile, untested on hardware), hand-written `@kernel`s calling device functions, tensors kept on a GPU with `.to(...)`, `@` on tensor cores for `f16`, `bf16` and FP8 |
-| **Automatic differentiation** | `@grad` compiles a reverse-mode derivative with no tape: `wrt:`, `.backward()`, `order: 2` Hessians, `.detach()` ([reference](docs/language-reference/autodiff.md)) |
+| **Automatic differentiation** | `@grad` compiles a reverse-mode derivative with no tape: `grad(loss(...))` returns the loss and a typed gradient, `wrt:`, `order: 2` Hessians, `.detach()` ([reference](docs/language-reference/autodiff.md)) |
 | **Strings** | Immutable `string` slices, interpolation `"{x:.2}"`, triple-quoted blocks, codepoint iteration, `.lines()` / `.split(sep)`, `.parse::<T>()`, growable `StringBuilder` ([reference](docs/language-reference/strings.md)) |
 | **Errors** | `Option<T>` / `Result<T, E>` in the prelude, `??` fallbacks, `?` propagation, `checked_*` arithmetic, `.to_checked::<T>()` conversions |
 | **Ownership** | Moves, `Copy`, borrow exclusivity, references in fields, lifetimes, deterministic `Drop`, `pool { }` arenas ([reference](docs/language-reference/ownership.md)) |
@@ -286,7 +286,7 @@ Each numbered phase is a MAJOR-version milestone: completing **Phase N** ships *
 |:---:|---|:---:|
 | **1** | **Core Language**: types, control flow, LLVM backend, ownership and borrow checking, generics, traits, closures, enums and pattern matching, error handling, modules | Complete |
 | **2** | **Tensors and MLIR**: first-class tensor types lowered through MLIR Linalg, the pool allocator, and the value model they need | Complete |
-| **3** | **Automatic differentiation**: a reverse-mode source-to-source transform over Neuro's own typed HIR, `@grad(wrt: ...)`, `.backward()` / `.zero_grad()`, higher-order derivatives, elementwise math, `.detach()` / `@no_grad` | Complete |
+| **3** | **Automatic differentiation**: a reverse-mode source-to-source transform over Neuro's own typed HIR, `@grad(wrt: ...)`, `grad(...)`, higher-order derivatives, elementwise math, `.detach()` / `@no_grad` | Complete |
 | **4** | **GPU acceleration**: MLIR GPU dialects for NVIDIA and AMD, `@gpu` with an opt-in CPU fallback, `@kernel` and the `KernelOut<T>` aliasing model, device tensors on any GPU | Complete |
 | **5** | **Language and backend completion**: MLIR as the only tensor backend, generic methods, closure capture modes, references in structs, tensors generic over their element type, named dynamic extents, a standard library written in Neuro with file and `.safetensors` I/O, a prebuilt Linux compiler, `@test` | Complete |
 | **6** | **Neural network library**: typed gradients from `grad(...)`, `@model`, optimizers, layers and attention, `.safetensors` weights, a `DataLoader`, training benchmarks against PyTorch | In progress |

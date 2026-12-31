@@ -9,7 +9,7 @@ use crate::expressions::{
 };
 use crate::{Lowerer, LoweringError, is_float, is_integer};
 use ast_types::{BinaryOp, Expr};
-use neuro_hir::{AxisNames, HirExpr, HirExprKind, HirFieldInit, HirStmt, HirTensorAxis, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirFieldInit, HirStmt, HirTensorAxis, HirType};
 use shared_types::Literal;
 
 impl Lowerer {
@@ -616,32 +616,6 @@ impl Lowerer {
                 let cloned = tensor.clone();
                 Ok((self.lower_args(args, &[])?, cloned))
             }
-            // `tensor.grad()`: a shared borrow of the receiver's gradient, typed like the
-            // receiver's tensor, owned or borrowed.
-            (tensor @ HirType::Tensor { .. }, GRAD_METHOD) => {
-                let view = HirType::Reference {
-                    inner: Box::new(tensor.clone()),
-                    mutable: false,
-                };
-                Ok((self.lower_args(args, &[])?, view))
-            }
-            // `tensor.hessian()`: a shared borrow of the receiver's second derivative,
-            // shaped like the receiver twice over.
-            (HirType::Tensor { element, shape, .. }, HESSIAN_METHOD) => {
-                let hessian = HirType::Tensor {
-                    element: element.clone(),
-                    shape: shape.iter().chain(shape).copied().collect(),
-                    names: AxisNames::default(),
-                };
-                let view = HirType::Reference {
-                    inner: Box::new(hessian),
-                    mutable: false,
-                };
-                Ok((self.lower_args(args, &[])?, view))
-            }
-            (HirType::Tensor { .. }, ZERO_GRAD_METHOD) => {
-                Ok((self.lower_args(args, &[])?, HirType::Void))
-            }
             // `tensor.to(device)`: one `Device` argument, and the receiver's own type
             // back. A borrow cannot be consumed, so this matches `recv` rather than the
             // referent, exactly as the type checker does.
@@ -732,11 +706,6 @@ fn text_iterator(
     )
 }
 
-/// Gradient accessors on a tensor. `.backward()` is a statement, which the block lowering
-/// pairs with its `@grad` call, never an expression.
-pub(super) const GRAD_METHOD: &str = "grad";
-pub(super) const HESSIAN_METHOD: &str = "hessian";
-pub(super) const ZERO_GRAD_METHOD: &str = "zero_grad";
 pub(super) const DETACH_METHOD: &str = "detach";
 
 /// `tensor.cast::<U>()`, the element conversion.

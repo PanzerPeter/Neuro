@@ -1,5 +1,5 @@
 // Showcase: Newton's method against gradient descent, on one logistic fit. Integration
-// example: `@grad(order: 2)` with `.hessian()` beside `.grad()`, `.exp()` and `.log()`
+// example: `@grad(order: 2)` returning gradient and Hessian, `.exp()` and `.log()`
 // differentiated twice, a `pool` around every step, element reads of the gradient and
 // Hessian, and a `Copy` struct per run. Both optimizers minimize the same regularized loss.
 // Newton's method solves the 2 x 2 system `H d = g` for its step, so it reaches the minimum
@@ -9,7 +9,7 @@
 // ridge term makes the loss strictly convex, which Newton's method relies on.
 
 @grad(order: 2)
-func logistic_loss(theta: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func logistic_loss(theta: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x: Tensor<f32, [6]> = [-2.0, -1.0, -0.5, 0.5, 1.0, 2.5]
     val y: Tensor<f32, [6]> = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0]
     val weight = theta[0]
@@ -38,12 +38,11 @@ func newton() -> Fit {
     mut slope = 1.0f32
     while slope > TOLERANCE {
         pool {
-            val l = logistic_loss(&mut theta)
-            l.backward()
+            val (l, g, h) = grad(logistic_loss(&theta))
             loss = l.item()
-            val (g0, g1) = (theta.grad()[0], theta.grad()[1])
-            val (a, b) = (theta.hessian()[0, 0], theta.hessian()[0, 1])
-            val (c, d) = (theta.hessian()[1, 0], theta.hessian()[1, 1])
+            val (g0, g1) = (g[0], g[1])
+            val (a, b) = (h[0, 0], h[0, 1])
+            val (c, d) = (h[1, 0], h[1, 1])
             slope = g0.abs() + g1.abs()
             // The inverse of a 2 x 2 matrix, applied to the gradient.
             val det = a * d - b * c
@@ -62,12 +61,10 @@ func descent(rate: f32) -> Fit {
     mut slope = 1.0f32
     while slope > TOLERANCE {
         pool {
-            val l = logistic_loss(&mut theta)
-            l.backward()
+            val (l, g, _) = grad(logistic_loss(&theta))
             loss = l.item()
-            slope = theta.grad()[0].abs() + theta.grad()[1].abs()
-            theta -= rate * theta.grad()
-            theta.zero_grad()
+            slope = g[0].abs() + g[1].abs()
+            theta -= rate * &g
         }
         steps += 1
     }

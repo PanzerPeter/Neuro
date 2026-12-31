@@ -40,7 +40,7 @@ func down(x: f32, n: i32) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut s = w[0]
     for i in 0..2 {
         val t = tick("L")
@@ -59,9 +59,8 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w)
-    l.backward()
-    println("| {l.sum()} {w.grad()[0]} {w.grad()[1]}")
+    val (l, g) = grad(loss(&w))
+    println("| {l.sum()} {g[0]} {g[1]}")
     0
 }
 "#;
@@ -131,7 +130,7 @@ fn equivalent_forms_of_a_recurrence_agree_twice() {
         for order in [1, 2] {
             functions.push_str(&format!(
                 "@grad(order: {order})
-func {name}{order}(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
+func {name}{order}(w: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
     mut h = w * 0.0 + 1.0
     {body}
     Tensor::scalar(h.sum())
@@ -139,14 +138,14 @@ func {name}{order}(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
 "
             ));
             calls.push_str(&format!(
-                "        val {name}{order}_l = {name}{order}(&mut w, 2)
-        {name}{order}_l.backward()
-        show(\"{name}{order}\", {name}{order}_l.sum(), &w)
-"
+                "        val (l, g{}) = grad({name}{order}(&w, 2))
+        show(\"{name}{order}\", l.sum(), &g)
+",
+                if order == 2 { ", h" } else { "" }
             ));
             expected.push_str(&format!("{name}{order} 97.0 32.0 108.0\n"));
             if order == 2 {
-                calls.push_str("        curve(&w)\n");
+                calls.push_str("        curve(&h)\n");
                 expected.push_str("48.0 0.0 0.0 108.0\n");
             }
         }
@@ -160,12 +159,11 @@ func grown(h: &Tensor<f32, [2]>, w: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, [2
     grown(&next, w, n - 1)
 }}
 
-func show(name: &string, l: f32, w: &Tensor<f32, [2]>) {{
-    println(\"{{name}} {{l}} {{w.grad()[0]}} {{w.grad()[1]}}\")
+func show(name: &string, l: f32, g: &Tensor<f32, [2]>) {{
+    println(\"{{name}} {{l}} {{g[0]}} {{g[1]}}\")
 }}
 
-func curve(w: &Tensor<f32, [2]>) {{
-    val h: &Tensor<f32, [2, 2]> = w.hessian()
+func curve(h: &Tensor<f32, [2, 2]>) {{
     println(\"{{h[0, 0]}} {{h[0, 1]}} {{h[1, 0]}} {{h[1, 1]}}\")
 }}
 
@@ -197,7 +195,7 @@ fn records_hold_enums_captures_and_tuples() {
 enum Shape { Flat, Bent(f32), Pair(f32, f32) }
 
 @grad
-func enums(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func enums(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut s = w[0]
     mut shape = Shape::Flat
     for i in 0..3 {
@@ -211,8 +209,8 @@ func enums(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(s)
 }
 
-@grad
-func captured(w: &mut Tensor<f32, [2]>, stop: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func captured(w: &Tensor<f32, [2]>, stop: f32) -> Tensor<f32, []> {
     mut t = w * 1.0
     for i in 0..3 {
         val scale = t.sum()
@@ -229,7 +227,7 @@ func split(t: &Tensor<f32, [2]>) -> (Tensor<f32, [2]>, f32) {
 }
 
 @grad
-func tuples(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func tuples(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut t = w * 1.0
     mut total = 0.0f32
     for i in 0..2 {
@@ -240,20 +238,17 @@ func tuples(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(total + t.sum())
 }
 
-func show(l: f32, w: &Tensor<f32, [2]>) { println("{l} {w.grad()[0]} {w.grad()[1]}") }
+func show(l: f32, g: &Tensor<f32, [2]>) { println("{l} {g[0]} {g[1]}") }
 
 func main() -> i32 {
     for round in 0..2 {
         mut w: Tensor<f32, [2]> = [2.0, 3.0]
-        val a = enums(&mut w)
-        a.backward()
-        show(a.sum(), &w)
-        val b = captured(&mut w, 30.0)
-        b.backward()
-        show(b.sum(), &w)
-        val c = tuples(&mut w)
-        c.backward()
-        show(c.sum(), &w)
+        val (a, g) = grad(enums(&w))
+        show(a.sum(), &g)
+        val (b, g) = grad(captured(&w, 30.0))
+        show(b.sum(), &g)
+        val (c, g) = grad(tuples(&w))
+        show(c.sum(), &g)
     }
     0
 }
@@ -284,7 +279,7 @@ func pick(a: &Tensor<f32, [2]>, b: &Tensor<f32, [2]>) -> &Tensor<f32, [2]> {
 }
 
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [2]>, k: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, k: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut t = w * 1.0
     for i in 0..3 {
         val c = pick(k, k)
@@ -296,9 +291,8 @@ func loss(w: &mut Tensor<f32, [2]>, k: &Tensor<f32, [2]>) -> Tensor<f32, []> {
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
     val k: Tensor<f32, [2]> = [2.0, 3.0]
-    val l = loss(&mut w, &k)
-    l.backward()
-    println("{l.sum()} {w.grad()[0]} {w.grad()[1]}")
+    val (l, g) = grad(loss(&w, &k))
+    println("{l.sum()} {g[0]} {g[1]}")
     0
 }
 "#;
@@ -381,15 +375,15 @@ fn a_counter_worked_out_again_is_the_one_the_loop_had() {
         functions.push_str(&format!(
             "@checkpoint\nfunc kept_{name}(w: &Tensor<f32, [3]>, n: i32) -> f32 {{\n    \
              mut a = 1.0f32\n    {body}\n    a\n}}\n\
-             @grad\nfunc {name}(w: &mut Tensor<f32, [3]>, n: i32) -> Tensor<f32, []> {{\n    \
+             @grad\nfunc {name}(w: &Tensor<f32, [3]>, n: i32) -> Tensor<f32, []> {{\n    \
              mut a = 1.0f32\n    {body}\n    Tensor::scalar(a)\n}}\n\
-             @grad\nfunc again_{name}(w: &mut Tensor<f32, [3]>, n: i32) -> Tensor<f32, []> \
+             @grad\nfunc again_{name}(w: &Tensor<f32, [3]>, n: i32) -> Tensor<f32, []> \
              {{ Tensor::scalar(kept_{name}(w, n)) }}\n"
         ));
         for call in [name.to_string(), format!("again_{name}")] {
             calls.push_str(&format!(
                 "    {{\n        mut w: Tensor<f32, [3]> = [2.0, 3.0, 5.0]\n        \
-                 val l = {call}(&mut w, 4)\n        l.backward()\n        val g = w.grad()\n        \
+                 val (l, g) = grad({call}(&w, 4))\n        \
                  println(\"{name} {{l.item()}} {{g[0]}} {{g[1]}} {{g[2]}}\")\n    }}\n"
             ));
             expected.push_str(&format!("{name} {values}\n"));

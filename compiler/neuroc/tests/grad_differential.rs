@@ -18,7 +18,7 @@ const HARNESS: &str = "tools/grad_differential.py";
 
 /// Every case's gradient, taken numerically from the compiled function, agrees with the
 /// derivative rules written out by hand on the harness's side, and every `@grad` case's
-/// gradients, as `.backward()` parks them and `.grad()` reads them back, agree with both.
+/// gradients, as `grad` returns them, agree with both.
 #[test]
 fn finite_differences_agree_with_the_derivative_rules() {
     expect_success(

@@ -47,17 +47,15 @@ fn item_in_a_grad_body_carries_the_gradient() {
         "item_grad.nr",
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val squares = (w * w).sum(axis: 0)
     Tensor::scalar(squares.item() * 3.0)
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
-    val l = loss(&mut w)
-    l.backward()
+    val (_, g) = grad(loss(&w))
     // d/dw of 3 |w|^2 is 6 w.
-    val g = w.grad()
     return (g[0] + g[1] + g[2]) as i32
 }
 "#,

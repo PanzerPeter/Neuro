@@ -1,5 +1,6 @@
 // Module `model`: one linear layer. Its parameters are exported fields, so the optimizer
-// module can read their gradients, and `loss` is `@grad`, so `.backward()` fills them.
+// module can update them, and `loss` is `@grad`, so `grad(model.loss(..))` returns their
+// gradients in a `Linear::loss::Grad`, one field per parameter.
 
 export struct Linear {
     export w: Tensor<f32, [2, 1]>,
@@ -14,7 +15,7 @@ impl Linear {
     // `wrt:` names the two parameters. The batch is read, never differentiated, and its
     // six samples are in the type, so a batch of any other size does not compile here.
     @grad(wrt: [self.w, self.b])
-    func loss(&mut self, x: &Tensor<f32, [6, 2]>, y: &Tensor<f32, [6, 1]>) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [6, 2]>, y: &Tensor<f32, [6, 1]>) -> Tensor<f32, []> {
         val w = self.w.clone()
         val out = x @ w + self.b.clone()
         val residual = out - y

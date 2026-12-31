@@ -544,7 +544,7 @@ fn a_differentiated_body_walks_the_rows() {
         "tensor_loop_grad.nr",
         r#"
 @grad
-func f(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+func f(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     mut s: f32 = 0.0
     for (i, row) in w.enumerate() {
         s = s + row.sum() * (i as f32 + 1.0)
@@ -553,9 +553,7 @@ func f(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
 }
 func main() -> i32 {
     mut w: Tensor<f32, [2, 2]> = [[1.0, 2.0], [3.0, 4.0]]
-    val l = f(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (l, g) = grad(f(&w))
     println("{l.item()}: {g[0, 0]} {g[0, 1]} {g[1, 0]} {g[1, 1]}")
     return 0
 }

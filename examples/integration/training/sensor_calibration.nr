@@ -22,7 +22,7 @@ impl Sensor {
     }
 
     @grad(wrt: [self.curve])
-    func loss(&mut self, raw: &Tensor<f32, [?]>) -> Tensor<f32, []> {
+    func loss(&self, raw: &Tensor<f32, [?]>) -> Tensor<f32, []> {
         // The reference instrument reads 2x + 1.
         val errors = raw.map(|x| {
             val seen = self.curve[0] + x * (self.curve[1] + x * self.curve[2])
@@ -43,9 +43,8 @@ func main() -> i32 {
     val before = (sensor.read(0.5) - 2.0).abs()
     for epoch in 0..400 {
         val batch = if epoch % 2 == 0 { &morning } else { &evening }
-        val l = sensor.loss(batch)
-        l.backward()
-        sensor.curve -= sensor.curve.grad() * 0.2
+        val (l, g) = grad(sensor.loss(batch))
+        sensor.curve -= &g * 0.2
         if epoch % 100 == 0 { println("epoch {epoch}: loss {l.item():.4}") }
     }
     val after = (sensor.read(0.5) - 2.0).abs()

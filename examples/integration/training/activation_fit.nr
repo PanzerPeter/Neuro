@@ -11,7 +11,7 @@
 // Four samples of two features. The targets are exactly `x @ [1, 2]`.
 
 @grad
-func activated_error(w: &mut Tensor<f32, [2, 1]>, activate: (f32) -> f32) -> Tensor<f32, []> {
+func activated_error(w: &Tensor<f32, [2, 1]>, activate: (f32) -> f32) -> Tensor<f32, []> {
     val x: Tensor<f32, [4, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0], [3.0, 1.0]]
     val y: Tensor<f32, [4, 1]> = [[5.0], [2.0], [2.0], [5.0]]
     val prediction = (x @ w).map(activate)
@@ -53,10 +53,8 @@ func main() -> i32 {
     mut scaled: Tensor<f32, [2, 1]> = [[0.0], [0.0]]
     mut trial = Trial { first: 0.0, last: 0.0 }
     for step in 0..STEPS {
-        val loss = activated_error(&mut scaled, |v: f32| -> f32 { v * gain })
-        loss.backward()
-        scaled -= RATE * scaled.grad()
-        scaled.zero_grad()
+        val (loss, gscaled) = grad(activated_error(&scaled, |v: f32| -> f32 { v * gain }))
+        scaled -= RATE * &gscaled
         trial.last = loss.item()
         if step == 0 { trial.first = trial.last }
     }
@@ -65,10 +63,8 @@ func main() -> i32 {
     mut softened: Tensor<f32, [2, 1]> = [[0.0], [0.0]]
     trial = Trial { first: 0.0, last: 0.0 }
     for step in 0..STEPS {
-        val loss = activated_error(&mut softened, lift >> soften)
-        loss.backward()
-        softened -= RATE * softened.grad()
-        softened.zero_grad()
+        val (loss, gsoftened) = grad(activated_error(&softened, lift >> soften))
+        softened -= RATE * &gsoftened
         trial.last = loss.item()
         if step == 0 { trial.first = trial.last }
     }
@@ -78,12 +74,10 @@ func main() -> i32 {
     mut gelu: Tensor<f32, [2, 1]> = [[0.5], [0.5]]
     trial = Trial { first: 0.0, last: 0.0 }
     for step in 0..STEPS {
-        val loss = activated_error(&mut gelu, |v: f32| -> f32 {
+        val (loss, ggelu) = grad(activated_error(&gelu, |v: f32| -> f32 {
             (v * ((v * 0.70710677f32).erf() + 1.0f32) * 0.5f32).clamp(0.0f32, 8.0f32)
-        })
-        loss.backward()
-        gelu -= RATE * gelu.grad()
-        gelu.zero_grad()
+        }))
+        gelu -= RATE * &ggelu
         trial.last = loss.item()
         if step == 0 { trial.first = trial.last }
     }
@@ -93,10 +87,8 @@ func main() -> i32 {
     mut repeated: Tensor<f32, [2, 1]> = [[0.0], [0.0]]
     trial = Trial { first: 0.0, last: 0.0 }
     for step in 0..STEPS {
-        val loss = activated_error(&mut repeated, |v: f32| -> f32 { repeat(soften, v, 2) })
-        loss.backward()
-        repeated -= RATE * repeated.grad()
-        repeated.zero_grad()
+        val (loss, grepeated) = grad(activated_error(&repeated, |v: f32| -> f32 { repeat(soften, v, 2) }))
+        repeated -= RATE * &grepeated
         trial.last = loss.item()
         if step == 0 { trial.first = trial.last }
     }

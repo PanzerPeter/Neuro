@@ -129,6 +129,27 @@ pub(super) fn pass(leaf: &Leaf, span: Span) -> HirExpr {
             },
             span,
         ),
+        // A closure's borrow of a string holds the string's address; `&string` is the fat
+        // pointer itself.
+        HirType::Reference {
+            inner,
+            mutable: true,
+        } if **inner == HirType::String => {
+            let string = HirExprKind::Deref {
+                operand: Box::new(emit::operand_owned(leaf, span)),
+            };
+            HirExpr::new(
+                HirExprKind::Reference {
+                    operand: Box::new(HirExpr::new(string, HirType::String, span)),
+                    mutable: false,
+                },
+                HirType::Reference {
+                    inner: inner.clone(),
+                    mutable: false,
+                },
+                span,
+            )
+        }
         _ => emit::operand(leaf, span),
     }
 }

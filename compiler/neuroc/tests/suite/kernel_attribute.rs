@@ -765,7 +765,7 @@ func fill(out: KernelOut<Tensor<f32, [4]>>) {
 }
 
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [4]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [4]>) -> Tensor<f32, []> {
     mut o: Tensor<f32, [4]> = Tensor::zeros()
     fill(&mut o)
     return Tensor::scalar(w.sum())

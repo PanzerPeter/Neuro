@@ -1,6 +1,6 @@
 // Logistic regression with an elastic-net penalty, trained by its own gradient.
 // Integration example: `.tanh()`, `.log()`, `.abs()` and `.pow(2.0)` inside a `@grad` body,
-// the `.backward()`, `.grad()` and `.zero_grad()` loop, `@` sharing the precedence row of
+// a `grad` call per step, `@` sharing the precedence row of
 // `*`, a helper function the derivative passes through, reductions, `.item()`, a struct
 // recording the run, and `.sqrt()` and `.exp()` in the report. The compiler writes out the
 // derivative of each function at compile time. `.abs()` has no slope at 0 and the language
@@ -25,7 +25,7 @@ func probabilities(half_logits: Tensor<f32, [6, 1]>) -> Tensor<f32, [6, 1]> {
 }
 
 @grad(wrt: [w])
-func penalized_loss(w: &mut Tensor<f32, [3, 1]>, l1: f32, l2: f32) -> Tensor<f32, []> {
+func penalized_loss(w: &Tensor<f32, [3, 1]>, l1: f32, l2: f32) -> Tensor<f32, []> {
     val y = labels()
     // `*` and `@` share a precedence row, so this halves the inputs before contracting.
     // Halving is exact in binary, so it gives the bits of halving the product.
@@ -54,12 +54,10 @@ func main() -> i32 {
     mut w: Tensor<f32, [3, 1]> = [[0.0], [0.0], [0.0]]
     mut run = Run { first: 0.0, last: 0.0, correct: 0 }
     for step in 0..STEPS {
-        val loss = penalized_loss(&mut w, 0.01, 0.005)
+        val (loss, g) = grad(penalized_loss(&w, 0.01, 0.005))
         run.last = loss.item()
         if step == 0 { run.first = run.last }
-        loss.backward()
-        w -= RATE * w.grad()
-        w.zero_grad()
+        w -= RATE * &g
     }
 
     // Score the trained weights on the training samples: class 1 where the logit is

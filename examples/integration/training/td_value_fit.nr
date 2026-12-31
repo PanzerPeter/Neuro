@@ -48,7 +48,7 @@ func bellman_residual(w: &Tensor<f32, [2, 1]>) -> f32 {
 }
 
 @grad
-func td_detached(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func td_detached(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val target = rewards() + (successors() @ w) * GAMMA
     val fixed = target.detach()
     val error = features() @ w - fixed
@@ -57,14 +57,14 @@ func td_detached(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
 }
 
 @grad
-func td_no_grad(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func td_no_grad(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val error = features() @ w - bootstrap(w)
     val squares = &error * &error
     return Tensor::scalar(squares.mean())
 }
 
 @grad
-func residual_gradient(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func residual_gradient(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val target = rewards() + (successors() @ w) * GAMMA
     val error = features() @ w - target
     val squares = &error * &error
@@ -77,18 +77,14 @@ func train(kind: i32) -> Fit {
     mut step = 0
     while step < STEPS {
         pool {
-            if kind == 0 {
-                val l = td_detached(&mut w)
-                l.backward()
+            val (_, g) = if kind == 0 {
+                grad(td_detached(&w))
             } else if kind == 1 {
-                val l = td_no_grad(&mut w)
-                l.backward()
+                grad(td_no_grad(&w))
             } else {
-                val l = residual_gradient(&mut w)
-                l.backward()
+                grad(residual_gradient(&w))
             }
-            w -= RATE * w.grad()
-            w.zero_grad()
+            w -= RATE * &g
         }
         step += 1
     }

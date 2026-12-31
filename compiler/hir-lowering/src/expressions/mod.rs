@@ -858,8 +858,7 @@ impl Lowerer {
         let mut out = Vec::with_capacity(stmts.len());
         let last = stmts.len().saturating_sub(1);
         for (i, stmt) in stmts.iter().enumerate() {
-            // A trailing `.backward()` is a statement, not the block's value.
-            if i == last && self.backward_statement(stmt).is_none() {
+            if i == last {
                 // An `if` written in statement position parses to `Stmt::If`, never
                 // `Stmt::Expr(Expr::If)`, so a trailing `if/else` has to be recognized
                 // here to carry the block's value.

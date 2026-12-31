@@ -493,12 +493,18 @@ struct Lowerer {
     grad_params: HashMap<String, autodiff::GradParams>,
     /// The `@no_grad` and `@checkpoint` functions lowered so far.
     marks: autodiff::Marks,
-    /// The derivatives `.backward()` calls passing function values asked for, one per
+    /// The derivatives `grad` calls passing function values asked for, one per
     /// `@grad` function and distinct set of targets; derived once everything is lowered.
     grad_specializations: Vec<autodiff::Specialization>,
-    /// Monotonic counter naming the `(loss, gradients)` pair each `.backward()` unpacks
-    /// (`__backward_N`).
-    backward_counter: usize,
+    /// Whether a `@grad` function takes a function value.
+    grad_takes_functions: bool,
+    /// Whether the body being lowered may pass a function value to `grad`, which makes
+    /// `known_targets` matter.
+    copies_captures: bool,
+    /// The `val`s in scope bound to a function value whose target is known.
+    known_targets: Vec<autodiff::KnownTarget>,
+    /// Monotonic counter naming the copies of a local closure's captures.
+    grad_capture_counter: usize,
 }
 
 /// One trait method's lowering-visible signature, in declaration order.
@@ -642,7 +648,8 @@ struct MonoEnum {
 /// program never triggers these.
 pub fn lower_program(items: &[Item]) -> Result<HirProgram, LoweringError> {
     let mut lowerer = Lowerer::new();
-    let items = lowerer.kernel_signatures(items);
+    let items = autodiff::with_gradient_structs(items);
+    let items = lowerer.kernel_signatures(&items);
     lowerer.register_items(&items)?;
     lowerer.lower_program(&items)
 }
@@ -725,7 +732,10 @@ impl Lowerer {
             grad_params: HashMap::new(),
             marks: autodiff::Marks::default(),
             grad_specializations: Vec::new(),
-            backward_counter: 0,
+            grad_takes_functions: false,
+            copies_captures: false,
+            known_targets: Vec::new(),
+            grad_capture_counter: 0,
         }
     }
 
@@ -739,6 +749,7 @@ impl Lowerer {
         self.grid_aliases.retain(|(at, _, _)| *at <= depth);
         self.written_bindings.retain(|(at, _, _)| *at <= depth);
         self.extent_names.retain(|entry| entry.depth <= depth);
+        self.known_targets.retain(|known| known.depth <= depth);
     }
 
     /// The annotation of the binding `name` resolves to here, when it was declared with one.
@@ -764,6 +775,8 @@ impl Lowerer {
             .retain(|(at, alias, _)| *at != depth || *alias != name);
         self.written_bindings
             .retain(|(at, written, _)| *at != depth || *written != name);
+        self.known_targets
+            .retain(|known| known.depth != depth || known.name != name);
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, ty);
         }
@@ -795,14 +808,6 @@ impl Lowerer {
             .rev()
             .find_map(|scope| scope.get(name).cloned())
     }
-}
-
-/// A function's parameter names, in declaration order.
-fn param_names(func: &ast_types::FunctionDef) -> Vec<String> {
-    func.params
-        .iter()
-        .map(|param| param.name.name.clone())
-        .collect()
 }
 
 /// Whether `t` is a signed or unsigned integer type.

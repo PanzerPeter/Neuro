@@ -1,0 +1,4 @@
+cube: 8.0 rising by 12.0
+line: y = 2.000x + 1.000
+summed: [-8.0, -6.0]
+weights: [1.0, 0.75]

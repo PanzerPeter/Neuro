@@ -21,9 +21,7 @@ fn report(losses: &[&str]) -> String {
     for (at, loss) in losses.iter().enumerate() {
         main.push_str(&format!(
             "    mut w{at}: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
-    val l{at} = {loss}(&mut w{at})
-    l{at}.backward()
-    val g{at} = w{at}.grad()
+    val (l{at}, g{at}) = grad({loss}(&w{at}))
     println(\"{{l{at}.item()}}: {{g{at}[0]}} {{g{at}[1]}} {{g{at}[2]}}\")\n"
         ));
     }
@@ -46,7 +44,7 @@ fn two_names_for_one_value_part_inside_a_loop() {
         "parting.nr",
         r#"
 @grad
-func chained(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func chained(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val s = w.sum()
     mut x = s
     mut y = s
@@ -58,7 +56,7 @@ func chained(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func direct(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func direct(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(w.sum() * 4.0)
 }
 "#,
@@ -74,7 +72,7 @@ fn every_exit_from_a_loop_gives_one_gradient() {
         "exits.nr",
         r#"
 @grad
-func by_break(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func by_break(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     mut i = 0
     while true {
@@ -87,7 +85,7 @@ func by_break(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func by_loop_value(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func by_loop_value(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     mut i = 0
     val product = loop {
@@ -99,7 +97,7 @@ func by_loop_value(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func by_return(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func by_return(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     for i in 0..100 {
         if i == 2 { return Tensor::scalar(t * w[2]) }
@@ -109,7 +107,7 @@ func by_return(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func by_label(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func by_label(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     'rows: for i in 0..3 {
         for j in 0..3 {
@@ -131,7 +129,7 @@ func walk(w: &Tensor<f32, [3]>, i: i32) -> Option<f32> {
 }
 
 @grad
-func by_val_else(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func by_val_else(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     mut i = 0
     loop {
@@ -158,7 +156,7 @@ func product(w: &Tensor<f32, [3]>) -> f32 {
 }
 
 @grad
-func through_a_call(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func through_a_call(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(product(w))
 }
 "#,
@@ -205,21 +203,21 @@ func weighted(xs: &[f32], w: &Tensor<f32, [3]>) -> f32 {
 }
 
 @grad
-func array(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func array(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = 0.0f32
     for (i, k) in [2.0f32, 3.0, 4.0].enumerate() { t += w[i] * k }
     Tensor::scalar(t)
 }
 
 @grad
-func built(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func built(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = 0.0f32
     for x in [w[0] * 2.0, w[1] * 3.0, w[2] * 4.0] { t += x }
     Tensor::scalar(t)
 }
 
 @grad
-func vector(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func vector(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val v = ks()
     mut t = 0.0f32
     for (i, k) in v.enumerate() { t += w[i] * k }
@@ -227,12 +225,12 @@ func vector(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func slice(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func slice(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(weighted(&[2.0f32, 3.0, 4.0], w))
 }
 
 @grad
-func map(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func map(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val m = table()
     mut t = 0.0f32
     for (i, k) in &m { t += w[*i] * *k }
@@ -240,7 +238,7 @@ func map(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func tensor(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func tensor(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = 0.0f32
     mut k = 1.0f32
     for x in w {
@@ -251,7 +249,7 @@ func tensor(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func iterator(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func iterator(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val xs = [2.0f32, 100.0, 3.0, 4.0]
     mut t = 0.0f32
     mut i = 0
@@ -263,7 +261,7 @@ func iterator(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func range_value(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func range_value(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val positions = 0..3
     mut t = 0.0f32
     for i in positions { t += w[i] * (i as f32 + 2.0) }
@@ -271,7 +269,7 @@ func range_value(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func pulled(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func pulled(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val m = table()
     mut keys = m.keys()
     mut t = 0.0f32
@@ -314,7 +312,7 @@ impl Layer {
 }
 
 @grad
-func methods(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func methods(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut x = w * 1.0
     for layer in [Layer::Skip, Layer::Affine { k: 2.0, b: 1.0 }, Layer::Square] {
         x = layer.run(&x)
@@ -323,7 +321,7 @@ func methods(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func inline(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func inline(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val layers = (Layer::Scale(2.0), Layer::Square)
     val scaled = match layers.0 {
         Layer::Scale(k) if k > 1.0 => w * k + 1.0,
@@ -337,7 +335,7 @@ func inline(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 struct State { x: Tensor<f32, [3]>, step: i32, name: string }
 
 @grad
-func carried(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func carried(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut state = State { x: w * 2.0, step: 0, name: "start" }
     while state.step < 2 {
         if state.name == "start" {
@@ -365,7 +363,7 @@ fn a_gradient_travels_through_built_aggregates() {
 enum Held { Left(f32), Right { v: f32 } }
 
 @grad
-func payload(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func payload(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut held = Held::Left(w[0])
     for i in 1..3 {
         held = match held {
@@ -377,14 +375,14 @@ func payload(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 }
 
 @grad
-func tuple(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func tuple(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut pair = (w[0], 1.0f32)
     for i in 1..3 { pair = (pair.1, pair.0 * w[i]) }
     Tensor::scalar(pair.0 * pair.1)
 }
 
 @grad
-func element(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func element(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val xs = [w[0], w[1], w[2]]
     mut t = 1.0f32
     for i in 0..3 { t = t * xs[2 - i] }
@@ -402,7 +400,7 @@ func chain(w: &Tensor<f32, [3]>) -> Result<f32, string> {
 }
 
 @grad
-func fallible(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func fallible(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(chain(w) ?? 0.0)
 }
 "#,
@@ -429,7 +427,7 @@ func power(a: &f32, b: &f32, turn: i32) -> f32 {
 }
 
 @grad
-func numbers(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func numbers(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(power(&w[0], &w[1], 1) + 0.0 * w[2])
 }
 
@@ -442,7 +440,7 @@ func longest(text: &string) -> u64 {
 }
 
 @grad
-func strings(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func strings(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     mut i = 0u64
     while i < longest("a,bcd,ef") - 1 {
@@ -475,12 +473,12 @@ func product(a: f32, b: f32, c: f32, stop: i32) -> f32 {
 }
 
 @grad(order: 2)
-func called(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func called(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(product(w[0], w[1], w[2], 3))
 }
 
 @grad(order: 2)
-func inline(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func inline(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut t = w[0]
     mut turn = Turn::By(2)
     loop {
@@ -495,21 +493,17 @@ func inline(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(t)
 }
 
-func show(w: &Tensor<f32, [3]>) {
-    val g = w.grad()
-    val h = w.hessian()
+func show(g: &Tensor<f32, [3]>, h: &Tensor<f32, [3, 3]>) {
     println("{g[0]} {g[1]} {g[2]}: {h[0, 0]} {h[0, 1]} {h[0, 2]} {h[1, 1]} {h[1, 2]} {h[2, 2]}")
 }
 
 func main() -> i32 {
     mut a: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
-    val l = called(&mut a)
-    l.backward()
-    show(&a)
+    val (_, g, h) = grad(called(&a))
+    show(&g, &h)
     mut b: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
-    val m = inline(&mut b)
-    m.backward()
-    show(&b)
+    val (_, g, h) = grad(inline(&b))
+    show(&g, &h)
     return 0
 }
 "#;
@@ -518,13 +512,13 @@ func main() -> i32 {
 }
 
 /// The `wrt:` fields are read through a borrow of the element, a run-time index and an
-/// iterator, and each gradient lands in the layer it belongs to.
+/// iterator, and each gradient is the one of the tensor its name gives the position of.
 #[test]
-fn listed_layers_in_an_array_get_their_own_gradients() {
+fn listed_tensors_in_an_array_get_their_own_gradients() {
     let method = |name: &str, head: &str| {
         format!(
-            "    @grad(wrt: [self.layers[0].w, self.layers[2].w])
-    func {name}(&mut self) -> Tensor<f32, []> {{
+            "    @grad(wrt: [self.ws[0], self.ws[2]])
+    func {name}(&self) -> Tensor<f32, []> {{
         mut t = 1.0f32
         {head}
         Tensor::scalar(t)
@@ -533,45 +527,29 @@ fn listed_layers_in_an_array_get_their_own_gradients() {
     };
     let source = format!(
         r#"
-export struct Layer {{ export w: Tensor<f32, [1]> }}
-export struct Net {{ export layers: [Layer; 3] }}
+export struct Net {{ export ws: [Tensor<f32, [1]>; 3] }}
 
 impl Net {{
 {}{}{}}}
 
 func net() -> Net {{
-    Net {{ layers: [Layer {{ w: [2.0] }}, Layer {{ w: [3.0] }}, Layer {{ w: [5.0] }}] }}
-}}
-
-func show(net: &Net) {{
-    println("{{net.layers[0].w.grad()[0]}} {{net.layers[2].w.grad()[0]}}")
+    Net {{ ws: [[2.0], [3.0], [5.0]] }}
 }}
 
 func main() -> i32 {{
-    mut a = net()
-    val l = a.borrowed()
-    l.backward()
-    show(&a)
-    mut b = net()
-    val m = b.indexed()
-    m.backward()
-    show(&b)
-    mut c = net()
-    val n = c.iterated()
-    n.backward()
-    show(&c)
+    val n = net()
+    val (_, a) = grad(n.borrowed())
+    println("{{a.ws_0[0]}} {{a.ws_2[0]}}")
+    val (_, b) = grad(n.indexed())
+    println("{{b.ws_0[0]}} {{b.ws_2[0]}}")
+    val (_, c) = grad(n.iterated())
+    println("{{c.ws_0[0]}} {{c.ws_2[0]}}")
     return 0
 }}
 "#,
-        method(
-            "borrowed",
-            "for layer in &self.layers { t = t * layer.w[0] }"
-        ),
-        method("indexed", "for i in 0..3 { t = t * self.layers[i].w[0] }"),
-        method(
-            "iterated",
-            "for layer in self.layers.iter() { t = t * layer.w[0] }"
-        ),
+        method("borrowed", "for w in &self.ws { t = t * w[0] }"),
+        method("indexed", "for i in 0..3 { t = t * self.ws[i][0] }"),
+        method("iterated", "for w in self.ws.iter() { t = t * w[0] }"),
     );
     assert_eq!(stdout_of("layers.nr", &source), "15.0 6.0\n".repeat(3));
 }
@@ -583,7 +561,7 @@ fn a_panic_in_the_body_stops_the_program() {
         format!(
             r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
     val xs = [w[0], w[1]]
     mut t = 0.0f32
     {body}
@@ -592,9 +570,9 @@ func loss(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
 
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w, 2)
+    val l = loss(&w, 2)
     println("{{l.item()}}")
-    val m = loss(&mut w, 3)
+    val m = loss(&w, 3)
     println("reached {{m.item()}}")
     return 0
 }}
@@ -636,7 +614,7 @@ fn what_a_body_cannot_do_yet_is_refused_by_name() {
         format!(
             r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, stride: i32) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>, stride: i32) -> Tensor<f32, []> {{
     mut xs = [w[0], w[1]]
     mut t = w[0]
     {body}
@@ -645,7 +623,7 @@ func loss(w: &mut Tensor<f32, [2]>, stride: i32) -> Tensor<f32, []> {{
 
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w, 2)
+    val l = loss(&w, 2)
     return 0
 }}
 "#

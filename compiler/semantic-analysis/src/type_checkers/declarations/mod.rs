@@ -244,7 +244,7 @@ impl TypeChecker {
     /// Put a definition's generic parameters in scope for signature and body resolution:
     /// type parameters as [`Type::Generic`] placeholders, const parameters as
     /// in-scope values of their declared integer type. Replaces any previous scope.
-    fn enter_generic_scope(
+    pub(crate) fn enter_generic_scope(
         &mut self,
         generics: &[ast_types::GenericParam],
         lifetimes: &[shared_types::Identifier],
@@ -421,7 +421,7 @@ impl TypeChecker {
     }
 
     /// Clear the generic type + const parameter scopes on leaving a generic definition.
-    fn exit_generic_scope(&mut self) {
+    pub(crate) fn exit_generic_scope(&mut self) {
         self.generic_scope.clear();
         self.const_scope.clear();
         self.value_consts.clear();

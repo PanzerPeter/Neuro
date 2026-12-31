@@ -21,11 +21,11 @@ fn single_error(src: &str) -> TypeError {
 }
 
 #[test]
-fn a_function_over_mutably_borrowed_float_tensors_is_accepted() {
+fn a_function_over_borrowed_float_values_is_accepted() {
     let errors = semantic_errors(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     val sq = w * w
     Tensor::scalar(sq.sum() * scale)
 }
@@ -35,53 +35,66 @@ func loss(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
 }
 
 #[test]
-fn a_loss_that_is_not_a_rank_zero_f32_tensor_is_rejected_at_the_return_type() {
-    let src = r#"
-@grad
-func loss(w: &mut Tensor<f32, [2]>) -> f32 {
-    w.sum()
-}
-"#;
+fn a_loss_is_a_float_number_or_a_rank_zero_float_tensor() {
+    for loss in ["f32", "Tensor<f32, []>"] {
+        let value = match loss {
+            "f32" => "w.sum()",
+            _ => "Tensor::scalar(w.sum())",
+        };
+        let errors = semantic_errors(&format!(
+            "@grad\nfunc loss(w: &Tensor<f32, [2]>) -> {loss} {{ {value} }}\n"
+        ));
+        assert!(errors.is_empty(), "{loss}: got {errors:?}");
+    }
+    let src = "@grad\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, [2]> { w * 2.0 }\n";
     let error = single_error(src);
     assert!(
         matches!(error, TypeError::GradSignature { .. }),
         "got {error:?}"
     );
-    assert_eq!(error.span().start, offset_of(src, "f32 {"));
+    assert_eq!(error.span().start, offset_of(src, "Tensor<f32, [2]> {"));
 }
 
 #[test]
-fn a_shared_tensor_borrow_is_rejected_at_the_parameter() {
-    let src = r#"
-@grad
-func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-    Tensor::scalar(w.sum())
+fn a_mutable_borrow_is_rejected_at_the_parameter_whether_or_not_wrt_lists_it() {
+    for attribute in ["@grad", "@grad(wrt: [x])"] {
+        let src = format!(
+            "{attribute}\nfunc loss(x: &Tensor<f32, [2]>, w: &mut Tensor<f32, [2]>) -> f32 {{ x.sum() + w.sum() }}\n"
+        );
+        let error = single_error(&src);
+        assert!(
+            matches!(error, TypeError::GradSignature { .. }),
+            "got {error:?}"
+        );
+        assert_eq!(error.span().start, offset_of(&src, "w: &mut"));
+    }
 }
-"#;
-    let error = single_error(src);
-    assert!(
-        matches!(error, TypeError::GradSignature { .. }),
-        "got {error:?}"
+
+#[test]
+fn an_owned_tensor_and_a_number_are_differentiated() {
+    let errors = semantic_errors(
+        r#"
+@grad
+func loss(w: Tensor<f32, [2]>, k: f64, q: &f32) -> f32 { w.sum() * (k as f32) * *q }
+
+func main() -> i32 {
+    val q = 2.0f32
+    val (_, g) = grad(loss([1.0, 2.0], 3.0, &q))
+    val w: Tensor<f32, [2]> = g.w
+    val k: f64 = g.k
+    val r: f32 = g.q
+    0
+}
+"#,
     );
-    assert_eq!(error.span().start, offset_of(src, "w: &"));
-}
-
-#[test]
-fn an_owned_tensor_parameter_is_rejected() {
-    let src = r#"
-@grad
-func loss(w: Tensor<f32, [2]>) -> Tensor<f32, []> {
-    Tensor::scalar(w.sum())
-}
-"#;
-    assert!(matches!(single_error(src), TypeError::GradSignature { .. }));
+    assert!(errors.is_empty(), "got {errors:?}");
 }
 
 #[test]
 fn an_integer_tensor_parameter_is_rejected() {
     let src = r#"
 @grad
-func loss(w: &mut Tensor<i32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<i32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(1.0)
 }
 "#;
@@ -92,8 +105,8 @@ func loss(w: &mut Tensor<i32, [2]>) -> Tensor<f32, []> {
 fn a_function_with_nothing_to_differentiate_is_rejected_at_its_name() {
     let src = r#"
 @grad
-func loss(x: f32) -> Tensor<f32, []> {
-    Tensor::scalar(x)
+func loss(x: i32) -> Tensor<f32, []> {
+    Tensor::scalar(x as f32)
 }
 "#;
     let error = single_error(src);
@@ -104,8 +117,7 @@ func loss(x: f32) -> Tensor<f32, []> {
     assert_eq!(error.span().start, offset_of(src, "loss("));
 }
 
-/// With no `wrt:`, a method differentiates its tensor parameters, and the
-/// receiver, a constant, may be borrowed either way.
+/// With no `wrt:`, a method differentiates its float parameters and reads its receiver.
 #[test]
 fn a_method_borrowing_its_receiver_is_accepted() {
     let errors = semantic_errors(
@@ -113,12 +125,12 @@ fn a_method_borrowing_its_receiver_is_accepted() {
 struct Net { scale: f32 }
 impl Net {
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(w.sum() * self.scale)
     }
 
     @grad
-    func tuned(&mut self, w: &mut Tensor<f32, [2]>, rate: f32) -> Tensor<f32, []> {
+    func tuned(&self, w: &Tensor<f32, [2]>, rate: f32) -> Tensor<f32, []> {
         Tensor::scalar(w.sum() * rate)
     }
 }
@@ -134,8 +146,8 @@ fn a_method_is_held_to_the_signature_rules() {
 struct Net { scale: f32 }
 impl Net {
     @grad
-    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-        Tensor::scalar(w.sum())
+    func loss(&self, w: &Tensor<i32, [2]>) -> Tensor<f32, []> {
+        Tensor::scalar(self.scale)
     }
 }
 "#;
@@ -144,7 +156,7 @@ impl Net {
         matches!(error, TypeError::GradSignature { .. }),
         "got {error:?}"
     );
-    assert_eq!(error.span().start, offset_of(src, "w: &Tensor"));
+    assert_eq!(error.span().start, offset_of(src, "loss("));
 }
 
 #[test]
@@ -153,7 +165,7 @@ fn a_method_consuming_its_receiver_is_rejected_at_its_name() {
 struct Net { scale: f32 }
 impl Net {
     @grad
-    func loss(self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(w.sum())
     }
 }
@@ -174,7 +186,7 @@ fn grad_on_an_associated_function_a_trait_impl_or_a_generic_impl_is_not_supporte
 struct Net { scale: f32 }
 impl Net {
     @grad
-    func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(w.sum())
     }
 }
@@ -182,11 +194,11 @@ impl Net {
         r#"
 struct Net { scale: f32 }
 trait Objective {
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []>
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []>
 }
 impl Objective for Net {
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(w.sum())
     }
 }
@@ -195,7 +207,7 @@ impl Objective for Net {
 struct Holder<T> { value: T }
 impl<T> Holder<T> {
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(w.sum())
     }
 }
@@ -214,19 +226,19 @@ impl<T> Holder<T> {
 fn grad_with_an_argument_other_than_wrt_is_not_supported_yet() {
     for (src, needle) in [
         (
-            "@grad(w)\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
+            "@grad(w)\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
             "w)",
         ),
         (
-            "@grad(depth: 2)\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
+            "@grad(depth: 2)\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
             "depth",
         ),
         (
-            "@grad(order: 2, order: 2)\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
+            "@grad(order: 2, order: 2)\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
             "order: 2)",
         ),
         (
-            "@grad(wrt: [w], wrt: [w])\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
+            "@grad(wrt: [w], wrt: [w])\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }\n",
             "wrt: [w])",
         ),
     ] {
@@ -246,7 +258,7 @@ fn wrt_differentiates_only_what_it_lists() {
     let errors = semantic_errors(
         r#"
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [2]>, x: &Tensor<f32, [2]>, t: Tensor<f32, [2]>, f: &mut Tensor<f32, [2]>, n: Tensor<i32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, x: &Tensor<f32, [2]>, t: Tensor<f32, [2]>, f: &Tensor<f32, [2]>, n: Tensor<i32, [2]>) -> Tensor<f32, []> {
     val p = w * x
     Tensor::scalar(p.sum() + t.sum() + f.sum())
 }
@@ -264,7 +276,7 @@ struct Layer { export w: Tensor<f32, [2]> }
 struct Net { export layer: Layer, export heads: [Tensor<f32, [2]>; 2], hidden: f32 }
 impl Net {
     @grad(wrt: [self.layer.w, self.heads[1], k])
-    func loss(&mut self, k: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, k: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(self.layer.w.sum() + self.heads[1].sum() + k.sum() * self.hidden)
     }
 }
@@ -286,32 +298,27 @@ fn a_wrt_entry_that_selects_nothing_is_rejected_where_it_is_written() {
         "self",
         "q",
         "s",
-        "x",
     ] {
         let src = format!(
-            "{net}impl Net {{\n    @grad(wrt: [{entry}])\n    func loss(&mut self, x: &Tensor<f32, [2]>, s: f32) -> Tensor<f32, []> {{ Tensor::scalar(x.sum() * s) }}\n}}\n"
+            "{net}impl Net {{\n    @grad(wrt: [{entry}])\n    func loss(&self, x: &Tensor<f32, [2]>, s: i32) -> Tensor<f32, []> {{ Tensor::scalar(x.sum() * (s as f32)) }}\n}}\n"
         );
         let error = single_error(&src);
         assert!(
             matches!(error, TypeError::GradSignature { .. }),
             "{entry}: got {error:?}"
         );
-        // A listed parameter that cannot be differentiated is reported at its declaration.
-        let at = match entry {
-            "x" => offset_of(&src, "x: &"),
-            _ => offset_of(&src, &format!("[{entry}]")) + 1,
-        };
+        let at = offset_of(&src, &format!("[{entry}]")) + 1;
         assert_eq!(error.span().start, at, "{entry}");
     }
 }
 
 #[test]
-fn a_field_path_needs_a_mut_receiver_and_a_method() {
+fn a_receiver_is_borrowed_shared_and_a_field_path_needs_a_method() {
     let src = r#"
 struct Net { export w: Tensor<f32, [2]> }
 impl Net {
     @grad(wrt: [self.w])
-    func loss(&self) -> Tensor<f32, []> { Tensor::scalar(self.w.sum()) }
+    func loss(&mut self) -> Tensor<f32, []> { Tensor::scalar(self.w.sum()) }
 }
 "#;
     let error = single_error(src);
@@ -319,11 +326,11 @@ impl Net {
         matches!(error, TypeError::GradSignature { .. }),
         "got {error:?}"
     );
-    assert_eq!(error.span().start, offset_of(src, "self.w]"));
+    assert_eq!(error.span().start, offset_of(src, "loss("));
 
     let src = r#"
 @grad(wrt: [self.w, w])
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }
 "#;
     let error = single_error(src);
     assert!(
@@ -333,11 +340,30 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum())
     assert_eq!(error.span().start, offset_of(src, "self.w"));
 }
 
+/// A gradient is named after the last field of its path, so two entries may not share one.
+#[test]
+fn two_wrt_entries_whose_gradients_share_a_name_are_rejected_at_the_second() {
+    let src = r#"
+struct Layer { export w: Tensor<f32, [2]> }
+struct Net { export a: Layer, export b: Layer }
+impl Net {
+    @grad(wrt: [self.a.w, self.b.w])
+    func loss(&self) -> f32 { self.a.w.sum() + self.b.w.sum() }
+}
+"#;
+    let error = single_error(src);
+    assert!(
+        matches!(error, TypeError::GradSignature { .. }),
+        "got {error:?}"
+    );
+    assert_eq!(error.span().start, offset_of(src, "self.b.w]"));
+}
+
 #[test]
 fn a_wrt_that_is_empty_repeated_or_not_a_list_is_rejected() {
     for (wrt, at) in [("[]", "[]"), ("[w, w]", "w]"), ("w", "w)")] {
         let src = format!(
-            "@grad(wrt: {wrt})\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{ Tensor::scalar(w.sum()) }}\n"
+            "@grad(wrt: {wrt})\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{ Tensor::scalar(w.sum()) }}\n"
         );
         let error = single_error(&src);
         assert!(
@@ -355,7 +381,7 @@ fn a_shape_generic_function_is_accepted() {
     let errors = semantic_errors(
         r#"
 @grad
-func loss<N>(w: &mut Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
+func loss<N>(w: &Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
     val first = w[0]
     Tensor::scalar(first * first * scale)
 }
@@ -364,61 +390,134 @@ func loss<N>(w: &mut Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
     assert!(errors.is_empty(), "got {errors:?}");
 }
 
-/// Its signature rules still hold: the parameter is `&mut`, as it is without generics.
+/// Its signature rules still hold: no parameter is borrowed `&mut`.
 #[test]
 fn a_generic_function_is_held_to_the_signature_rules() {
     let src = r#"
 @grad
-func loss<N>(w: &Tensor<f32, [N]>) -> Tensor<f32, []> {
+func loss<N>(w: &mut Tensor<f32, [N]>) -> Tensor<f32, []> {
     Tensor::scalar(w[0])
 }
 "#;
     assert!(matches!(single_error(src), TypeError::GradSignature { .. }));
 }
 
+/// One differentiated value gives its gradient bare, several a struct, `order: 2` a third
+/// element shaped twice like the parameter.
 #[test]
-fn a_declared_struct_named_like_the_bundle_is_a_clash() {
-    let src = r#"
-struct GradsOf_loss { x: f32 }
+fn the_type_of_grad_follows_what_is_differentiated() {
+    let errors = semantic_errors(
+        r#"
+struct Net { export w: Tensor<f32, [2]>, k: f32 }
+impl Net {
+    @grad(wrt: [self.w, x])
+    func loss(&self, x: &Tensor<f32, [3]>) -> f32 { self.w.sum() * x.sum() * self.k }
+}
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    Tensor::scalar(w.sum())
-}
-"#;
-    let error = single_error(src);
-    assert!(
-        matches!(error, TypeError::GradGeneratedNameTaken { .. }),
-        "got {error:?}"
-    );
-    assert_eq!(error.span().start, offset_of(src, "loss("));
+func one<N>(w: &Tensor<f32, [N, 2]>) -> Tensor<f32, []> { Tensor::scalar(w.sum()) }
+
+@grad(order: 2)
+func twice(w: &Tensor<f32, [2, 3]>, k: f32) -> f32 { (w * w).sum() * k }
+
+func read(g: &Net::loss::Grad, h: &twice::Hessian) -> f32 { g.x[2] + h.w[0, 0, 0, 0] }
+
+func main() -> i32 {
+    val w: Tensor<f32, [2]> = [1.0, 2.0]
+    val x: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
+    val net = Net { w: w, k: 1.0 }
+    val (l, g) = grad(net.loss(&x))
+    val m: Tensor<f32, [2, 3]> = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    val (a, b, c) = grad(twice(&m, l))
+    val t: Tensor<f32, [5, 2]> = Tensor::zeros()
+    val pair: (Tensor<f32, []>, Tensor<f32, [5, 2]>) = grad(one(&t))
+    val q: f32 = c.k + b.k + read(&g, &twice_again(&m).2)
+    val h: Tensor<f32, [2, 3, 2, 3]> = c.w
+    0
 }
 
-/// `order: 1` is the default spelled out; `order: 2` also fills `.hessian()`, alone or
+func twice_again(m: &Tensor<f32, [2, 3]>) -> (f32, twice::Grad, twice::Hessian) {
+    grad(twice(m, 1.0))
+}
+"#,
+    );
+    assert!(errors.is_empty(), "got {errors:?}");
+}
+
+/// The borrow of a differentiated argument ends with the `grad` call, as any call's does.
+#[test]
+fn a_grad_call_borrows_its_arguments_only_while_it_runs() {
+    let errors = semantic_errors(
+        r#"
+@grad
+func loss(w: &Tensor<f32, [2]>) -> f32 { w.sum() }
+
+func main() -> i32 {
+    mut w: Tensor<f32, [2]> = [1.0, 2.0]
+    val (_, g) = grad(loss(&w))
+    w -= g
+    w = Tensor::zeros()
+    0
+}
+"#,
+    );
+    assert!(errors.is_empty(), "got {errors:?}");
+}
+
+/// A method a program calls `grad` is its own; only a tensor's removed slot method is not.
+#[test]
+fn a_user_method_called_grad_is_an_ordinary_method() {
+    let program = |receiver: &str| {
+        format!(
+            r#"
+struct Meter {{ level: i32 }}
+impl Meter {{
+    func grad(&self) -> i32 {{ self.level }}
+}}
+
+func main() -> i32 {{
+    val m = Meter {{ level: 3 }}
+    val t: Tensor<f32, [2]> = [1.0, 2.0]
+    {receiver}.grad()
+    0
+}}
+"#
+        )
+    };
+    let errors = semantic_errors(&program("m"));
+    assert!(errors.is_empty(), "got {errors:?}");
+    let error = single_error(&program("t"));
+    assert!(
+        matches!(error, TypeError::SlotMethodRemoved { .. }),
+        "got {error:?}"
+    );
+}
+
+/// `order: 1` is the default spelled out; `order: 2` adds the Hessian, alone or
 /// beside `wrt:`, and on a generic function.
 #[test]
 fn order_one_and_two_are_accepted_on_a_function() {
     let errors = semantic_errors(
         r#"
 @grad(order: 1)
-func first(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func first(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(w.sum())
 }
 
 @grad(order: 2)
-func second(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func second(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val s = w * w
     Tensor::scalar(s.sum())
 }
 
 @grad(wrt: [w], order: 2)
-func selected(w: &mut Tensor<f32, [2]>, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+func selected(w: &Tensor<f32, [2]>, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val s = w * x
     Tensor::scalar(s.sum())
 }
 
 @grad(order: 2)
-func generic<N>(w: &mut Tensor<f32, [N]>) -> Tensor<f32, []> {
+func generic<N>(w: &Tensor<f32, [N]>) -> Tensor<f32, []> {
     val first = w[0]
     Tensor::scalar(first * first)
 }
@@ -427,13 +526,13 @@ func generic<N>(w: &mut Tensor<f32, [N]>) -> Tensor<f32, []> {
     assert!(errors.is_empty(), "got {errors:?}");
 }
 
-/// Only the first and second derivatives have an accessor, so any other order, or one the
+/// Only the first and second derivatives are generated, so any other order, or one the
 /// compiler cannot read off the attribute, is refused at the value.
 #[test]
-fn an_order_with_no_accessor_is_rejected_at_the_value() {
+fn an_order_beyond_two_is_rejected_at_the_value() {
     for (order, needle) in [("0", "0)"), ("3", "3)"), ("n", "n)"), ("2.0", "2.0)")] {
         let src = format!(
-            "@grad(order: {order})\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{ Tensor::scalar(w.sum()) }}\n"
+            "@grad(order: {order})\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{ Tensor::scalar(w.sum()) }}\n"
         );
         let error = single_error(&src);
         assert!(
@@ -452,7 +551,7 @@ fn order_two_on_a_method_is_not_supported_yet() {
 struct Net { scale: f32 }
 impl Net {
     @grad(order: 2)
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(w.sum() * self.scale)
     }
 }
@@ -481,7 +580,7 @@ func eval(x: &Tensor<f32, [2]>) -> f32 {
 #[test]
 fn no_grad_is_refused_beside_grad_with_arguments_and_on_a_method() {
     for src in [
-        "@grad\n@no_grad\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
+        "@grad\n@no_grad\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
         "@no_grad(fast)\nfunc eval(x: f32) -> f32 {\n    x\n}\n",
         "@no_grad(fast: true)\nfunc eval(x: f32) -> f32 {\n    x\n}\n",
         "struct S { x: f32 }\nimpl S {\n    @no_grad\n    func get(&self) -> f32 {\n        self.x\n    }\n}\n",

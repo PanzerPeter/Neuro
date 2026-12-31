@@ -1,6 +1,6 @@
 // A forecaster fitted by gradient descent through recursion. Integration example: a
 // recursive helper and a pair of mutually recursive ones inside a `@grad` loss, a closure
-// reading a tensor it borrows from the loss, `.backward()` in a `pool` on every step, a `Vec`
+// reading a tensor it borrows from the loss, `grad` in a `pool` on every step, a `Vec`
 // of `Copy` structs recording the run, and string interpolation. Each helper has one
 // derivative, called from every place the loss calls the helper, and the recursion runs
 // inside it the way it runs in the helper itself.
@@ -26,7 +26,7 @@ func odd_weight(i: i32) -> f32 {
 
 // `p` is (a, trend): each step forecasts the next value as level + trend.
 @grad
-func forecast_loss(p: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func forecast_loss(p: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val xs: Tensor<f32, [8]> = [1.0, 1.6, 2.1, 2.9, 3.4, 4.2, 4.8, 5.5]
     // A pull towards a = 0.5, trend = 0.5, read through a closure that borrows `center`.
     val center: Tensor<f32, [2]> = [0.5, 0.5]
@@ -52,9 +52,8 @@ func main() -> i32 {
     while step < 300 {
         mut measured = 0.0f32
         pool {
-            val loss = forecast_loss(&mut p)
-            loss.backward()
-            p -= p.grad() * 0.05
+            val (loss, g) = grad(forecast_loss(&p))
+            p -= &g * 0.05
             measured = loss.item()
         }
         if step % 100 == 0 {

@@ -12,8 +12,8 @@ func run(w: &Tensor<f32, [64, 64]>, u: &Tensor<f32, [64]>, steps: i32) -> Tensor
 
 @grad(wrt: [w, u])
 func loss(
-    w: &mut Tensor<f32, [64, 64]>,
-    u: &mut Tensor<f32, [64]>,
+    w: &Tensor<f32, [64, 64]>,
+    u: &Tensor<f32, [64]>,
     steps: i32,
 ) -> Tensor<f32, []> {
     val h = run(w, u, steps)
@@ -25,10 +25,9 @@ func main() -> i32 {
     mut u: Tensor<f32, [64]> = Tensor::<f32, [64]>::ones() * 0.125
     mut total = 0.0f32
     for round in 0..4 {
-        val l = loss(&mut w, &mut u, 20000)
-        l.backward()
-        total = l.sum() + w.grad()[3, 5] + u.grad()[2]
-        w = &w - w.grad() * 0.0001
+        val (l, g) = grad(loss(&w, &u, 20000))
+        total = l.sum() + g.w[3, 5] + g.u[2]
+        w = &w - &g.w * 0.0001
     }
     println("{total:.3}")
     0

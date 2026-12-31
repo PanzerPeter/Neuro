@@ -35,16 +35,14 @@ fn recursion_and_mutual_recursion_differentiate() {
     let source = format!(
         "{HELPERS}
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val g = grown(w, 2)
     Tensor::scalar(power(w[0], 3) + ping(3, w[1]) + g.sum())
 }}
 
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [2.0, 0.5]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (l, g) = grad(loss(&w))
     println(\"{{l.sum()}} {{g[0]}} {{g[1]}}\")
     0
 }}
@@ -67,7 +65,7 @@ func sq(t: &Tensor<f32, [3]>) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val v = w * 2.0
     Tensor::scalar(sq(w) + sq(&v) + sq(w) * 3.0)
 }
@@ -99,7 +97,7 @@ func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 fn a_closure_reads_a_borrowed_capture() {
     let source = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val scale = w * 2.0
     val f = || (w * scale.clone()).mean()
     val g = || scale.mean()
@@ -108,9 +106,7 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (l, g) = grad(loss(&w))
     println("{l.sum()} {g[0]} {g[1]}")
     0
 }
@@ -129,50 +125,45 @@ fn equivalent_forms_of_a_recursive_call_agree() {
     let source = format!(
         "{HELPERS}
 @grad
-func tail(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func tail(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     Tensor::scalar(power(w[0], 3))
 }}
 
 @grad
-func bound(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func bound(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     val p = power(w[0], 3)
     return Tensor::scalar(p)
 }}
 
 @grad
-func arm(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func arm(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     val p = if w[0] > 0.0 {{ power(w[0], 3) }} else {{ 0.0 }}
     Tensor::scalar(p)
 }}
 
 @grad
-func through_closure(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func through_closure(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     val f = |x: f32| -> f32 {{ power(x, 3) }}
     Tensor::scalar(f(w[0]))
 }}
 
 @grad
-func argument(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func argument(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     Tensor::scalar(power(power(w[0], 1), 3))
 }}
 
 func main() -> i32 {{
     mut w: Tensor<f32, [1]> = [2.0]
-    val a = tail(&mut w)
-    a.backward()
-    print(\"{{w.grad()[0]}} \")
-    val b = bound(&mut w)
-    b.backward()
-    print(\"{{w.grad()[0]}} \")
-    val c = arm(&mut w)
-    c.backward()
-    print(\"{{w.grad()[0]}} \")
-    val d = through_closure(&mut w)
-    d.backward()
-    print(\"{{w.grad()[0]}} \")
-    val e = argument(&mut w)
-    e.backward()
-    println(\"{{w.grad()[0]}}\")
+    val (_, gw) = grad(tail(&w))
+    print(\"{{gw[0]}} \")
+    val (_, gw) = grad(bound(&w))
+    print(\"{{gw[0]}} \")
+    val (_, gw) = grad(arm(&w))
+    print(\"{{gw[0]}} \")
+    val (_, gw) = grad(through_closure(&w))
+    print(\"{{gw[0]}} \")
+    val (_, gw) = grad(argument(&w))
+    println(\"{{gw[0]}}\")
     0
 }}
 "
@@ -189,7 +180,7 @@ fn recursive_derivatives_in_a_loop_leak_nothing() {
     let source = format!(
         "{HELPERS}
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val g = grown(w, 3)
     Tensor::scalar(g.sum() + power(w[1], 2))
 }}
@@ -197,12 +188,13 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
     mut i = 0
+    mut last = 0.0f32
     while i < 50 {{
-        val l = loss(&mut w)
-        l.backward()
+        val (_, g) = grad(loss(&w))
+        last = g[1]
         i = i + 1
     }}
-    w.grad()[1] as i32
+    last as i32
 }}
 "
     );
@@ -231,7 +223,7 @@ fn a_call_passing_a_function_value_recurses() {
     let source = format!(
         "{APPLY}
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val k = w[1]
     val t = w * 1.0
     val scaled = |v: f32| -> f32 {{ v * k }}
@@ -241,9 +233,7 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
 
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [1.5, 3.0]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (l, g) = grad(loss(&w))
     println(\"{{l.sum()}} {{g[0]}} {{g[1]}}\")
     0
 }}
@@ -263,7 +253,7 @@ fn a_helper_gets_one_pair_per_function_passed() {
     let source = format!(
         "{APPLY}
 @grad
-func loss(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     Tensor::scalar(apply(square, w[0], 1) + apply(square, w[0] * 2.0, 3) + apply(cube, w[0], 1))
 }}
 "
@@ -300,13 +290,13 @@ fn equivalent_forms_of_a_function_value_call_agree() {
     let source = format!(
         "{APPLY}
 @grad
-func tail(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func tail(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val k = w[1]
     Tensor::scalar(apply(|v| v * k, w[0], 1))
 }}
 
 @grad
-func bound(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func bound(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val k = w[1]
     val f = |v: f32| -> f32 {{ v * k }}
     val p = apply(f, w[0], 1)
@@ -314,20 +304,20 @@ func bound(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
 }}
 
 @grad
-func arm(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func arm(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val k = w[1]
     val p = if k > 0.0 {{ apply(|v| v * k, w[0], 1) }} else {{ 0.0 }}
     Tensor::scalar(p)
 }}
 
 @grad
-func nested(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func nested(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val k = w[1]
     Tensor::scalar(apply(|v| v * k, apply(|v| v, w[0], 0), 1))
 }}
 
 @grad
-func through_closure(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func through_closure(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val k = w[1]
     val run = |x: f32| -> f32 {{ apply(|v| v * k, x, 1) }}
     Tensor::scalar(run(w[0]))
@@ -335,21 +325,16 @@ func through_closure(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
 
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [2.0, 3.0]
-    val a = tail(&mut w)
-    a.backward()
-    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
-    val b = bound(&mut w)
-    b.backward()
-    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
-    val c = arm(&mut w)
-    c.backward()
-    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
-    val d = nested(&mut w)
-    d.backward()
-    print(\"{{w.grad()[0]}},{{w.grad()[1]}} \")
-    val e = through_closure(&mut w)
-    e.backward()
-    println(\"{{w.grad()[0]}},{{w.grad()[1]}}\")
+    val (_, gw) = grad(tail(&w))
+    print(\"{{gw[0]}},{{gw[1]}} \")
+    val (_, gw) = grad(bound(&w))
+    print(\"{{gw[0]}},{{gw[1]}} \")
+    val (_, gw) = grad(arm(&w))
+    print(\"{{gw[0]}},{{gw[1]}} \")
+    val (_, gw) = grad(nested(&w))
+    print(\"{{gw[0]}},{{gw[1]}} \")
+    val (_, gw) = grad(through_closure(&w))
+    println(\"{{gw[0]}},{{gw[1]}}\")
     0
 }}
 "

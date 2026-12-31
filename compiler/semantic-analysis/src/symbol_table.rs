@@ -95,19 +95,6 @@ fn is_path_related(moved: &str, path: &str) -> bool {
     contains(moved, path) || contains(path, moved)
 }
 
-/// Where a `@grad` call's result stands against the `.backward()` its borrows wait for.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum GradLoss {
-    /// Bound from a `@grad` call; holds every differentiated argument's borrow until its
-    /// `.backward()` runs.
-    Pending,
-    /// Bound from a `@grad` call whose differentiated argument at this position is not a
-    /// place the checker can hold a borrow on, so no `.backward()` may follow.
-    Untracked(usize),
-    /// Its `.backward()` has run and the borrows are released.
-    Done,
-}
-
 /// The borrows live against one sub-place of a binding.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct BorrowCounts {
@@ -165,8 +152,6 @@ pub(crate) struct SymbolInfo {
     /// (`val r = &x`), or every differentiated argument of the `@grad` call a loss came
     /// from. Released when this binding dies.
     borrows: Vec<BorrowProvenance>,
-    /// Set on a `val` bound directly to a `@grad` call's result.
-    pub(crate) grad_loss: Option<GradLoss>,
     /// Holds a value lent for the call: a `mut` function parameter or a closure over one,
     /// which may only be called, lent or bound.
     pub(crate) scope_bound: bool,
@@ -187,7 +172,6 @@ impl SymbolInfo {
             moves: MoveState::default(),
             borrowed: BTreeMap::new(),
             borrows: Vec::new(),
-            grad_loss: None,
             scope_bound: false,
             block_referent: None,
             annotated: false,
@@ -660,7 +644,7 @@ impl SymbolTable {
 
     /// Make `holder` hold an exclusive borrow of the `&mut` binding `place`, a reborrow
     /// that took no transient count to promote: a `&mut` binding passed bare to a call
-    /// is checked per call. Released when `holder` dies or runs its `.backward()`.
+    /// is checked per call. Released when `holder` dies.
     pub(crate) fn hold_reborrow(&mut self, holder: &str, place: &str) {
         self.hold_reborrow_at(holder, place, "", true);
     }
@@ -717,19 +701,6 @@ impl SymbolTable {
         if let Some(info) = self.lookup_mut(holder) {
             info.borrows.extend(held);
         }
-    }
-
-    /// Record where `holder`, a `@grad` call's result, stands against its `.backward()`.
-    pub(crate) fn set_grad_loss(&mut self, holder: &str, state: GradLoss) {
-        if let Some(info) = self.lookup_mut(holder) {
-            info.grad_loss = Some(state);
-        }
-    }
-
-    /// Run `holder`'s `.backward()` in the checker's model: every borrow it holds ends.
-    pub(crate) fn finish_backward(&mut self, holder: &str) {
-        self.release_borrow_of(holder);
-        self.set_grad_loss(holder, GradLoss::Done);
     }
 
     /// Every place `holder` borrows: what a reference binding points at, and what a

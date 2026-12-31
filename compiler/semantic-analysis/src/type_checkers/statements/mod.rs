@@ -4,7 +4,6 @@ use crate::errors::TypeError;
 use crate::symbol_table::pending_key;
 use crate::types::Type;
 
-use super::backward::gradient_view_root;
 use super::resolution::NameSlot;
 use super::val_else::{expr_diverges, stmts_diverge};
 use super::{LoopContext, TypeChecker};
@@ -162,9 +161,6 @@ impl TypeChecker {
                     return Some(());
                 }
 
-                let view_root = init
-                    .as_ref()
-                    .and_then(|init_expr| gradient_view_root(init_expr, &final_ty));
                 let holder = pending_key(&name.name);
                 self.symbols.define_pending(&name.name, final_ty, *mutable);
 
@@ -186,20 +182,11 @@ impl TypeChecker {
                     } else if let Some(ty) = self.symbols.lookup(&holder).map(|s| s.ty.clone()) {
                         self.hold_carried_borrows(&holder, init_expr, &ty);
                     }
-                    if let Some(place) = view_root {
-                        self.symbols.attach_borrow(&holder, &place, false);
-                    }
                     if let Some(ty) = self.symbols.lookup(&holder).map(|s| s.ty.clone()) {
                         self.hold_returned_borrows(&holder, init_expr, &ty);
                     }
                     if self.yields_scope_bound_closure(init_expr) {
                         self.symbols.mark_scope_bound(&holder);
-                    }
-                    // Only an immutable binding holds the call's borrows: a `mut` loss may be
-                    // reassigned, and `.backward()` would then differentiate a call its value
-                    // no longer came from.
-                    if !*mutable {
-                        self.hold_grad_call_borrows(&holder, &name.name, init_expr);
                     }
                 }
                 if ty.is_some() {

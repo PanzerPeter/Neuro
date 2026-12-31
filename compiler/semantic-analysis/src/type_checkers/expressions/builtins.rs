@@ -5,9 +5,7 @@
 
 use super::{CLONE_METHOD, TypeChecker};
 use crate::errors::TypeError;
-use crate::type_checkers::backward::{
-    BACKWARD_METHOD, GRAD_METHOD, HESSIAN_METHOD, ZERO_GRAD_METHOD,
-};
+use crate::type_checkers::grad_calls::REMOVED_METHODS;
 use crate::type_checkers::tensor_apply::is_apply_method;
 use crate::type_checkers::tensor_gather::GATHER_METHOD;
 use crate::type_checkers::tensor_join::SPLIT_AT_METHOD;
@@ -372,21 +370,8 @@ impl TypeChecker {
                 }
                 Some(recv.referent().clone())
             }
-            // The gradient slot. `.backward()` pairs with the `@grad` call its receiver came
-            // from and ends that call's borrows; `.grad()` and `.hessian()` borrow the
-            // receiver's derivatives; `.zero_grad()` releases both, so it needs the receiver
-            // exclusively.
-            (Type::Tensor { .. }, BACKWARD_METHOD) => {
-                Some(self.check_backward(object, args, call_span))
-            }
-            (Type::Tensor { .. }, GRAD_METHOD) => {
-                Some(self.check_grad_read(recv, object, args, call_span))
-            }
-            (Type::Tensor { .. }, HESSIAN_METHOD) => {
-                Some(self.check_hessian_read(recv, object, args, call_span))
-            }
-            (Type::Tensor { .. }, ZERO_GRAD_METHOD) => {
-                Some(self.check_zero_grad(recv, object, args, call_span))
+            (Type::Tensor { .. }, removed) if REMOVED_METHODS.contains(&removed) => {
+                Some(self.refuse_slot_method(removed, call_span))
             }
             // The four shape-manipulation methods. An owned receiver is CONSUMED, its one
             // buffer moving into the differently shaped result; a borrow is read, as an

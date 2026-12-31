@@ -48,8 +48,8 @@ const STEPS: i32 = 5
 
 @grad(wrt: [w, b])
 func loss(
-    w: &mut Tensor<f32, [3, 1]>,
-    b: &mut Tensor<f32, [1]>,
+    w: &Tensor<f32, [3, 1]>,
+    b: &Tensor<f32, [1]>,
     x: &Tensor<f32, [8, 3]>,
     y: &Tensor<f32, [8, 1]>
 ) -> Tensor<f32, []> {
@@ -63,13 +63,10 @@ func step(
     x: &Tensor<f32, [8, 3]>,
     y: &Tensor<f32, [8, 1]>
 ) -> f32 {
-    val l = loss(w, b, x, y)
+    val (l, g) = grad(loss(w, b, x, y))
     val value = l.item()
-    l.backward()
-    *w -= RATE * w.grad()
-    *b -= RATE * b.grad()
-    w.zero_grad()
-    b.zero_grad()
+    *w -= RATE * &g.w
+    *b -= RATE * &g.b
     value
 }
 
@@ -121,15 +118,17 @@ func main() -> i32 {
 ```
 
 **The loss.** `loss` is the mean squared error of the prediction `x @ w + b`. `@grad(wrt: [w, b])`
-has the compiler write the derivative of `loss` with respect to `w` and `b`, so the parameters
-are passed as `&mut`: calling `.backward()` on the result stores each gradient beside its tensor.
-The error is squared with `*` rather than `.pow(2.0)`. Multiplication is exact on the CPU and the
-GPU alike, while `.pow` calls each side's math library, which may round differently in the last
-bit. With `*`, the GPU steps give the same bits the CPU would.
+has the compiler write the derivative of `loss` with respect to `w` and `b`. The loss only reads
+its parameters, so it borrows them with `&`. The error is squared with `*` rather than
+`.pow(2.0)`. Multiplication is exact on the CPU and the GPU alike, while `.pow` calls each side's
+math library, which may round differently in the last bit. With `*`, the GPU steps give the same
+bits the CPU would.
 
-**One step.** `step` calls the loss, keeps its value with `.item()`, fills the gradients with
-`.backward()`, moves each parameter against its gradient, and clears the gradients with
-`.zero_grad()` for the next step. It does not care which device the tensors are on.
+**One step.** `grad(loss(w, b, x, y))` runs the loss and its derivative and returns both: `l` is
+the loss, and `g` holds one gradient per parameter, `g.w` and `g.b`, each with the type of the
+tensor it belongs to. `step` reads the loss with `.item()` and moves each parameter against its
+gradient. Every call makes a new `g`, so there is nothing to clear between steps. `step` does not
+care which device the tensors are on.
 
 **Reading the batch.** `std::safetensors::open` reads the file and checks its header.
 `batch.tensor("x")` takes its type from the annotation: the read fails if the stored tensor is not

@@ -1,7 +1,7 @@
 // Fine-tuning a model's head while its feature layer stays frozen. Integration
 // example: `@grad(wrt: [...])` naming the head's tensors through exported fields, so
-// `.backward()` fills only their gradients, through a call to the head's own `forward`
-// method that reads them by borrow. Also `@`, broadcast arithmetic, a `pool` around each
+// `grad` returns only their gradients, through a call to the head's own `forward` method
+// that reads them by borrow. Also `@`, broadcast arithmetic, a `pool` around each
 // step, nested structs, `&mut self` methods and a `Vec` of `Copy` records. The
 // features are fixed "pretrained" values. Three fine-tuning budgets are compared, each on a
 // fresh copy of the model.
@@ -32,25 +32,22 @@ impl Model {
     // `wrt:` picks the head; `features` is read but never differentiated. The head's
     // tensors are read inside `forward`, and their gradients still reach the head.
     @grad(wrt: [self.head.w, self.head.b])
-    func loss(&mut self, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> Tensor<f32, []> {
         val hidden = x @ &self.features
         val residual = self.head.forward(&hidden) - y
         val squares = &residual * &residual
         return Tensor::scalar(squares.mean())
     }
 
-    // The receiver stays mutably borrowed from each `@grad` call to its `.backward()`.
+    // `grad` borrows the receiver for the call only, so the update after it may write.
     func fine_tune(&mut self, steps: i32, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> f32 {
         mut last = 0.0f32
         mut step = 0
         while step < steps {
             pool {
-                val l = self.loss(x, y)
-                l.backward()
-                self.head.w -= 0.05f32 * self.head.w.grad()
-                self.head.b -= 0.05f32 * self.head.b.grad()
-                self.head.w.zero_grad()
-                self.head.b.zero_grad()
+                val (l, g) = grad(self.loss(x, y))
+                self.head.w -= 0.05f32 * &g.w
+                self.head.b -= 0.05f32 * &g.b
                 last = l.item()
             }
             step += 1

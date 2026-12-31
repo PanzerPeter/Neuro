@@ -13,8 +13,8 @@ func mark(step: i32) { print("[{step}] ") }
 
 // `p` is (decay, gain). The state is compared with the target every `stride` steps, a
 // number the caller picks at run time.
-@grad
-func fit(p: &mut Tensor<f32, [2]>, target: f32, stride: i32, verbose: bool) -> Tensor<f32, []> {
+@grad(wrt: [p])
+func fit(p: &Tensor<f32, [2]>, target: f32, stride: i32, verbose: bool) -> Tensor<f32, []> {
     mut state = 0.0f32
     mut energy = 0.0f32
     mut total = 0.0f32
@@ -33,16 +33,14 @@ func fit(p: &mut Tensor<f32, [2]>, target: f32, stride: i32, verbose: bool) -> T
 
 func main() -> i32 {
     mut p: Tensor<f32, [2]> = [0.5, 0.1]
-    val first = fit(&mut p, 2.0, 100, true)
-    first.backward()
-    println("loss {first.item():.3}, gradient ({p.grad()[0]:.3}, {p.grad()[1]:.3})")
+    val (first, gp) = grad(fit(&p, 2.0, 100, true))
+    println("loss {first.item():.3}, gradient ({gp[0]:.3}, {gp[1]:.3})")
 
     mut steps = 0
     mut loss = first.item()
     while loss > 0.02 && steps < 200 {
-        val l = fit(&mut p, 2.0, 100, false)
-        l.backward()
-        p -= p.grad() * 0.02
+        val (l, g) = grad(fit(&p, 2.0, 100, false))
+        p -= &g * 0.02
         loss = l.item()
         steps += 1
     }

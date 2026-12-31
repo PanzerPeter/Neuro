@@ -53,7 +53,7 @@ func double(x: &Tensor<f32, [2]>) -> Tensor<f32, [2]> {
 }
 
 @grad
-func loss(t: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(t: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val d = double(t)
     return Tensor::scalar(d.sum())
 }

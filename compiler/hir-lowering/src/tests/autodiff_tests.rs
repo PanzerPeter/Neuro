@@ -9,7 +9,7 @@ use neuro_hir::{HirExprKind, HirItem, HirProgram, HirStmt, HirType};
 
 const WEIGHTED_LOSS: &str = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2, 3]>, b: &mut Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2, 3]>, b: &Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
     val shifted = w + b
     val total = shifted.sum()
     return Tensor::scalar(total * scale)
@@ -25,6 +25,14 @@ fn item_struct<'a>(program: &'a HirProgram, name: &str) -> &'a neuro_hir::HirStr
             _ => None,
         })
         .unwrap_or_else(|| panic!("struct '{name}' not found"))
+}
+
+fn struct_fields<'a>(program: &'a HirProgram, name: &str) -> Vec<(&'a str, HirType)> {
+    item_struct(program, name)
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.ty.clone()))
+        .collect()
 }
 
 fn item_function<'a>(program: &'a HirProgram, name: &str) -> &'a neuro_hir::HirFunction {
@@ -52,30 +60,27 @@ fn lowering_error(src: &str) -> LoweringError {
 }
 
 #[test]
-fn the_bundle_holds_one_owned_gradient_per_tensor_parameter() {
+fn the_gradient_struct_holds_one_gradient_per_float_parameter() {
     let program = lower(WEIGHTED_LOSS);
-    let bundle = item_struct(&program, "GradsOf_loss");
-    let fields: Vec<_> = bundle
-        .fields
-        .iter()
-        .map(|field| (field.name.as_str(), field.ty.clone()))
-        .collect();
-    // `scale` is a constant: a scalar parameter is never differentiated.
-    assert_eq!(fields, vec![("w", tensor(&[2, 3])), ("b", tensor(&[3]))]);
+    assert_eq!(
+        struct_fields(&program, "loss::Grad"),
+        [
+            ("w", tensor(&[2, 3])),
+            ("b", tensor(&[3])),
+            ("scale", HirType::F32)
+        ]
+    );
 }
 
 #[test]
-fn the_derivative_takes_the_primal_parameters_and_returns_loss_and_bundle() {
+fn the_derivative_takes_the_primal_parameters_and_returns_the_pair() {
     let program = lower(WEIGHTED_LOSS);
     let primal = item_function(&program, "loss");
     let reverse = item_function(&program, "__loss__rev");
     assert_eq!(reverse.params, primal.params);
     assert_eq!(
         reverse.return_type,
-        HirType::Tuple(vec![
-            tensor(&[]),
-            HirType::Struct("GradsOf_loss".to_string())
-        ])
+        HirType::Tuple(vec![tensor(&[]), HirType::Struct("loss::Grad".to_string())])
     );
     assert!(matches!(
         reverse.body.last(),
@@ -102,7 +107,7 @@ fn a_parameter_the_loss_never_reads_gets_a_zero_gradient() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, unused: &mut Tensor<f32, [4]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, unused: &Tensor<f32, [4]>) -> Tensor<f32, []> {
     return Tensor::scalar(w.sum())
 }
 "#,
@@ -168,7 +173,7 @@ fn a_call_is_chained_to_one_derivative_per_callee() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val total = w.sum()
     return Tensor::scalar(scaled(total) + scaled(w[0]))
 }
@@ -203,7 +208,7 @@ func halve(x: f32, n: i32) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(halve(w.sum(), 3))
 }
 "#,
@@ -231,7 +236,7 @@ func curved(x: f32) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(scaled(w[0]) + curved(w[1]))
 }
 "#,
@@ -282,7 +287,7 @@ fn an_order_two_call_is_swept_once_for_all_its_inputs() {
 func mix(a: f32, b: f32) -> f32 { a * a * b }
 
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(mix(w[0], w[1]))
 }
 "#,
@@ -303,7 +308,7 @@ func doubled_sum(x: &mut Tensor<f32, [2]>) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(doubled_sum(w))
 }
 "#,
@@ -353,7 +358,7 @@ fn refusal_at(src: &str, needle: &str) {
 
 const LOOPED_LOSS: &str = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut step = 0
     while step < 3 {
@@ -399,7 +404,7 @@ fn a_branch_is_taken_again_in_the_reverse_pass() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x = w[0]
     mut s = x * x
     if x > 0.0 {
@@ -430,7 +435,7 @@ fn an_inactive_branch_needs_no_reverse() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, flag: bool) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, flag: bool) -> Tensor<f32, []> {
     mut k: f32 = 1.0
     if flag {
         k = 2.0
@@ -457,7 +462,7 @@ fn an_exit_of_a_loop_or_the_body_is_a_flag() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut i = 0
     loop {
@@ -490,7 +495,7 @@ fn a_for_over_a_range_is_the_counted_while_it_desugars_to() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     for i in 0..2 {
         acc = &acc * w
@@ -521,7 +526,7 @@ fn a_for_over_a_collection_is_a_counted_loop_over_its_positions() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, scales: [f32; 2]) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, scales: [f32; 2]) -> Tensor<f32, []> {
     mut acc = w * 1.0
     for scale in scales {
         acc = &acc * scale
@@ -543,7 +548,7 @@ fn an_assignment_to_a_parameter_is_refused() {
     refusal_at(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     w *= 2.0
     return Tensor::scalar(w.sum())
 }
@@ -557,7 +562,7 @@ fn a_max_reduction_is_refused() {
     let error = lowering_error(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(w.max())
 }
 "#,
@@ -590,7 +595,7 @@ fn an_einsum_along_a_diagonal_is_refused_at_the_contraction() {
     refusal_at(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     val trace = einsum("ii->", w)
     return Tensor::scalar(trace)
 }
@@ -600,8 +605,8 @@ func loss(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
 }
 
 const TRAINING_STEP: &str = r#"
-@grad
-func loss(w: &mut Tensor<f32, [2, 3]>, b: &mut Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w, b])
+func loss(w: &Tensor<f32, [2, 3]>, b: &Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
     val shifted = w + b
     val total = shifted.sum()
     return Tensor::scalar(total * scale)
@@ -610,77 +615,44 @@ func loss(w: &mut Tensor<f32, [2, 3]>, b: &mut Tensor<f32, [3]>, scale: f32) -> 
 func main() -> i32 {
     mut w = Tensor::<f32, [2, 3]>::ones()
     mut b = Tensor::<f32, [3]>::ones()
-    val l = loss(&mut w, &mut b, 2.0f32)
-    l.backward()
-    w -= 0.1f32 * w.grad()
-    val evaluated = loss(&mut w, &mut b, 1.0f32)
+    val (_, g) = grad(loss(&w, &b, 2.0f32))
+    w -= 0.1f32 * &g.w
+    val evaluated = loss(&w, &b, 1.0f32)
     return 0
 }
 "#;
 
-/// The name a callee lowers to, when `expr` is a call by name.
+/// The callee `expr` calls, by name or as a method.
 fn callee_name(expr: &neuro_hir::HirExpr) -> Option<&str> {
-    match &expr.kind {
-        HirExprKind::Call { callee, .. } => match &callee.kind {
-            HirExprKind::Variable(name) => Some(name),
-            _ => None,
-        },
+    let HirExprKind::Call { callee, .. } = &expr.kind else {
+        return None;
+    };
+    match &callee.kind {
+        HirExprKind::Variable(name) | HirExprKind::FieldAccess { field: name, .. } => Some(name),
         _ => None,
     }
 }
 
-#[test]
-fn a_backward_runs_the_derivative_where_the_call_ran() {
-    let program = lower(TRAINING_STEP);
-    let body = &item_function(&program, "main").body;
-    let decls: Vec<(&str, Option<&str>)> = body
-        .iter()
-        .filter_map(|stmt| match stmt {
-            HirStmt::VarDecl { name, init, .. } => {
-                Some((name.as_str(), init.as_ref().and_then(callee_name)))
-            }
-            _ => None,
-        })
-        .collect();
-    // The call a `.backward()` pairs with becomes the derivative, whose loss is unpacked
-    // into the original binding; a call nothing backpropagates stays the primal.
-    assert_eq!(
-        decls[2..],
-        [
-            ("__backward_1", Some("__loss__rev")),
-            ("l", None),
-            ("evaluated", Some("loss")),
-        ]
-    );
+/// The callees of the calls `body` binds, in order.
+fn bound_calls(body: &[HirStmt]) -> Vec<&str> {
+    let calls = body.iter().filter_map(|stmt| match stmt {
+        HirStmt::VarDecl {
+            init: Some(init), ..
+        } => callee_name(init),
+        _ => None,
+    });
+    calls.collect()
 }
 
+/// `grad` makes its call one of the derivative; a call outside one stays the primal.
 #[test]
-fn a_backward_moves_one_gradient_into_each_differentiated_argument() {
+fn grad_runs_the_derivative_in_place_of_the_call() {
     let program = lower(TRAINING_STEP);
-    let body = &item_function(&program, "main").body;
-    let writes: Vec<String> = body
-        .iter()
-        .filter_map(|stmt| {
-            let HirStmt::Expr(expr) = stmt else {
-                return None;
-            };
-            let HirExprKind::Call { callee, args } = &expr.kind else {
-                return None;
-            };
-            let HirExprKind::FieldAccess { field, .. } = &callee.kind else {
-                return None;
-            };
-            let [gradient] = args.as_slice() else {
-                return None;
-            };
-            let HirExprKind::FieldAccess { field: from, .. } = &gradient.kind else {
-                return None;
-            };
-            Some(format!("{field}({from})"))
-        })
-        .collect();
-    // `scale` is a plain number: nothing is written for it.
-    assert_eq!(writes, ["__set_grad(w)", "__set_grad(b)"]);
+    let calls = bound_calls(&item_function(&program, "main").body);
+    assert!(
+        calls.ends_with(&["__loss__rev", "loss"]),
+        "the derivative, then the primal: {calls:?}"
+    );
 }
 
 const METHOD_LOSS: &str = r#"
@@ -692,8 +664,8 @@ struct Fit {
 }
 
 impl Fit {
-    @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+    @grad(wrt: [w])
+    func loss(&self, w: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
         val damped = w * self.damping.factor
         val squares = &damped * &damped
         return Tensor::scalar(squares.sum() * scale + self.y.sum())
@@ -703,8 +675,7 @@ impl Fit {
 func main() -> i32 {
     val fit = Fit { y: [1.0, 2.0], damping: Damping { factor: 0.5 } }
     mut w = Tensor::<f32, [2]>::ones()
-    val l = fit.loss(&mut w, 2.0f32)
-    l.backward()
+    val (_, _) = grad(fit.loss(&w, 2.0f32))
     return 0
 }
 "#;
@@ -727,7 +698,7 @@ fn inherent_method<'a>(
 }
 
 /// A method's derivative is a method of the same type, so it takes the receiver the way
-/// the primal does; its bundle is named for the `Type__method` key.
+/// the primal does; one differentiated parameter gives its gradient bare.
 #[test]
 fn a_grad_method_gains_a_derivative_method_beside_it() {
     let program = lower(METHOD_LOSS);
@@ -737,18 +708,8 @@ fn a_grad_method_gains_a_derivative_method_beside_it() {
     assert_eq!(reverse.params, primal.params);
     assert_eq!(
         reverse.return_type,
-        HirType::Tuple(vec![
-            tensor(&[]),
-            HirType::Struct("GradsOf_Fit__loss".to_string())
-        ])
+        HirType::Tuple(vec![tensor(&[]), tensor(&[2])])
     );
-    let bundle = item_struct(&program, "GradsOf_Fit__loss");
-    let fields: Vec<_> = bundle
-        .fields
-        .iter()
-        .map(|field| field.name.as_str())
-        .collect();
-    assert_eq!(fields, ["w"]);
 }
 
 /// The receiver is a constant: a number field is read by value, and a tensor field, which
@@ -786,35 +747,10 @@ fn a_constant_receivers_fields_are_read_into_the_derivative() {
 }
 
 #[test]
-fn a_backward_on_a_method_call_runs_the_derivative_method() {
+fn grad_of_a_method_call_runs_the_derivative_method() {
     let program = lower(METHOD_LOSS);
-    let body = &item_function(&program, "main").body;
-    let reverse = body
-        .iter()
-        .find_map(|stmt| match stmt {
-            HirStmt::VarDecl {
-                name,
-                init: Some(init),
-                ..
-            } if name == "__backward_1" => match &init.kind {
-                HirExprKind::Call { callee, .. } => match &callee.kind {
-                    HirExprKind::FieldAccess { object, field } => {
-                        Some((object.ty.clone(), field.clone()))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("the paired call becomes a call of the derivative method");
-    assert_eq!(
-        reverse,
-        (
-            HirType::Struct("Fit".to_string()),
-            "__loss__rev".to_string()
-        )
-    );
+    let calls = bound_calls(&item_function(&program, "main").body);
+    assert!(calls.contains(&"__loss__rev"), "{calls:?}");
 }
 
 /// A slot holds a value it owns, and a collection has none the derivative could start from.
@@ -826,7 +762,7 @@ struct Named { a: Vec<f32>, b: Vec<f32>, label: string }
 
 impl Named {
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         val label = &self.label
         val held = if label.len() > 2 { &self.a } else { &self.b }
         return Tensor::scalar(w.sum() * held[0])
@@ -858,7 +794,7 @@ func cube(x: f32) -> f32 { x * x * x }
 func apply(f: (f32) -> f32, x: f32) -> f32 { f(x) }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val s = w[1] * 2.0
     val scaled = |x: f32| -> f32 { x * s }
     val both = square >> cube
@@ -882,7 +818,7 @@ fn a_traversal_is_undone_by_one_call_per_element() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [40, 40]>, k: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [40, 40]>, k: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val squares = w.map(|x: f32| -> f32 { x * x * k[0] })
     val products = w.zip(squares, |a: f32, b: f32| -> f32 { a * b * k[1] })
     return Tensor::scalar(products.reduce(0.0f32, |acc: f32, x: f32| -> f32 { acc + x }))
@@ -911,7 +847,7 @@ func square(x: f32) -> f32 { x * x }
 func cube(x: f32) -> f32 { x * x * x }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val f = if w[0] > 1.0 { square >> cube } else { cube >> square }
     return Tensor::scalar(f(w[1]))
 }
@@ -925,20 +861,17 @@ func square(x: f32) -> f32 { x * x }
 func cube(x: f32) -> f32 { x * x * x }
 
 @grad
-func shaped(w: &mut Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
+func shaped(w: &Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
     return Tensor::scalar(f(w[0]) + f(w[1]))
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
     val k = 3.0f32
-    val a = shaped(&mut w, |x: f32| -> f32 { x * k })
-    a.backward()
+    val (_, _) = grad(shaped(&w, |x: f32| -> f32 { x * k }))
     val composed = square >> cube
-    val b = shaped(&mut w, composed)
-    b.backward()
-    val c = shaped(&mut w, composed)
-    c.backward()
+    val (_, _) = grad(shaped(&w, composed))
+    val (_, _) = grad(shaped(&w, composed))
     return 0
 }
 "#;
@@ -968,15 +901,14 @@ fn a_function_parameter_forwarded_into_a_grad_call_is_refused_there() {
     refusal_at(
         r#"
 @grad
-func shaped(w: &mut Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
+func shaped(w: &Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
     return Tensor::scalar(f(w[0]))
 }
 
 func outer(g: (f32) -> f32) -> f32 {
     mut w: Tensor<f32, [2]> = [2.0, 3.0]
-    val a = shaped(&mut w, g)
-    a.backward()
-    return w.grad()[0]
+    val (_, gw) = grad(shaped(&w, g))
+    return gw[0]
 }
 "#,
         "g)",
@@ -993,7 +925,7 @@ struct Net {
 
 impl Net {
     @grad(wrt: [self.layer.w, self.heads[1], k])
-    func loss(&mut self, k: &mut Tensor<f32, [2]>, frozen: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, k: &Tensor<f32, [2]>, frozen: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         val w = self.layer.w.clone()
         val p = w * k
         return Tensor::scalar(p.sum() + self.heads[1].sum() + frozen.sum())
@@ -1004,81 +936,21 @@ func main() -> i32 {
     mut net = Net { layer: Layer { w: [1.0, 2.0] }, heads: [[1.0, 1.0], [3.0, 4.0]] }
     mut k: Tensor<f32, [2]> = [1.0, 2.0]
     mut frozen: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = net.loss(&mut k, &mut frozen)
-    l.backward()
+    val (_, _) = grad(net.loss(&k, &frozen))
     return 0
 }
 "#;
 
-/// A place as the program would spell it, `net.heads[1]`, looking through `&mut`.
-fn place_text(expr: &neuro_hir::HirExpr) -> String {
-    match &expr.kind {
-        HirExprKind::Variable(name) => name.clone(),
-        HirExprKind::FieldAccess { object, field } => format!("{}.{field}", place_text(object)),
-        HirExprKind::Index { object, index } => {
-            format!("{}[{}]", place_text(object), place_text(index))
-        }
-        HirExprKind::Reference { operand, .. } => place_text(operand),
-        HirExprKind::Literal(shared_types::Literal::Integer(value, _)) => value.to_string(),
-        other => format!("{other:?}"),
-    }
-}
-
-/// Every `target.__set_grad(bundle.field)` in `body`, as `target <- field`.
-fn slot_writes(body: &[HirStmt]) -> Vec<String> {
-    body.iter()
-        .filter_map(|stmt| {
-            let HirStmt::Expr(expr) = stmt else {
-                return None;
-            };
-            let HirExprKind::Call { callee, args } = &expr.kind else {
-                return None;
-            };
-            let HirExprKind::FieldAccess { object, field } = &callee.kind else {
-                return None;
-            };
-            let [gradient] = args.as_slice() else {
-                return None;
-            };
-            let HirExprKind::FieldAccess { field: from, .. } = &gradient.kind else {
-                return None;
-            };
-            (field == "__set_grad").then(|| format!("{} <- {from}", place_text(object)))
-        })
-        .collect()
-}
-
 #[test]
-fn wrt_puts_only_what_it_lists_in_the_bundle() {
-    let program = lower(SELECTED);
-    let bundle = item_struct(&program, "GradsOf_Net__loss");
-    let fields: Vec<_> = bundle
-        .fields
-        .iter()
-        .map(|field| (field.name.as_str(), field.ty.clone()))
-        .collect();
-    // `frozen` is a `&mut` tensor `wrt:` leaves out, so it is a constant. A field path's
-    // gradient is named after its steps, which no declared name can spell.
+fn wrt_puts_only_what_it_lists_in_the_gradient() {
+    // `wrt:` leaves `frozen` out, so it is a constant. A field path's gradient is named after
+    // its last field and any array position on it.
     assert_eq!(
-        fields,
-        vec![
-            ("k", tensor(&[2])),
-            ("self__layer__w", tensor(&[2])),
-            ("self__heads__1", tensor(&[2])),
-        ]
-    );
-}
-
-#[test]
-fn a_backward_writes_a_field_paths_gradient_into_the_receivers_field() {
-    let program = lower(SELECTED);
-    let body = &item_function(&program, "main").body;
-    assert_eq!(
-        slot_writes(body),
+        struct_fields(&lower(SELECTED), "Net::loss::Grad"),
         [
-            "k <- k",
-            "net.layer.w <- self__layer__w",
-            "net.heads[1] <- self__heads__1",
+            ("k", tensor(&[2])),
+            ("w", tensor(&[2])),
+            ("heads_1", tensor(&[2])),
         ]
     );
 }
@@ -1093,7 +965,7 @@ struct Net { export heads: [Tensor<f32, [2]>; 2] }
 
 impl Net {
     @grad(wrt: [self.heads[0]])
-    func loss(&mut self, at: i32) -> Tensor<f32, []> {
+    func loss(&self, at: i32) -> Tensor<f32, []> {
         return Tensor::scalar(self.heads[at].sum())
     }
 }
@@ -1115,7 +987,7 @@ fn a_write_to_an_array_element_at_a_computed_position_is_refused() {
     refusal_at(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, at: i32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, at: i32) -> Tensor<f32, []> {
     mut xs = [w[0], w[1]]
     xs[at] = 1.0
     return Tensor::scalar(xs[0])
@@ -1130,7 +1002,7 @@ fn the_rest_of_a_slice_pattern_is_refused() {
     refusal_at(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>, xs: &[f32]) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, xs: &[f32]) -> Tensor<f32, []> {
     return Tensor::scalar(match xs { [first, ..rest] => w[0] * first * rest[0], _ => w[1] })
 }
 "#,
@@ -1145,7 +1017,7 @@ fn an_outside_enum_with_a_payload_is_refused_when_a_branch_carries_it() {
 enum Step { Scale(f32), Stop }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>, first: Step) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, first: Step) -> Tensor<f32, []> {
     mut step = first
     if w[0] > 0.0 { step = Step::Stop }
     return Tensor::scalar(match step { Step::Scale(k) => w[0] * k, Step::Stop => w[1] })
@@ -1156,8 +1028,8 @@ func loss(w: &mut Tensor<f32, [2]>, first: Step) -> Tensor<f32, []> {
 }
 
 const SECOND_ORDER_LOSS: &str = r#"
-@grad(order: 2)
-func loss(w: &mut Tensor<f32, [2, 3]>, b: &mut Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w, b], order: 2)
+func loss(w: &Tensor<f32, [2, 3]>, b: &Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
     val shifted = w + b
     val squared = &shifted * &shifted
     return Tensor::scalar(squared.sum() * scale)
@@ -1166,32 +1038,24 @@ func loss(w: &mut Tensor<f32, [2, 3]>, b: &mut Tensor<f32, [3]>, scale: f32) -> 
 func main() -> i32 {
     mut w: Tensor<f32, [2, 3]> = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
     mut b: Tensor<f32, [3]> = [1.0, 0.0, -1.0]
-    val l = loss(&mut w, &mut b, 0.5f32)
-    l.backward()
+    val (_, _, _) = grad(loss(&w, &b, 0.5f32))
     return 0
 }
 "#;
 
-/// `order: 2` adds each parameter's Hessian to the bundle, shaped like the parameter twice
-/// over, and one Hessian-vector product per parameter taking the primal's parameters and a
+/// `order: 2` returns a second struct of each parameter's Hessian, shaped like the parameter
+/// twice over, and adds one Hessian-vector product per parameter taking the primal's parameters and a
 /// direction shaped like that parameter.
 #[test]
 fn order_two_adds_a_hessian_shaped_twice_like_each_parameter() {
     let program = lower(SECOND_ORDER_LOSS);
-    let bundle = item_struct(&program, "GradsOf_loss");
-    let fields: Vec<_> = bundle
-        .fields
-        .iter()
-        .map(|field| (field.name.as_str(), field.ty.clone()))
-        .collect();
     assert_eq!(
-        fields,
-        vec![
-            ("w", tensor(&[2, 3])),
-            ("b", tensor(&[3])),
-            ("w__hessian", tensor(&[2, 3, 2, 3])),
-            ("b__hessian", tensor(&[3, 3])),
-        ]
+        struct_fields(&program, "loss::Grad"),
+        [("w", tensor(&[2, 3])), ("b", tensor(&[3]))]
+    );
+    assert_eq!(
+        struct_fields(&program, "loss::Hessian"),
+        [("w", tensor(&[2, 3, 2, 3])), ("b", tensor(&[3, 3]))]
     );
     let primal = item_function(&program, "loss");
     for (name, direction) in [
@@ -1208,43 +1072,6 @@ fn order_two_adds_a_hessian_shaped_twice_like_each_parameter() {
         assert_eq!(taken, params, "{name}");
         assert_eq!(hvp.return_type, direction, "{name}");
     }
-}
-
-/// The gradient write empties the Hessian slot, so each argument's Hessian is written after
-/// its gradient.
-#[test]
-fn an_order_two_backward_writes_the_hessian_after_the_gradient() {
-    let program = lower(SECOND_ORDER_LOSS);
-    let body = &item_function(&program, "main").body;
-    let writes: Vec<String> = body
-        .iter()
-        .filter_map(|stmt| {
-            let HirStmt::Expr(expr) = stmt else {
-                return None;
-            };
-            let HirExprKind::Call { callee, args } = &expr.kind else {
-                return None;
-            };
-            let (HirExprKind::FieldAccess { field, .. }, [derivative]) =
-                (&callee.kind, args.as_slice())
-            else {
-                return None;
-            };
-            let HirExprKind::FieldAccess { field: from, .. } = &derivative.kind else {
-                return None;
-            };
-            Some(format!("{field}({from})"))
-        })
-        .collect();
-    assert_eq!(
-        writes,
-        [
-            "__set_grad(w)",
-            "__set_hessian(w__hessian)",
-            "__set_grad(b)",
-            "__set_hessian(b__hessian)"
-        ]
-    );
 }
 
 /// A second derivative differentiates the first derivative's own body, whose forward replay
@@ -1268,7 +1095,7 @@ fn a_loop_guarded_by_its_negated_condition_is_a_while() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut step = 0
     loop {
@@ -1295,7 +1122,7 @@ fn a_run_time_slice_is_refused_under_order_two() {
     refusal_at(
         r#"
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in 0..3 {
         val x = w[i, ..]
@@ -1317,7 +1144,7 @@ fn a_struct_passed_by_value_is_lent_to_the_hessian_vector_product() {
 struct Config { scale: f32 }
 
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [2]>, config: Config) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, config: Config) -> Tensor<f32, []> {
     val s = w * w
     return Tensor::scalar(s.sum() * config.scale)
 }
@@ -1368,7 +1195,7 @@ func peak(x: &Tensor<f32, [2]>) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val squares = w * w
     return Tensor::scalar(squares.sum() * peak(w))
 }
@@ -1390,7 +1217,7 @@ fn a_detach_is_replayed_as_a_detach() {
     let program = lower(
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val squares = w * w
     val frozen = squares.detach()
     val mixed = &frozen * w
@@ -1422,7 +1249,7 @@ func bump(x: &mut Tensor<f32, [2]>) -> f32 {
 }
 
 @grad
-func loss(t: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(t: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val squares = t * t
     return Tensor::scalar(squares.sum() * bump(t) * 2.0)
 }
@@ -1449,7 +1276,7 @@ fn a_gpu_call_in_a_grad_body_is_refused_at_the_call() {
         let src = format!(
             "{callee}
 @grad
-func loss(t: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(t: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val d = double(t)
     return Tensor::scalar(d.sum())
 }}
@@ -1479,7 +1306,7 @@ fn a_gpu_function_marked_no_grad_is_called_as_a_constant() {
     let program = lower(&format!(
         "@no_grad{GPU_CALLEE}
 @grad
-func loss(t: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(t: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val d = double(t)
     val s = t * d
     return Tensor::scalar(s.sum())

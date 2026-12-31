@@ -37,11 +37,11 @@ fn gpu_is_refused_with_arguments_beside_grad_and_on_a_method() {
             "takes only `fallback: true` or `fallback: false`",
         ),
         (
-            "@grad\n@gpu(fallback: true)\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
+            "@grad\n@gpu(fallback: true)\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
             "cannot share a function with `@grad`",
         ),
         (
-            "@grad\n@gpu\nfunc loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
+            "@grad\n@gpu\nfunc loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {\n    Tensor::scalar(w.sum())\n}\n",
             "cannot share a function with `@grad`",
         ),
         (

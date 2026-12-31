@@ -13,6 +13,44 @@ means.
 
 ---
 
+## [6.10.0] - 2026-12-31
+
+### Added
+
+- `grad(...)` around a call to a `@grad` function returns the loss and its gradient:
+  `val (loss, g) = grad(squared_error(&w, &b))`. The gradient of one parameter has that parameter's type.
+  Several parameters give a struct with a field for each, `g.w` and `g.b`.
+- The struct has a name a signature can use: `squared_error::Grad`, `Model::loss::Grad` for a method,
+  `loss::Grad<3>` for an instance of a generic function.
+- A `@grad` function may return an `f32` or `f64`, and may differentiate number parameters. It may take
+  its parameters by `&` or by value.
+- `@grad(order: 2)` returns the Hessian as a third element: `val (loss, g, h) = grad(f(&w))`.
+- `grad` works wherever an expression does: in a condition, as an argument, in a closure or in generic
+  code. Gradients are ordinary values, so micro-batches accumulate with `acc += grad(loss(&w, &x)).1`.
+- A closure that captures values can be bound to a `val` and passed to a `@grad` function, and a `@grad`
+  method may take a function parameter.
+
+### Changed
+
+- **Breaking:** without `wrt:`, a `@grad` function also differentiates its number parameters. List the
+  parameters in `wrt:` to leave a rate or a scale out.
+- **Breaking:** a `@grad` function takes no `&mut` parameter and no `&mut self`. Pass what it
+  differentiates with `&`.
+
+### Removed
+
+- **Breaking:** `.backward()`, `.grad()`, `.zero_grad()` and `.hessian()`. Each is an error that says what
+  to write instead. `val l = loss(&mut w)`, `l.backward()` and `w.grad()` become
+  `val (l, g) = grad(loss(&w))`, and there is nothing to clear between steps.
+
+### Fixed
+
+- A `move` closure owning a string, a `Vec` or a tensor was freed twice when it was written as the argument
+  of a `@grad` call.
+- Passing a closure that borrows a struct or a string to a `@grad` function failed with an LLVM error.
+
+---
+
 ## [6.9.1] - 2026-12-26
 
 ### Added

@@ -10,7 +10,7 @@ func horner(c: &Tensor<f32, [3]>, x: f32, i: i32) -> f32 {
 
 // The squared error of the quadratic `c` against y = 1 + 2x - x^2 at four points.
 @grad
-func fit(c: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func fit(c: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val xs: Tensor<f32, [4]> = [-1.0, 0.0, 1.0, 2.0]
     val ys: Tensor<f32, [4]> = [-2.0, 1.0, 2.0, 1.0]
     mut total = 0.0f32
@@ -24,11 +24,10 @@ func fit(c: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 func main() -> i32 {
     mut c: Tensor<f32, [3]> = [0.0, 0.0, 0.0]
     mut steps = 0
-    mut loss = fit(&mut c).sum()
+    mut loss = fit(&c).sum()
     while loss > 0.0001 {
-        val l = fit(&mut c)
-        l.backward()
-        c -= c.grad() * 0.02
+        val (l, g) = grad(fit(&c))
+        c -= &g * 0.02
         loss = l.sum()
         steps = steps + 1
     }

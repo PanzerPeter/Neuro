@@ -394,6 +394,8 @@ pub(super) struct Tape {
     /// The borrow of each `wrt:` field, in the order `linearize` was given them: the value
     /// whose adjoint is that field's gradient.
     pub(super) fields: Vec<Leaf>,
+    /// The value read from each differentiated parameter that borrows a number.
+    pub(super) numbers: HashMap<String, String>,
 }
 
 /// Every lowered function, method and lifted closure of the program by name: what a call
@@ -649,6 +651,28 @@ pub(super) fn linearize<'f>(
             .max()
             .unwrap_or(0),
     };
+    // A borrowed number is read once, ahead of the body, and that value is what is
+    // differentiated: a read through the borrow is otherwise a constant.
+    let mut numbers = HashMap::new();
+    for param in &primal.params {
+        let HirType::Reference { inner, .. } = &param.ty else {
+            continue;
+        };
+        if !differentiated.contains(&param.name.as_str()) || !is_scalar(inner) {
+            continue;
+        }
+        let read = HirExprKind::Variable(param.name.clone());
+        let kind = HirExprKind::Deref {
+            operand: Box::new(HirExpr::new(read, param.ty.clone(), param.span)),
+        };
+        let value = HirExpr::new(kind, (**inner).clone(), param.span);
+        let leaf = linearizer.push(inner, param.span, Op::Constant(value));
+        if let Some(name) = leaf.var_name() {
+            let _ = linearizer.active.insert(name.to_string());
+            let _ = numbers.insert(param.name.clone(), name.to_string());
+        }
+        let _ = linearizer.params.insert(param.name.clone(), leaf);
+    }
     for field in fields {
         let borrow = linearizer.borrow_of(field.place.clone());
         // Active by name only: the entry itself stays inactive, so the reverse sweep leaves
@@ -674,6 +698,7 @@ pub(super) fn linearize<'f>(
         active: linearizer.active,
         loss,
         fields: linearizer.wrt.into_iter().map(|(_, copy)| copy).collect(),
+        numbers,
     })
 }
 

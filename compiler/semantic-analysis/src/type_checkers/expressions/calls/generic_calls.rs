@@ -261,10 +261,15 @@ impl TypeChecker {
         args: &[ast_types::Expr],
         span: shared_types::Span,
     ) -> Type {
-        let sig = match self.generic_funcs.get(func_name) {
+        let mut sig = match self.generic_funcs.get(func_name) {
             Some(s) => s.clone(),
             None => return Type::Unknown,
         };
+        if self.is_differentiated_call(span)
+            && let Some(result) = self.grad_results.get(func_name)
+        {
+            sig.ret = result.clone();
+        }
         self.check_generic_call_with(func_name, &sig, type_args, args, None, span)
     }
 

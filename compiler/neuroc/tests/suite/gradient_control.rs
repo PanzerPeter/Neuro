@@ -5,8 +5,7 @@
 //! The gradients here are analytic, so each program pins its result in its exit code;
 //! `grad_differential` checks the first-order fences against finite differences of the
 //! function with the fenced values frozen.
-use crate::compile_harness::{CompileTest, exit_code, stdout_of};
-use std::process::Command;
+use crate::compile_harness::{CompileTest, stdout_of};
 
 fn run(test: &CompileTest, name: &str, source: &str) -> i32 {
     test.compile_and_run(name, source)
@@ -37,7 +36,7 @@ func weight(x: Tensor<f32, [3]>) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val doubled = w * 2.0
     val z = doubled.detach()
     val h = halved(w)
@@ -49,11 +48,9 @@ func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
-    val l = loss(&mut w)
-    l.backward()
+    val (_, g) = grad(loss(&w))
     // (z + h) k with z = 2w, h = w / 2 and k = max(w) = 3: 7.5 w. Through the fences it
     // would be 4.5 w k + |w|^2 at the maximum, nothing like it.
-    val g = w.grad()
     return (g[0] * 2.0 + g[2] * 2.0) as i32
 }
 "#,
@@ -76,7 +73,7 @@ func peak(x: &Tensor<f32, [2]>) -> f32 {
 // z w^2 with z = w^2 frozen: the gradient is 2 z w and the Hessian 2 z, both on the
 // diagonal. A fence that only held at first order would give 6 w^2.
 @grad(order: 2)
-func detached(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func detached(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val squared = w * w
     val z = squared.detach()
     val cubic = &z * w * w
@@ -85,7 +82,7 @@ func detached(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 
 // m |w|^2 with m = max(w) a constant: gradient 2 m w, Hessian 2 m I.
 @grad(order: 2)
-func scaled(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func scaled(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val m = peak(w)
     val squares = w * w
     Tensor::scalar(squares.sum() * m)
@@ -93,58 +90,18 @@ func scaled(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val a = detached(&mut w)
-    a.backward()
-    val g = w.grad()
-    val h: &Tensor<f32, [2, 2]> = w.hessian()
+    val (_, g, h) = grad(detached(&w))
     assert(g[0] == 2.0f32 && g[1] == 16.0f32)
     assert(h[0, 0] == 2.0f32 && h[1, 1] == 8.0f32 && h[0, 1] == 0.0f32)
 
     mut v: Tensor<f32, [2]> = [1.0, 3.0]
-    val b = scaled(&mut v)
-    b.backward()
-    val k = v.hessian()
-    assert(v.grad()[1] == 18.0f32)
+    val (_, gv, k) = grad(scaled(&v))
+    assert(gv[1] == 18.0f32)
     return (k[0, 0] + k[1, 1] + k[0, 1]) as i32
 }
 "#,
     );
     assert_eq!(exit, 12);
-}
-
-#[test]
-fn a_detach_moves_the_tensor_and_empties_its_gradient_slot() {
-    let test = CompileTest::new();
-    let path = test.write_source(
-        "detach_slot.nr",
-        r#"
-@grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    val squares = w * w
-    Tensor::scalar(squares.sum())
-}
-
-func main() -> i32 {
-    mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w)
-    l.backward()
-    assert(w.grad()[1] == 4.0f32)
-    val d = w.detach()
-    assert(d[1] == 2.0f32)
-    val g = d.grad()
-    return g[0] as i32
-}
-"#,
-    );
-    let exe = test.compile(&path).expect("compile failed");
-    let output = Command::new(exe).output().expect("run executable");
-    assert_ne!(
-        exit_code(output.status),
-        Some(0),
-        "the detached slot was not empty"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("empty gradient slot"), "{stderr}");
 }
 
 #[test]
@@ -174,7 +131,7 @@ fn a_borrowed_tensor_is_detached_by_a_copy() {
         "detach_borrowed.nr",
         r#"
 @grad
-func fenced(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func fenced(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val y = w * w.detach()
     Tensor::scalar(y.sum())
 }
@@ -185,9 +142,7 @@ func fence(t: &Tensor<f32, [2]>) -> Tensor<f32, [2]> {
 
 func main() -> i32 {
     mut v: Tensor<f32, [2]> = [3.0, 5.0]
-    val n = fenced(&mut v)
-    n.backward()
-    val g = v.grad()
+    val (_, g) = grad(fenced(&v))
     val d = (&v).detach()
     return (g[0] * 10.0 + g[1] + fence(&v)[0] + d[1] + v[0]) as i32
 }
@@ -234,15 +189,15 @@ func bump(x: &mut Tensor<f32, [2]>) -> f32 {
 }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    val k = bump(w)
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut t = w.clone()
+    val k = bump(&mut t)
     Tensor::scalar(w.sum() * k)
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w)
-    l.backward()
+    val (_, _) = grad(loss(&w))
     return 0
 }
 "#,
@@ -287,27 +242,22 @@ func pick(v: f32, w: f32) -> f32 {
 }
 
 @grad
-func f(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func f(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val folded = x.reduce(0.0, add)
     Tensor::scalar(folded + x.map(bucket).sum() + x.zip(x, pick).sum() + x.sum())
 }
 
 @grad(order: 2)
-func g(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func g(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar((x * x).sum() * x.reduce(0.0, add))
 }
 
 func main() -> i32 {
     mut x: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = f(&mut x)
-    l.backward()
-    val d = x.grad()
+    val (l, d) = grad(f(&x))
     println("{l.item()} {d[0]} {d[1]}")
     mut y: Tensor<f32, [2]> = [1.0, 2.0]
-    val m = g(&mut y)
-    m.backward()
-    val e = y.grad()
-    val h = y.hessian()
+    val (m, e, h) = grad(g(&y))
     println("{m.item()} {e[0]} {e[1]} {h[0, 0]} {h[0, 1]} {h[1, 1]}")
     0
 }
@@ -328,7 +278,7 @@ func main() -> i32 {
 fn regression_a_loop_condition_that_writes_lost_the_write() {
     let source = r#"
 @grad
-func after(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func after(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut i: i32 = 0
     mut y = x * 1.0
     loop {
@@ -340,7 +290,7 @@ func after(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 @grad
-func overwritten(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func overwritten(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut n: i32 = 0
     mut i: i32 = 0
     mut y = x * 1.0
@@ -354,7 +304,7 @@ func overwritten(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 @grad
-func written(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func written(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut i: i32 = 0
     mut y = x * 1.0
     loop {
@@ -366,7 +316,7 @@ func written(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 @grad
-func declared(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func declared(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val a: f32 = 10.0
     mut i: i32 = 0
     mut y = x * 1.0
@@ -380,7 +330,7 @@ func declared(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 @grad
-func tensor(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func tensor(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut n: i32 = 0
     mut y = x * 1.0
     mut w = x * 1.0
@@ -412,10 +362,10 @@ func total(x: &Tensor<f32, [2]>) -> f32 {
 }
 
 @grad
-func nested(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(total(x)) }
+func nested(x: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(total(x)) }
 
 @grad(order: 2)
-func twice(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func twice(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut n: i32 = 0
     mut i: i32 = 0
     mut y = x * 1.0
@@ -437,27 +387,20 @@ func main() -> i32 {
     mut e: Tensor<f32, [2]> = [1.0, 2.0]
     mut g: Tensor<f32, [2]> = [1.0, 2.0]
     mut h: Tensor<f32, [2]> = [1.0, 2.0]
-    val la = after(&mut a)
-    la.backward()
-    println("{la.item()} {a.grad()[0]} {a.grad()[1]}")
-    val lb = overwritten(&mut b)
-    lb.backward()
-    println("{lb.item()} {b.grad()[0]} {b.grad()[1]}")
-    val lc = written(&mut c)
-    lc.backward()
-    println("{lc.item()} {c.grad()[0]} {c.grad()[1]}")
-    val ld = declared(&mut d)
-    ld.backward()
-    println("{ld.item()} {d.grad()[0]} {d.grad()[1]}")
-    val le = tensor(&mut e)
-    le.backward()
-    println("{le.item()} {e.grad()[0]} {e.grad()[1]}")
-    val lg = nested(&mut g)
-    lg.backward()
-    println("{lg.item()} {g.grad()[0]} {g.grad()[1]}")
-    val lh = twice(&mut h)
-    lh.backward()
-    println("{lh.item()} {h.grad()[1]} {h.hessian()[0, 0]} {h.hessian()[0, 1]}")
+    val (la, ga) = grad(after(&a))
+    println("{la.item()} {ga[0]} {ga[1]}")
+    val (lb, gb) = grad(overwritten(&b))
+    println("{lb.item()} {gb[0]} {gb[1]}")
+    val (lc, gc) = grad(written(&c))
+    println("{lc.item()} {gc[0]} {gc[1]}")
+    val (ld, gd) = grad(declared(&d))
+    println("{ld.item()} {gd[0]} {gd[1]}")
+    val (le, ge) = grad(tensor(&e))
+    println("{le.item()} {ge[0]} {ge[1]}")
+    val (lg, gg) = grad(nested(&g))
+    println("{lg.item()} {gg[0]} {gg[1]}")
+    val (lh, gh, hh) = grad(twice(&h))
+    println("{lh.item()} {gh[1]} {hh[0, 0]} {hh[0, 1]}")
     0
 }
 "#;

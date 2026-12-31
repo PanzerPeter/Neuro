@@ -59,7 +59,7 @@ struct Controller {
 
 impl Controller {
     @grad(wrt: [self.gains])
-    func discomfort(&mut self, steady: &Steady, night: &Night) -> Tensor<f32, []> {
+    func discomfort(&self, steady: &Steady, night: &Night) -> Tensor<f32, []> {
         mut total = 0.0f32
         for room in &self.rooms {
             total = total + day(&self.gains, room, steady) + day(&self.gains, room, night)
@@ -79,11 +79,10 @@ func main() -> i32 {
     mut first = 0.0f32
     mut last = 0.0f32
     for step in 0..60 {
-        val l = controller.discomfort(&steady, &night)
-        l.backward()
+        val (l, g) = grad(controller.discomfort(&steady, &night))
         last = l.item()
         if step == 0 { first = last }
-        controller.gains -= controller.gains.grad() * 0.01
+        controller.gains -= &g * 0.01
     }
     println("discomfort {first:.2} -> {last:.2}")
     println("reaction {controller.gains[0]:.2}, base power {controller.gains[1]:.2}")

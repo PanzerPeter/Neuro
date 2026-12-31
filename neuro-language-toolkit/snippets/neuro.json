@@ -183,6 +183,13 @@
       "import ${1:module}::{${0:Name}}"
     ]
   },
+  "grad": {
+    "prefix": "grad",
+    "description": "Run a `@grad` function and its derivative",
+    "body": [
+      "val (${1:loss}, ${2:g}) = grad(${3:call})"
+    ]
+  },
   "println": {
     "prefix": "println",
     "description": "Print a line, with `{expr}` interpolation",

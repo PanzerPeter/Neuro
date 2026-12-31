@@ -41,7 +41,7 @@ export struct Model {
 
 impl Model {
     @grad(wrt: [self.layer.w, self.layer.b])
-    func loss(&mut self) -> Tensor<f32, []> {
+    func loss(&self) -> Tensor<f32, []> {
         val batch = Batch::samples()
         val error = self.layer.forward(&batch.x) - &batch.y
         Tensor::scalar(Linear::mean_square(&error))
@@ -52,10 +52,9 @@ func main() -> i32 {
     mut model = Model { layer: Linear { w: [[0.0], [0.0]], b: [0.0] }, steps: 0 }
     mut loss = model.loss().item()
     while loss > 0.0001 {
-        val l = model.loss()
-        l.backward()
-        model.layer.w -= model.layer.w.grad() * 0.5
-        model.layer.b -= model.layer.b.grad() * 0.5
+        val (l, g) = grad(model.loss())
+        model.layer.w -= &g.w * 0.5
+        model.layer.b -= &g.b * 0.5
         loss = l.item()
         model.steps = model.steps + 1
     }

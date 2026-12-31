@@ -869,6 +869,13 @@ fn collect_stmt(stmt: &Stmt, fv: &mut FreeVars) {
 }
 
 /// A block's statements, in a scope of their own.
+/// Whether `body` reads `name` where nothing in it binds that name.
+pub(crate) fn reads_free(body: &[Stmt], name: &str) -> bool {
+    let mut walk = FreeVars::default();
+    collect_block(body, &mut walk);
+    walk.reads.iter().any(|read| read == name)
+}
+
 fn collect_block(stmts: &[Stmt], fv: &mut FreeVars) {
     fv.scoped(|fv| {
         for stmt in stmts {

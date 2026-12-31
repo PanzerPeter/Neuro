@@ -60,6 +60,9 @@ impl Lowerer {
                     self.bind_annotation_extents(&name.name, annotation, &final_ty, *span);
                 }
                 self.define(name.name.clone(), final_ty.clone());
+                if let (Some(value), false) = (&init, *mutable) {
+                    self.note_closure_binding(&name.name, value);
+                }
                 if let Some(annotation) = ty {
                     let depth = self.scopes.len();
                     self.written_bindings
@@ -452,6 +455,19 @@ impl Lowerer {
         let lowered = self.lower_stmt_list(stmts);
         self.pop_scope();
         lowered
+    }
+
+    /// Lower `stmt` onto the end of its block, `out`, with what its expressions declare
+    /// ahead of it.
+    pub(crate) fn lower_stmt_into(
+        &mut self,
+        stmt: &Stmt,
+        out: &mut Vec<HirStmt>,
+    ) -> Result<(), LoweringError> {
+        self.in_extent_statement(out, |lo, out| {
+            out.push(lo.lower_stmt(stmt)?);
+            Ok(())
+        })
     }
 
     /// Lower a flat statement list with no scope management of its own.

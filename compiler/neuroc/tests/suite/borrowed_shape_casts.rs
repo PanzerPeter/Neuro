@@ -109,7 +109,7 @@ func main() -> i32 {
 fn a_gradient_flows_back_through_a_borrowed_transpose() {
     let source = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     val c: Tensor<f32, [2, 2]> = [[1.0, 2.0], [3.0, 4.0]]
     val y = w.t() * c
     Tensor::scalar(y.sum())
@@ -117,9 +117,7 @@ func loss(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2, 2]> = [[1.0, 1.0], [1.0, 1.0]]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (_, g) = grad(loss(&w))
     println("{g[0, 0]} {g[0, 1]} {g[1, 0]} {g[1, 1]}")
     return 0
 }

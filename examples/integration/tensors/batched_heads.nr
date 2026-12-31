@@ -32,7 +32,7 @@ func mix<S, L, D>(weights: &Tensor<f32, [..S, L, L]>, values: &Tensor<f32, [..S,
 // A projection of shape [4, 4] is applied to both heads at once: the rank-2 right operand
 // repeats across the head axis, so its gradient sums both heads' contributions.
 @grad(wrt: [projection])
-func readout(projection: &mut Tensor<f32, [4, 4]>, mixed: &Tensor<f32, [2, 3, 4]>) -> Tensor<f32, []> {
+func readout(projection: &Tensor<f32, [4, 4]>, mixed: &Tensor<f32, [2, 3, 4]>) -> Tensor<f32, []> {
     val out = mixed @ projection
     Tensor::scalar(out.sum())
 }
@@ -73,9 +73,7 @@ func main() -> i32 {
     println("mixed head 1 row 2: [{mixed[1, 2, 0]}, {mixed[1, 2, 1]}, {mixed[1, 2, 2]}, {mixed[1, 2, 3]}]")
 
     mut projection = Tensor::<f32, [4, 4]>::identity()
-    val total = readout(&mut projection, &mixed)
-    total.backward()
-    val gradient = projection.grad()
+    val (total, gradient) = grad(readout(&projection, &mixed))
     println("readout {total.item()}, gradient row 0 sums both heads: {gradient[0, 0]}")
     gradient.sum() as i32
 }

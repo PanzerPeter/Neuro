@@ -39,7 +39,7 @@ func forward(w: &Tensor<f32, [2]>, layers: &[Layer], x: &Tensor<f32, [4]>) -> Te
 
 // The mean squared error, capped by an early `return` for a model that has blown up.
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [2]>, layers: &[Layer], y: &Tensor<f32, [4]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, layers: &[Layer], y: &Tensor<f32, [4]>) -> Tensor<f32, []> {
     val x: Tensor<f32, [4]> = [-1.0, 0.0, 1.0, 2.0]
     val error = forward(w, layers, &x) - y
     val mean = (&error * &error).mean()
@@ -51,10 +51,9 @@ func train(layers: &[Layer], y: &Tensor<f32, [4]>) -> i32 {
     mut w: Tensor<f32, [2]> = [0.4, 2.0]
     mut steps = 0
     loop {
-        val l = loss(&mut w, layers, y)
+        val (l, g) = grad(loss(&w, layers, y))
         if l.item() < 0.001 { break }
-        l.backward()
-        w -= w.grad() * 0.005
+        w -= &g * 0.005
         steps += 1
     }
     println("{steps} steps: w = [{w[0]:.2}, {w[1]:.2}]")

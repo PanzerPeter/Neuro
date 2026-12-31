@@ -1,14 +1,14 @@
 //! Reverse-mode differentiation of a `@grad` function over its lowered HIR.
 //!
-//! `@grad func f` lowers to `f` itself plus two generated items: a `GradsOf_f` struct
-//! holding one owned gradient per differentiated parameter, typed exactly as that
-//! parameter's tensor, and a pure sibling
+//! `@grad func f` lowers to `f` itself and a pure sibling
 //!
 //! ```text
-//! __f__rev(<f's parameters>) -> (Tensor<f32, []>, GradsOf_f)
+//! __f__rev(<f's parameters>) -> (<f's result>, <gradient>)
 //! ```
 //!
-//! returning the loss and the bundle. The derivative is produced here, at compile time,
+//! returning the loss and its gradient: the tangent of the one differentiated parameter, or
+//! the struct `f::Grad` with a field per parameter ([`types`]). `grad(f(args))` is a call of
+//! `__f__rev` ([`calls`]). The derivative is produced here, at compile time,
 //! as ordinary HIR: nothing is recorded while the program runs, and every backend emits
 //! `__f__rev` like any other function. The shapes are still in the types at this level,
 //! which is the reason the transform lives here rather than over LLVM IR.
@@ -26,43 +26,43 @@
 //! executes there, because the reverse pass follows exactly that path. This is the
 //! language's rule, not an accident of the implementation.
 //!
-//! A `@grad` method is derived the same way, keyed `Type__method`: `GradsOf_Type__method`
-//! and a method `__method__rev` in the same `impl`, taking the receiver as the primal
-//! does. The tape reads the receiver's fields as constants, except the tensors a `wrt:`
+//! A `@grad` method is derived the same way, keyed `Type__method`: a method `__method__rev`
+//! in the same `impl`, taking the receiver as the primal does. The tape reads the receiver's fields as constants, except the tensors a `wrt:`
 //! path names (`self.encoder.w`, `self.heads[1]`): each is borrowed once at the top of the
-//! derivative and that borrow is differentiated like a parameter, its gradient going in the
-//! bundle field `self__encoder__w`.
+//! derivative and that borrow is differentiated like a parameter, its gradient named after
+//! the path's last segment (`w`, `heads_1`).
 //!
 //! A call through a function value is chained or inlined like any other call, so its
 //! target must be known here. A function-typed parameter of the `@grad` function itself has no target of
-//! its own: the function is derived once per distinct set of targets its `.backward()`
+//! its own: the function is derived once per distinct set of targets its `grad`
 //! call sites pass ([`Specialization`]), and never on its own.
 //!
 //! `@grad(order: 2)` also yields each differentiated parameter's Hessian, shaped `S ++ S`
-//! for a parameter of shape `S`, in the bundle field `<param>__hessian`. It is the same
+//! for a parameter of shape `S`, last in the returned triple. It is the same
 //! transform applied twice: the first derivative's body, extended to return
 //! `<gradient, v>` for a direction parameter `v`, is itself linearized and swept, giving
 //! `__f__hvp__<param>`, the Hessian-vector product `H v`. `__f__rev` runs it once per unit
 //! direction, one row at a time ([`hessian_vector_product`], [`assemble_hessian`]).
 //!
-//! Without `wrt:` every tensor parameter is differentiated; with it, what it lists ([`Wrt`]).
-//! The checker has already required each differentiated parameter to be a `&mut` tensor,
-//! each path to end in a tensor, and the loss to be rank-0 `f32`.
+//! Without `wrt:` every float scalar and float tensor parameter is differentiated; with it,
+//! what it lists ([`Wrt`]).
 
-mod backward;
 mod callee;
+mod calls;
 mod emit;
 mod names;
 mod rules;
 mod sweep;
 mod tape;
+mod types;
 
+pub(crate) use calls::{GRAD_BUILTIN, KnownTarget};
 use std::collections::{HashMap, HashSet};
 
-use ast_types::{Attribute, BinaryOp, Expr};
+use ast_types::{Attribute, BinaryOp, Expr, Parameter};
 use neuro_hir::{
-    HirCapture, HirExpr, HirExprKind, HirField, HirFieldInit, HirFunction, HirItem, HirMethod,
-    HirParam, HirPlace, HirStmt, HirStruct, HirTarget, HirTensorAxis, HirType,
+    HirCapture, HirExpr, HirExprKind, HirFieldInit, HirFunction, HirItem, HirMethod, HirParam,
+    HirPlace, HirStmt, HirTarget, HirTensorAxis, HirType,
 };
 use shared_types::{Literal, Span};
 
@@ -73,6 +73,9 @@ use sweep::Sweep;
 use tape::{Functions, Leaf, Rerun};
 
 pub(crate) use callee::Calls;
+pub(crate) use types::{
+    grad_takes_functions, gradient_result, methods_with_gradient_struct, with_gradient_structs,
+};
 
 /// The attribute asking for a derivative.
 const GRAD_ATTRIBUTE: &str = "grad";
@@ -83,9 +86,7 @@ const NO_GRAD_ATTRIBUTE: &str = "no_grad";
 /// The attribute rerunning a function's body in the reverse pass instead of keeping records.
 const CHECKPOINT_ATTRIBUTE: &str = "checkpoint";
 
-/// The generated names. Duplicated in `semantic-analysis`, which rejects a program whose
-/// own declarations would collide with them.
-const BUNDLE_PREFIX: &str = "GradsOf_";
+/// A generated derivative's name. No declared name contains `__`.
 const REVERSE_PREFIX: &str = "__";
 const REVERSE_SUFFIX: &str = "__rev";
 
@@ -100,18 +101,17 @@ pub(crate) const METHOD_SEPARATOR: &str = "__";
 /// The `@grad` argument selecting what is differentiated.
 const WRT_LABEL: &str = "wrt";
 
-/// The `@grad` argument selecting how many derivatives `.backward()` fills, and the one
+/// The `@grad` argument selecting how many derivatives `grad` returns, and the one
 /// value of it above the default that the checker accepts.
 const ORDER_LABEL: &str = "order";
 const SECOND_ORDER: i128 = 2;
 
-/// Ends the bundle field holding a parameter's second derivative, `<param>__hessian`. No
-/// parameter name contains `__`, so it cannot clash with a gradient's field.
-const HESSIAN_SUFFIX: &str = "__hessian";
-
 /// Joins a derivative's key to a parameter in the name of that parameter's Hessian-vector
 /// product, `__<key>__hvp__<param>`.
 const HVP_INFIX: &str = "__hvp__";
+
+/// The private tensor method that moves a derivative to its receiver's device.
+const HOME_METHOD: &str = "__derivative_home";
 
 /// The direction a Hessian-vector product multiplies the Hessian by.
 const DIRECTION: &str = "__ad_direction";
@@ -119,21 +119,17 @@ const DIRECTION: &str = "__ad_direction";
 /// The receiver, the root of every `wrt:` field path.
 const RECEIVER: &str = "self";
 
-/// Joins the steps of a field path into its gradient's bundle field name, `self__w__1`.
-/// No declared name contains it, so the name cannot clash with a parameter's.
-const PATH_SEPARATOR: &str = "__";
-
 /// Every lowered struct's fields in declaration order, by name: what a field path walks.
 pub(crate) type StructFields = HashMap<String, Vec<(String, HirType)>>;
 
-/// A `@grad` function's parameter names in order, and what it differentiates. A
-/// `.backward()` reads the gradient bundle's fields by these names.
+/// What a `@grad` function differentiates and what `grad` of a call to it returns.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GradParams {
+    /// Every parameter's name, in declaration order.
     pub(crate) names: Vec<String>,
     pub(crate) wrt: Wrt,
-    /// Whether `.backward()` also fills each differentiated parameter's `.hessian()`.
-    pub(crate) hessian: bool,
+    /// `(result, gradient)`, and the Hessian last under `order: 2`.
+    pub(crate) result: HirType,
     /// Whether the function is `@checkpoint` as well.
     pub(crate) checkpoint: bool,
 }
@@ -161,42 +157,42 @@ impl Marks {
 }
 
 impl GradParams {
-    /// What the `@grad` attribute among `attributes` asks of a function whose parameters
-    /// are named `names`. The checker has refused every `order:` but 1 and 2.
-    pub(crate) fn of(names: Vec<String>, attributes: &[Attribute]) -> Result<Self, LoweringError> {
-        let hessian = attributes
-            .iter()
-            .filter(|attr| attr.name.name == GRAD_ATTRIBUTE)
-            .flat_map(|attr| &attr.named)
-            .any(|arg| {
-                arg.label.name == ORDER_LABEL
-                    && matches!(
-                        arg.value,
-                        Expr::Literal(Literal::Integer(SECOND_ORDER, _), _)
-                    )
-            });
+    /// What the `@grad` among `attributes` asks of a function taking `params`, whose `grad`
+    /// returns `result`.
+    pub(crate) fn of(
+        params: &[Parameter],
+        attributes: &[Attribute],
+        result: HirType,
+    ) -> Result<Self, LoweringError> {
         Ok(Self {
-            names,
-            wrt: Wrt::of(attributes)?,
-            hessian,
+            names: params.iter().map(|param| param.name.name.clone()).collect(),
+            wrt: Wrt::of(params, attributes)?,
+            result,
             checkpoint: attributes
                 .iter()
                 .any(|attr| attr.name.name == CHECKPOINT_ATTRIBUTE),
         })
     }
+
+    /// The parts of what `grad` returns: the loss, the gradient and the Hessian, if any.
+    fn parts(&self) -> &[HirType] {
+        match &self.result {
+            HirType::Tuple(parts) => parts,
+            _ => &[],
+        }
+    }
+
+    fn hessian(&self) -> Option<&HirType> {
+        self.parts().get(2)
+    }
 }
 
-/// What a `@grad` function differentiates.
+/// What a `@grad` function differentiates: parameters by name, and the tensors its `wrt:`
+/// reaches from the receiver.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Wrt {
-    /// No `wrt:`: every mutably borrowed tensor parameter. The checker requires every
-    /// tensor parameter to be one.
-    Tensors,
-    /// A `wrt:` list: parameters by name, and tensors reached from the receiver.
-    Listed {
-        params: Vec<String>,
-        fields: Vec<FieldPath>,
-    },
+pub(crate) struct Wrt {
+    params: Vec<String>,
+    fields: Vec<FieldPath>,
 }
 
 /// A path from the receiver to a tensor, one step per field or array position.
@@ -211,43 +207,25 @@ pub(crate) enum PathStep {
 impl Wrt {
     /// The selection a `@grad` attribute among `attributes` makes. The checker has refused
     /// every `wrt:` entry that is not a parameter name or a field path rooted at `self`.
-    pub(crate) fn of(attributes: &[Attribute]) -> Result<Self, LoweringError> {
-        let list = attributes
-            .iter()
-            .filter(|attr| attr.name.name == GRAD_ATTRIBUTE)
-            .flat_map(|attr| &attr.named)
-            .find(|arg| arg.label.name == WRT_LABEL);
-        let Some(list) = list else {
-            return Ok(Wrt::Tensors);
+    fn of(params: &[Parameter], attributes: &[Attribute]) -> Result<Self, LoweringError> {
+        let fields = match types::grad_argument(attributes, WRT_LABEL) {
+            Some(Expr::ArrayLiteral { elements, .. }) => elements
+                .iter()
+                .filter(|entry| !matches!(entry, Expr::Identifier(name) if name.name != RECEIVER))
+                .map(|entry| field_path(entry).ok_or_else(unchecked_wrt))
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(unchecked_wrt()),
+            None => Vec::new(),
         };
-        let Expr::ArrayLiteral { elements, .. } = &list.value else {
-            return Err(unchecked_wrt());
-        };
-        let (mut params, mut fields) = (Vec::new(), Vec::new());
-        for entry in elements {
-            match entry {
-                Expr::Identifier(ident) if ident.name != RECEIVER => {
-                    params.push(ident.name.clone())
-                }
-                _ => fields.push(field_path(entry).ok_or_else(unchecked_wrt)?),
-            }
-        }
-        Ok(Wrt::Listed { params, fields })
+        let params = types::differentiated(params, attributes)
+            .into_iter()
+            .map(|param| param.name.name.clone())
+            .collect();
+        Ok(Wrt { params, fields })
     }
 
-    /// Whether the parameter `name`, of type `ty`, is differentiated.
-    pub(crate) fn selects(&self, name: &str, ty: &HirType) -> bool {
-        match self {
-            Wrt::Tensors => is_differentiated(ty),
-            Wrt::Listed { params, .. } => params.iter().any(|param| param == name),
-        }
-    }
-
-    pub(crate) fn fields(&self) -> &[FieldPath] {
-        match self {
-            Wrt::Tensors => &[],
-            Wrt::Listed { fields, .. } => fields,
-        }
+    fn selects(&self, name: &str) -> bool {
+        self.params.iter().any(|param| param == name)
     }
 }
 
@@ -278,21 +256,25 @@ fn field_path(entry: &Expr) -> Option<FieldPath> {
     }
 }
 
-/// The bundle field a field path's gradient goes in.
-pub(crate) fn field_key(path: &[PathStep]) -> String {
-    let mut key = RECEIVER.to_string();
-    for step in path {
-        key.push_str(PATH_SEPARATOR);
-        match step {
-            PathStep::Field(name) => key.push_str(name),
-            PathStep::Element(position) => key.push_str(&position.to_string()),
-        }
-    }
-    key
+/// What a field path's gradient is named: the path's last field, followed by the array
+/// positions read from it, `w` for `self.layer.w` and `heads_1` for `self.heads[1]`.
+fn field_key(path: &[PathStep]) -> String {
+    let field = path
+        .iter()
+        .rposition(|step| matches!(step, PathStep::Field(_)))
+        .unwrap_or(0);
+    let steps: Vec<String> = path[field.min(path.len())..]
+        .iter()
+        .map(|step| match step {
+            PathStep::Field(name) => name.clone(),
+            PathStep::Element(position) => position.to_string(),
+        })
+        .collect();
+    steps.join("_")
 }
 
 /// The place `path` names below `root`, typed step by step from the struct layouts.
-pub(crate) fn field_place(
+fn field_place(
     root: HirExpr,
     path: &[PathStep],
     structs: &StructFields,
@@ -343,38 +325,17 @@ pub(crate) fn is_grad(attributes: &[Attribute]) -> bool {
         .any(|attr| attr.name.name == GRAD_ATTRIBUTE)
 }
 
+/// Whether `name` is a derivative [`reverse_name`] named.
+fn is_reverse_name(name: &str) -> bool {
+    name.starts_with(REVERSE_PREFIX) && name.ends_with(REVERSE_SUFFIX)
+}
+
 /// The generated derivative of the lowered function `function`.
 pub(crate) fn reverse_name(function: &str) -> String {
     format!("{REVERSE_PREFIX}{function}{REVERSE_SUFFIX}")
 }
 
-/// The generated struct holding `function`'s gradients, one field per differentiated
-/// parameter, named like that parameter.
-pub(crate) fn bundle_name(function: &str) -> String {
-    format!("{BUNDLE_PREFIX}{function}")
-}
-
-/// The bundle field holding the second derivative of the parameter `param`.
-pub(crate) fn hessian_field(param: &str) -> String {
-    format!("{param}{HESSIAN_SUFFIX}")
-}
-
-/// The type of the second derivative of a tensor of type `ty`: its shape twice over, the
-/// derivative of every element along every element. The axes carry no names, since each
-/// would appear twice.
-pub(crate) fn hessian_type(ty: &HirType) -> Option<HirType> {
-    let (element, mut extents) = emit::tensor_parts(ty)?;
-    extents.extend_from_within(..);
-    Some(emit::tensor_type(element, &extents))
-}
-
-/// Whether a parameter of type `ty` is differentiated: a mutably borrowed tensor.
-fn is_differentiated(ty: &HirType) -> bool {
-    matches!(ty, HirType::Reference { inner, mutable: true } if matches!(**inner, HirType::Tensor { .. }))
-}
-
-/// A tensor a method's `wrt:` reaches through its receiver: the bundle field its gradient
-/// goes in, its path, and the place the derivative reads it at.
+/// A tensor a method's `wrt:` reaches through its receiver: the name of its gradient, its path, and the place the derivative reads it at.
 pub(super) struct WrtField {
     pub(super) name: String,
     pub(super) path: FieldPath,
@@ -382,12 +343,12 @@ pub(super) struct WrtField {
 }
 
 /// A `@grad` function taking function-typed parameters, derived for the targets one
-/// `.backward()` call site passes them.
+/// `grad` call site passes them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Specialization {
     /// The lowered `@grad` function.
     pub(crate) function: String,
-    /// What the derivative is named after: `GradsOf_<key>` and `__<key>__rev`.
+    /// What the derivative is named after, `__<key>__rev`.
     pub(crate) key: String,
     /// Each function-typed parameter, by name, with its target.
     pub(crate) targets: Vec<(String, Target)>,
@@ -402,8 +363,8 @@ pub(crate) struct Target {
     pub(crate) captures: Vec<HirCapture>,
 }
 
-/// Build `GradsOf_f` and `__f__rev` for each `@grad` function named in `grads`, and one
-/// pair per entry of `specializations`, out of the fully lowered `items`. It runs once
+/// Build `__f__rev` for each `@grad` function named in `grads`, and one
+/// per entry of `specializations`, out of the fully lowered `items`. It runs once
 /// every function is lowered, generic instances and closures included, because a `@grad`
 /// body may call any of them. A function taking a function-typed parameter is derived
 /// only through its specializations. `marks` says what a call to a marked function is to a
@@ -424,15 +385,11 @@ pub(crate) fn derive_reverses(
                 detail: format!("`@grad` function '{name}' was never lowered"),
             })
     };
-    let mut derived = Vec::with_capacity((grads.len() + specializations.len()) * 2);
+    let mut derived = Vec::with_capacity(grads.len() + specializations.len());
     for name in grads {
         let primal = primal(name)?;
         // Only a call site knows what a function-typed parameter calls.
-        if primal
-            .params
-            .iter()
-            .any(|param| matches!(param.ty, HirType::Function { .. }))
-        {
+        if takes_function(&primal.params) {
             continue;
         }
         derived.extend(derive_reverse(
@@ -446,36 +403,12 @@ pub(crate) fn derive_reverses(
         )?);
     }
     for specialization in specializations {
-        let primal = primal(&specialization.function)?;
-        let mut bound = HashMap::with_capacity(specialization.targets.len());
-        let mut extra = Vec::new();
-        for (param, target) in &specialization.targets {
-            let Some(declared) = primal.params.iter().find(|p| p.name == *param) else {
-                return Err(LoweringError::Malformed {
-                    detail: format!("'{}' has no parameter '{param}'", primal.name),
-                });
-            };
-            let mut captures = Vec::with_capacity(target.captures.len());
-            for capture in &target.captures {
-                let name = format!("{CAPTURE_PREFIX}{}", extra.len());
-                let leaf = Leaf::Var {
-                    name: name.clone(),
-                    ty: capture.ty.clone(),
-                };
-                captures.push((capture.name.clone(), leaf));
-                extra.push(HirParam {
-                    name,
-                    ty: capture.ty.clone(),
-                    span: primal.span,
-                });
-            }
-            let leaf = Leaf::Function {
-                target: target.name.clone(),
-                captures,
-                ty: declared.ty.clone(),
-            };
-            let _ = bound.insert(param.clone(), leaf);
+        if functions.function(&specialization.function).is_none() {
+            // A method's, which `derive_method_reverses` derives beside the method.
+            continue;
         }
+        let primal = primal(&specialization.function)?;
+        let (bound, extra) = bind_targets(primal, specialization)?;
         derived.extend(derive_reverse(
             primal,
             &specialization.key,
@@ -491,6 +424,50 @@ pub(crate) fn derive_reverses(
     Ok(derived)
 }
 
+/// What `specialization` binds the function-typed parameters of `primal` to, and the
+/// parameters the derivative takes for the captures its targets read.
+fn bind_targets(
+    primal: &HirFunction,
+    specialization: &Specialization,
+) -> Result<(HashMap<String, Leaf>, Vec<HirParam>), LoweringError> {
+    let mut bound = HashMap::with_capacity(specialization.targets.len());
+    let mut extra = Vec::new();
+    for (param, target) in &specialization.targets {
+        let Some(declared) = primal.params.iter().find(|p| p.name == *param) else {
+            return Err(LoweringError::Malformed {
+                detail: format!("'{}' has no parameter '{param}'", primal.name),
+            });
+        };
+        let mut captures = Vec::with_capacity(target.captures.len());
+        for capture in &target.captures {
+            let name = format!("{CAPTURE_PREFIX}{}", extra.len());
+            let leaf = Leaf::Var {
+                name: name.clone(),
+                ty: capture.ty.clone(),
+            };
+            captures.push((capture.name.clone(), leaf));
+            extra.push(HirParam {
+                name,
+                ty: capture.ty.clone(),
+                span: primal.span,
+            });
+        }
+        let leaf = Leaf::Function {
+            target: target.name.clone(),
+            captures,
+            ty: declared.ty.clone(),
+        };
+        let _ = bound.insert(param.clone(), leaf);
+    }
+    Ok((bound, extra))
+}
+
+fn takes_function(params: &[HirParam]) -> bool {
+    params
+        .iter()
+        .any(|param| matches!(param.ty, HirType::Function { .. }))
+}
+
 fn grad_of<'g>(
     grad_params: &'g HashMap<String, GradParams>,
     key: &str,
@@ -502,13 +479,14 @@ fn grad_of<'g>(
         })
 }
 
-/// Give each `@grad` method in `methods`, named as (type, method), a `GradsOf_T__m`
-/// struct and a derivative method `__m__rev` in the `impl` that declares it. The
-/// derivative is a method so that it takes the receiver exactly as the primal does, and
-/// every backend dispatches it like any other method of the type.
+/// Give each `@grad` method in `methods`, named as (type, method), a derivative method
+/// `__m__rev` in the `impl` that declares it, or one per entry of `specializations` when it
+/// takes a function value. The derivative is a method so that it takes the receiver exactly
+/// as the primal does, and every backend dispatches it like any other method of the type.
 pub(crate) fn derive_method_reverses(
     items: &mut Vec<HirItem>,
     methods: &[(String, String)],
+    specializations: &[Specialization],
     grad_params: &HashMap<String, GradParams>,
     structs: &StructFields,
     marks: &Marks,
@@ -536,66 +514,67 @@ pub(crate) fn derive_method_reverses(
                 target: HirTarget::Host,
                 span: method.span,
             };
-            let key = format!("{type_name}{METHOD_SEPARATOR}{method_name}");
+            let key = method_key(type_name, method_name);
             let grad = grad_of(grad_params, &key)?;
-            let wrt = &grad.wrt;
             let receiver = HirExpr::new(
                 HirExprKind::Variable(RECEIVER.to_string()),
                 HirType::Struct(type_name.clone()),
                 method.span,
             );
-            let mut fields = Vec::with_capacity(wrt.fields().len());
-            for path in wrt.fields() {
+            let mut fields = Vec::with_capacity(grad.wrt.fields.len());
+            for path in &grad.wrt.fields {
                 fields.push(WrtField {
                     name: field_key(path),
                     path: path.clone(),
                     place: field_place(receiver.clone(), path, structs, method.span)?,
                 });
             }
-            let generated = derive_reverse(
-                &primal,
-                &key,
-                &functions,
-                &HashMap::new(),
-                Vec::new(),
-                grad,
-                &fields,
-            )?;
-            let Ok([bundle, reverse]) = <[HirItem; 2]>::try_from(generated) else {
-                return Err(LoweringError::Malformed {
-                    detail: format!(
-                        "the derivative of '{type_name}.{method_name}' is not one bundle and one function"
+            let mut derive = |key: &str, bound: &HashMap<String, Leaf>, extra: Vec<HirParam>| {
+                let items = derive_reverse(&primal, key, &functions, bound, extra, grad, &fields)?;
+                let Ok([HirItem::Function(reverse)]) = <[HirItem; 1]>::try_from(items) else {
+                    return Err(LoweringError::Malformed {
+                        detail: format!("the derivative of '{}' is not one function", primal.name),
+                    });
+                };
+                let reverse = HirMethod {
+                    name: reverse_name(
+                        key.strip_prefix(type_name.as_str())
+                            .and_then(|rest| rest.strip_prefix(METHOD_SEPARATOR))
+                            .unwrap_or(key),
                     ),
-                });
+                    self_param: method.self_param.clone(),
+                    params: reverse.params,
+                    return_type: reverse.return_type,
+                    body: reverse.body,
+                    span: reverse.span,
+                };
+                derived.push((index, reverse));
+                Ok(())
             };
-            let HirItem::Function(reverse) = reverse else {
-                return Err(LoweringError::Malformed {
-                    detail: format!(
-                        "the derivative of '{type_name}.{method_name}' is not a function"
-                    ),
-                });
-            };
-            let reverse = HirMethod {
-                name: reverse_name(method_name),
-                self_param: method.self_param.clone(),
-                params: reverse.params,
-                return_type: reverse.return_type,
-                body: reverse.body,
-                span: reverse.span,
-            };
-            derived.push((index, bundle, reverse));
+            // Only a call site knows what a function-typed parameter calls.
+            if takes_function(&primal.params) {
+                for specialization in specializations.iter().filter(|s| s.function == key) {
+                    let (bound, extra) = bind_targets(&primal, specialization)?;
+                    derive(&specialization.key, &bound, extra)?;
+                }
+            } else {
+                derive(&key, &HashMap::new(), Vec::new())?;
+            }
         }
         generated = callee::derive_callees(&functions)?;
         *calls = functions.calls.into_inner();
     }
     items.extend(generated);
-    for (index, bundle, reverse) in derived {
+    for (index, reverse) in derived {
         if let Some(HirItem::Impl(block)) = items.get_mut(index) {
             block.methods.push(reverse);
         }
-        items.push(bundle);
     }
     Ok(())
+}
+
+fn method_key(type_name: &str, method: &str) -> String {
+    format!("{type_name}{METHOD_SEPARATOR}{method}")
 }
 
 /// The inherent `impl` of `type_name` declaring `method_name`, by position in `items`.
@@ -624,20 +603,19 @@ struct Derivative {
     em: Emitter,
     /// The loss, held where the reverse sweep cannot overwrite it.
     loss: Leaf,
-    loss_ty: HirType,
     gradients: Vec<Gradient>,
     /// Where the first element read at a position known only at run time is, whose adjoint
     /// is an element store no tape can read back.
     run_time_read: Option<Span>,
 }
 
-/// One gradient a derivative takes: the bundle field it goes in, the value holding it,
-/// its tensor type, and where the differentiated value was named.
+/// One gradient a derivative takes: its name, the value holding it, its type, the
+/// differentiated value, and where that was named.
 struct Gradient {
     field: String,
     value: Leaf,
+    of: HirExpr,
     ty: HirType,
-    span: Span,
 }
 
 /// The first derivative of `primal`: its forward replay and reverse sweep, and each
@@ -655,7 +633,7 @@ fn differentiate(
     let differentiated: Vec<_> = primal
         .params
         .iter()
-        .filter(|param| wrt.selects(&param.name, &param.ty))
+        .filter(|param| wrt.selects(&param.name))
         .collect();
     let names: Vec<&str> = differentiated
         .iter()
@@ -663,25 +641,22 @@ fn differentiate(
         .collect();
     let tape = tape::linearize(primal, &names, functions, bound, fields, rerun)?;
 
-    let Leaf::Var { ty: loss_ty, .. } = &tape.loss else {
-        return Err(LoweringError::Malformed {
-            detail: format!("`@grad` function '{}' returns a constant", primal.name),
-        });
-    };
     let mut em = Emitter::new(primal.span);
     let mut sweep = Sweep::new(functions, &primal.name, split, &tape.active);
-    // A borrowed loss (a field read as the result) is copied, since the bundle returns it
-    // owned.
-    let borrowed = matches!(loss_ty, HirType::Reference { .. });
-    let loss_ty = loss_ty.referent();
+    let loss_ty = primal.return_type.referent();
 
-    // Each gradient as (bundle field, the tape value it is the adjoint of, its tensor type,
-    // where it was named).
-    let mut targets: Vec<(&str, &str, HirType, Span)> = differentiated
+    // Each gradient as (name, the tape value it is the adjoint of, the differentiated value).
+    let mut targets: Vec<(&str, &str, HirExpr)> = differentiated
         .iter()
         .map(|param| {
             let name = param.name.as_str();
-            (name, name, param.ty.referent().clone(), param.span)
+            let read = HirExprKind::Variable(name.to_string());
+            let value = tape.numbers.get(name).map_or(name, String::as_str);
+            (
+                name,
+                value,
+                HirExpr::new(read, param.ty.clone(), param.span),
+            )
         })
         .collect();
     for (field, borrow) in fields.iter().zip(&tape.fields) {
@@ -690,22 +665,21 @@ fn differentiate(
                 detail: format!("the `wrt:` field '{}' was not borrowed", field.name),
             });
         };
-        targets.push((
-            &field.name,
-            borrow,
-            field.place.ty.clone(),
-            field.place.span,
-        ));
+        targets.push((&field.name, borrow, field.place.clone()));
     }
 
     let (reverse, gradients) = em.nested(|em| {
         let mut adjoints = Adjoints::default();
         let one = em.float(1.0, emit::element_type(loss_ty));
-        let seed = em.literal(&[one], loss_ty);
+        let seed = match loss_ty {
+            HirType::Tensor { .. } => em.literal(&[one], loss_ty),
+            _ => one,
+        };
         adjoints.add(&tape.loss, seed);
         sweep.reverse(em, &tape.nodes, &mut adjoints)?;
         let mut gradients = Vec::with_capacity(targets.len());
-        for (field, target, ty, span) in targets {
+        for (field, target, of) in targets {
+            let ty = of.ty.referent().clone();
             let value = match adjoints.materialize(em, target, &ty)? {
                 Some(gradient) => gradient,
                 None => em.zeros(&Leaf::Var {
@@ -717,34 +691,36 @@ fn differentiate(
                 field: field.to_string(),
                 value,
                 ty,
-                span,
+                of,
             });
         }
         Ok(gradients)
     })?;
     sweep.forward(&mut em, &tape.nodes)?;
-    let loss = if borrowed {
-        em.snapshot(&tape.loss)?
-    } else {
-        tape.loss.clone()
+    // A borrowed loss (a field read as the result) is copied, since it is returned owned.
+    let loss = match &tape.loss {
+        Leaf::Var {
+            ty: HirType::Tensor { .. },
+            ..
+        } => tape.loss.clone(),
+        loss => em.snapshot(loss)?,
     };
     em.finish(&sweep, reverse);
     Ok(Derivative {
         em,
         loss,
-        loss_ty: loss_ty.clone(),
         gradients,
         run_time_read: tape::run_time_read(&tape.nodes),
     })
 }
 
-/// Build `GradsOf_<key>` and `__<key>__rev` for the lowered `@grad` function `primal`,
-/// where `key` is the name its generated items are derived from: the function's own name,
-/// a specialization's key, or `Type__method` for a method. `bound` gives function-typed
-/// parameters their targets, and `extra` are the parameters the derivative takes after
-/// `primal`'s, for the captures those targets read. `grad` says what is differentiated and
-/// whether second derivatives are taken, and `fields` are the receiver's tensors it picks.
-/// Second derivatives add one `__<key>__hvp__<param>` per differentiated parameter.
+/// Build `__<key>__rev` for the lowered `@grad` function `primal`, where `key` is the name
+/// its generated items are derived from: the function's own name, a specialization's key, or
+/// `Type__method` for a method. `bound` gives function-typed parameters their targets, and
+/// `extra` are the parameters the derivative takes after `primal`'s, for the captures those
+/// targets read. `grad` says what is differentiated and what the derivative returns, and
+/// `fields` are the receiver's tensors it picks. Second derivatives add one
+/// `__<key>__hvp__<param>` per differentiated parameter, after the derivative.
 fn derive_reverse(
     primal: &HirFunction,
     key: &str,
@@ -758,17 +734,17 @@ fn derive_reverse(
     // crossing a call is something no tape reads.
     // ponytail: `@checkpoint` saves no memory under `order: 2`, since the second pass would have
     // to read a stack by position; a node for that read is the upgrade.
-    let rerun = match (grad.hessian, grad.checkpoint) {
+    let rerun = match (grad.hessian().is_some(), grad.checkpoint) {
         (true, _) => Rerun::Nothing,
         (false, true) => Rerun::Loops,
         (false, false) => Rerun::Inlined,
     };
-    let split = grad.hessian;
+    let split = grad.hessian().is_some();
     let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, split, rerun)?;
     let span = primal.span;
     let mut hessians = Vec::new();
     let mut generated = Vec::new();
-    if grad.hessian {
+    if split {
         if !fields.is_empty() {
             return Err(LoweringError::Malformed {
                 detail: format!(
@@ -788,54 +764,38 @@ fn derive_reverse(
         let second = Functions::of(&callable, functions.marks, functions.calls.take());
         for gradient in &derivative.gradients {
             let hvp = hessian_vector_product(primal, key, &second, &derivative, gradient, &extra)?;
-            hessians.push((hessian_field(&gradient.field), gradient.ty.clone(), hvp));
+            hessians.push(hvp);
         }
         generated.extend(callee::derive_callees(&second)?);
         functions.calls.replace(second.calls.into_inner());
     }
 
-    let bundle_name = bundle_name(key);
-    let mut bundle_fields = Vec::with_capacity(derivative.gradients.len() + hessians.len());
-    let mut inits = Vec::with_capacity(bundle_fields.capacity());
-    let mut field = |name: String, value: &Leaf, ty: HirType, span: Span| {
-        inits.push(HirFieldInit {
-            name: name.clone(),
-            value: Box::new(emit::operand_owned(value, span)),
-            span,
-        });
-        bundle_fields.push(HirField { name, ty, span });
-    };
-    for gradient in &derivative.gradients {
-        field(
-            gradient.field.clone(),
-            &gradient.value,
-            gradient.ty.clone(),
-            gradient.span,
-        );
-    }
-    for (name, ty, hvp) in &hessians {
-        let hessian = assemble_hessian(&mut derivative.em, primal, hvp, ty)?;
-        field(name.clone(), &hessian, hessian.ty().clone(), span);
+    let gradients: Vec<_> = derivative
+        .gradients
+        .iter()
+        .map(|gradient| (gradient, gradient.value.clone()))
+        .collect();
+    let mut second = Vec::with_capacity(hessians.len());
+    for (gradient, hvp) in derivative.gradients.iter().zip(&hessians) {
+        let hessian = assemble_hessian(&mut derivative.em, primal, hvp, &gradient.ty)?;
+        second.push((gradient, hessian));
     }
 
     let mut params = primal.params.clone();
     params.extend(extra);
-    let bundle_ty = HirType::Struct(bundle_name.clone());
-    let result_ty = HirType::Tuple(vec![derivative.loss_ty.clone(), bundle_ty.clone()]);
-    let bundle = HirExpr::new(
-        HirExprKind::StructLiteral {
-            name: bundle_name.clone(),
-            fields: inits,
-            base: None,
-        },
-        bundle_ty,
-        span,
-    );
+    let [_, gradient_ty, rest @ ..] = grad.parts() else {
+        return Err(LoweringError::Malformed {
+            detail: format!("`grad` of '{}' returns no gradient", primal.name),
+        });
+    };
+    let mut elements = vec![
+        emit::operand_owned(&derivative.loss, span),
+        gathered(gradient_ty, &gradients, span),
+    ];
+    elements.extend(rest.iter().map(|ty| gathered(ty, &second, span)));
     let result = HirExpr::new(
-        HirExprKind::TupleLiteral {
-            elements: vec![emit::operand_owned(&derivative.loss, span), bundle],
-        },
-        result_ty.clone(),
+        HirExprKind::TupleLiteral { elements },
+        grad.result.clone(),
         span,
     );
     let mut body = derivative.em.stmts;
@@ -844,30 +804,63 @@ fn derive_reverse(
         span,
     });
 
-    let mut items = vec![
-        HirItem::Struct(HirStruct {
-            name: bundle_name.clone(),
-            written_name: bundle_name,
-            fields: bundle_fields,
-            span,
-        }),
-        HirItem::Function(HirFunction {
-            result_extents: Vec::new(),
-            name: reverse_name(key),
-            params,
-            return_type: result_ty,
-            body,
-            target: HirTarget::Host,
-            span,
-        }),
-    ];
-    items.extend(
-        hessians
-            .into_iter()
-            .map(|(_, _, hvp)| HirItem::Function(hvp)),
-    );
+    let mut items = vec![HirItem::Function(HirFunction {
+        result_extents: Vec::new(),
+        name: reverse_name(key),
+        params,
+        return_type: grad.result.clone(),
+        body,
+        target: HirTarget::Host,
+        span,
+    })];
+    items.extend(hessians.into_iter().map(HirItem::Function));
     items.extend(generated);
     Ok(items)
+}
+
+/// `derivatives` as `grad` returns them: the struct `ty` with one field each, or the one
+/// there is. A tensor goes to the device of the value it is the derivative of.
+fn gathered(ty: &HirType, derivatives: &[(&Gradient, Leaf)], span: Span) -> HirExpr {
+    let placed = |gradient: &Gradient, value: &Leaf| {
+        let value = emit::operand_owned(value, span);
+        if !matches!(value.ty, HirType::Tensor { .. }) {
+            return value;
+        }
+        let ty = value.ty.clone();
+        let callee = HirExprKind::FieldAccess {
+            object: Box::new(gradient.of.clone()),
+            field: HOME_METHOD.to_string(),
+        };
+        let call = HirExprKind::Call {
+            callee: Box::new(HirExpr::new(callee, ty.clone(), span)),
+            args: vec![value],
+        };
+        HirExpr::new(call, ty, span)
+    };
+    if let (HirType::Struct(name), false) = (ty, derivatives.is_empty()) {
+        let fields = derivatives
+            .iter()
+            .map(|(gradient, value)| HirFieldInit {
+                name: gradient.field.clone(),
+                value: Box::new(placed(gradient, value)),
+                span: gradient.of.span,
+            })
+            .collect();
+        let literal = HirExprKind::StructLiteral {
+            name: name.clone(),
+            fields,
+            base: None,
+        };
+        return HirExpr::new(literal, ty.clone(), span);
+    }
+    match derivatives {
+        [(gradient, value), ..] => placed(gradient, value),
+        [] => HirExpr::new(
+            HirExprKind::TupleLiteral { elements: vec![] },
+            HirType::Void,
+            span,
+        ),
+    }
 }
 
 /// `__<key>__hvp__<param>`: the product of `gradient`'s parameter's Hessian with a
@@ -890,14 +883,12 @@ fn hessian_vector_product(
         return Err(run_time_read(&primal.name, span));
     }
     let span = primal.span;
-    let Some((element, _)) = emit::tensor_parts(&gradient.ty) else {
-        return Err(LoweringError::Malformed {
-            detail: format!("the gradient of '{}' is not a tensor", gradient.field),
-        });
-    };
-    let direction_ty = HirType::Reference {
-        inner: Box::new(gradient.ty.clone()),
-        mutable: false,
+    let direction_ty = match &gradient.ty {
+        tensor @ HirType::Tensor { .. } => HirType::Reference {
+            inner: Box::new(tensor.clone()),
+            mutable: false,
+        },
+        scalar => scalar.clone(),
     };
     let direction = Leaf::Var {
         name: DIRECTION.to_string(),
@@ -905,9 +896,11 @@ fn hessian_vector_product(
     };
     let mut em = derivative.em.clone();
     let product = em.binary(BinaryOp::Multiply, &gradient.value, &direction)?;
-    let total = em.sum_all(&product);
-    let loss_ty = emit::tensor_type(element, &[]);
-    let projected = em.literal(&[total], &loss_ty);
+    let projected = match &gradient.ty {
+        HirType::Tensor { .. } => em.sum_all(&product),
+        _ => product,
+    };
+    let loss_ty = emit::element_type(&gradient.ty).clone();
     let mut body = em.stmts;
     body.push(HirStmt::Return {
         value: Some(emit::operand_owned(&projected, span)),
@@ -953,7 +946,7 @@ fn hessian_vector_product(
         target: HirTarget::Host,
         span,
     };
-    let wrt = Wrt::Listed {
+    let wrt = Wrt {
         params: vec![gradient.field.clone()],
         fields: Vec::new(),
     };
@@ -997,7 +990,7 @@ fn run_time_read(function: &str, span: Span) -> LoweringError {
     }
 }
 
-/// Emit into `em` the Hessian of a parameter of tensor type `ty`, one row per element:
+/// Emit into `em` the Hessian of a parameter of type `ty`, one row per element:
 /// row `i` is `hvp` along the `i`-th unit direction. The rows are written into an `[n, n]`
 /// tensor, which is then re-described at `S ++ S`.
 // ponytail: n Hessian-vector products, each a full second sweep, so the Hessian costs n
@@ -1010,17 +1003,6 @@ fn assemble_hessian(
     ty: &HirType,
 ) -> Result<Leaf, LoweringError> {
     let span = em.span();
-    let (Some((element, extents)), Some(hessian_ty)) = (emit::tensor_parts(ty), hessian_type(ty))
-    else {
-        return Err(LoweringError::Malformed {
-            detail: format!("the Hessian of a non-tensor in '{}'", primal.name),
-        });
-    };
-    let element = element.clone();
-    let count = extents.iter().product::<usize>();
-    let flat_ty = emit::tensor_type(&element, &[count]);
-    let square_ty = emit::tensor_type(&element, &[count, count]);
-
     // Each parameter as the derivative holds it: the primal's own, then the extra ones.
     let mut args = Vec::with_capacity(hvp.params.len());
     for param in &hvp.params[..hvp.params.len().saturating_sub(1)] {
@@ -1035,6 +1017,25 @@ fn assemble_hessian(
         },
         span,
     );
+    // A number's second derivative is the one product along `1`.
+    let Some((element, extents)) = emit::tensor_parts(ty) else {
+        args.push(emit::operand(&em.float(1.0, ty), span));
+        let value = em.fresh();
+        let call = HirExprKind::Call {
+            callee: Box::new(callee),
+            args,
+        };
+        em.declare(value.clone(), HirExpr::new(call, ty.clone(), span));
+        return Ok(Leaf::Var {
+            name: value,
+            ty: ty.clone(),
+        });
+    };
+    let element = element.clone();
+    let hessian_ty = emit::tensor_type(&element, &[extents.as_slice(), &extents].concat());
+    let count = extents.iter().product::<usize>();
+    let flat_ty = emit::tensor_type(&element, &[count]);
+    let square_ty = emit::tensor_type(&element, &[count, count]);
     let variable = |name: &str, ty: &HirType| {
         HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span)
     };

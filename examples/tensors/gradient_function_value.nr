@@ -16,7 +16,7 @@ func damp(v: f32) -> f32 {
 // the result once, sends x to 0.225 x + 1.35: the twice-applied map is 0.25 x + 1.5,
 // which c = [0.5, 1.0] gives.
 @grad
-func fit(c: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func fit(c: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val a = c[0]
     val b = c[1]
     val xs: Tensor<f32, [4]> = [-2.0, 0.0, 1.0, 3.0]
@@ -32,11 +32,10 @@ func fit(c: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 func main() -> i32 {
     mut c: Tensor<f32, [2]> = [0.4, 0.8]
     mut steps = 0
-    mut loss = fit(&mut c).sum()
+    mut loss = fit(&c).sum()
     while loss > 0.000001 && steps < 2000 {
-        val l = fit(&mut c)
-        l.backward()
-        c -= c.grad() * 0.01
+        val (l, g) = grad(fit(&c))
+        c -= &g * 0.01
         loss = l.sum()
         steps = steps + 1
     }

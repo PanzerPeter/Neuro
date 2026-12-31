@@ -1845,9 +1845,8 @@ pub enum TypeError {
     )]
     GradFormUnsupported { form: String, span: Span },
 
-    /// An `order:` naming no derivative the language has an accessor for. `.grad()` reads
-    /// the first and `.hessian()` the second; a third would need an `S ++ S ++ S` buffer
-    /// nothing reads yet.
+    /// An `order:` naming no derivative the language has. A third would need an `S ++ S ++ S`
+    /// buffer nothing reads yet.
     #[error(
         "`@grad` asks for {found}, a derivative order the language does not have; write `order: 1` or `order: 2`"
     )]
@@ -1878,21 +1877,17 @@ pub enum TypeError {
         span: Span,
     },
 
-    #[error(
-        "`@grad` function '{function}' generates '{generated}', which the program already declares; rename one of them"
-    )]
-    GradGeneratedNameTaken {
-        function: String,
-        generated: String,
+    /// A `grad(...)` that wraps no direct call to a `@grad` function: the call is what it needs.
+    #[error("`grad` {problem}")]
+    GradCall { problem: String, span: Span },
+
+    /// A method of the gradient slots tensors had before gradients were values.
+    #[error("a tensor has no `.{method}()`: {remedy}")]
+    SlotMethodRemoved {
+        method: String,
+        remedy: String,
         span: Span,
     },
-
-    /// A `.backward()` the materialization layer cannot pair with the `@grad` call that
-    /// produced its receiver. The pairing is what ends that call's `&mut` borrows and
-    /// what tells the compiler which derivative to run, so without it there is nothing to
-    /// run.
-    #[error("`.backward()` {problem}")]
-    BackwardUnavailable { problem: String, span: Span },
 
     /// A method call whose named arguments do not bind to the method its receiver's type
     /// selects. The message names the naming rule the call breaks.
@@ -2192,8 +2187,8 @@ impl TypeError {
             | Self::TestForm { span, .. }
             | Self::TrackCallerForm { span, .. }
             | Self::GradSignature { span, .. }
-            | Self::GradGeneratedNameTaken { span, .. }
-            | Self::BackwardUnavailable { span, .. }
+            | Self::GradCall { span, .. }
+            | Self::SlotMethodRemoved { span, .. }
             | Self::UnknownEnumVariant { span, .. }
             | Self::EnumVariantFormMismatch { span, .. }
             | Self::EnumVariantArityMismatch { span, .. }

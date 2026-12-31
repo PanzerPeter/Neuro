@@ -54,16 +54,15 @@ func grown(x: f32, w: f32, n: i32) -> f32 {
 }
 
 @grad
-func loss(p: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {
+func loss(p: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {
     Tensor::scalar(grown(p[0], p[1], n))
 }
 
 func main() -> i32 {
     for n in 0..10 {
         mut p: Tensor<f32, [2]> = [1.5, 1.1]
-        val l = loss(&mut p, n)
-        l.backward()
-        println("| {l.sum()} {p.grad()[0]} {p.grad()[1]}")
+        val (l, g) = grad(loss(&p, n))
+        println("| {l.sum()} {g[0]} {g[1]}")
     }
     0
 }
@@ -134,7 +133,7 @@ func {name}<S>(w: &Tensor<f32, [..S]>, n: i32) -> Tensor<f32, [..S]> {{
 }}
 
 @grad
-func {name}Loss(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
+func {name}Loss(w: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
     Tensor::scalar({name}(w, n).sum())
 }}
 "
@@ -142,9 +141,8 @@ func {name}Loss(w: &mut Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {{
         calls.push_str(&format!(
             "    for round in 0..3 {{
         mut w: Tensor<f32, [2]> = [2.0, 3.0]
-        val l = {name}Loss(&mut w, 4)
-        l.backward()
-        if round == 2 {{ println(\"{name} {{l.sum()}} {{w.grad()[0]}} {{w.grad()[1]}}\") }}
+        val (l, g) = grad({name}Loss(&w, 4))
+        if round == 2 {{ println(\"{name} {{l.sum()}} {{g[0]}} {{g[1]}}\") }}
     }}
 "
         ));
@@ -239,7 +237,7 @@ struct Net { export one: Layer, two: Layer }
 impl Net {
     MARK
     @grad(wrt: [self.one.w, x])
-    func loss(&mut self, x: &mut Tensor<f32, [2, 2]>, n: i32) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [2, 2]>, n: i32) -> Tensor<f32, []> {
         mut h = self.one.run(x, n)
         for i in 0..3 {
             h = (self.one.run(&h, n) + self.two.forward(&h, n)) * 0.5
@@ -260,10 +258,9 @@ func main() -> i32 {
             two: Layer { w: [[0.5, 0.4], [0.3, 0.6]], gain: 0.9f32 },
         }
         mut x: Tensor<f32, [2, 2]> = [[1.0, 0.5], [0.25, 2.0]]
-        val l = net.loss(&mut x, n)
-        l.backward()
-        val g = net.one.w.grad()
-        println("|{l.sum()} {x.grad()[0, 0]} {x.grad()[0, 1]} {x.grad()[1, 1]} {g[0, 0]} {g[1, 0]}")
+        val (l, gx) = grad(net.loss(&x, n))
+        val g = &gx.w
+        println("|{l.sum()} {gx.x[0, 0]} {gx.x[0, 1]} {gx.x[1, 1]} {g[0, 0]} {g[1, 0]}")
     }
     0
 }
@@ -287,16 +284,14 @@ func cubed(x: f32) -> f32 {
 
 @checkpoint
 @grad(order: 2)
-func loss(p: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(p: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(cubed(p[0]) * p[1])
 }
 
 func main() -> i32 {
     mut p: Tensor<f32, [2]> = [2.0, 3.0]
-    val l = loss(&mut p)
-    l.backward()
-    val h = p.hessian()
-    println("{l.sum()} {p.grad()[0]} {p.grad()[1]} {h[0, 0]} {h[0, 1]} {h[1, 1]}")
+    val (l, g, h) = grad(loss(&p))
+    println("{l.sum()} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 1]}")
     0
 }
 "#;
@@ -323,16 +318,15 @@ func walk(w: &Tensor<f32, [64]>, n: i32, m: i32) -> f32 {
 }
 
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [64]>, n: i32, m: i32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [64]>, n: i32, m: i32) -> Tensor<f32, []> {
     Tensor::scalar(walk(w, n, m))
 }
 
 func main() -> i32 {
     for (n, m) in [(400000, 1), (2, 200000), (632, 632)] {
         mut w = Tensor::<f32, [64]>::ones() * 0.9
-        val l = loss(&mut w, n, m)
-        l.backward()
-        if w.grad()[3] < 0.1 { return 1 }
+        val (_, g) = grad(loss(&w, n, m))
+        if g[3] < 0.1 { return 1 }
     }
     match std::fs::read_to_string("/proc/self/status") {
         Ok(status) => println("{status}"),

@@ -565,41 +565,37 @@ fn clamp_gradient_three_ways_and_on_its_bounds() {
             r##"// F1 clamp derivative written three equivalent ways, plus x exactly on a bound (inside, so 1)
 // oracle: w = [-1, 1, 3] -> grad [0, 1, 0], sum 1 each way = 3; w = [0, 2] on the bounds -> [1, 1] = 2; exit 5
 @grad
-func plain(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func plain(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(w.clamp(0.0f32, 2.0f32).sum())
 }
 
 @grad
-func twice(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func twice(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     Tensor::scalar(w.clamp(-10.0f32, 2.0f32).clamp(0.0f32, 10.0f32).sum())
 }
 
 @grad
-func scaled(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func scaled(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val c = w.clamp(0.0f32, 2.0f32) * 2.0f32
     Tensor::scalar(c.sum() * 0.5f32)
 }
 
 @grad
-func edge(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func edge(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(w.clamp(0.0f32, 2.0f32).sum())
 }
 
 func main() -> i32 {
     mut a: Tensor<f32, [3]> = [-1.0, 1.0, 3.0]
-    val la = plain(&mut a)
-    la.backward()
+    val (_, ga) = grad(plain(&a))
     mut b: Tensor<f32, [3]> = [-1.0, 1.0, 3.0]
-    val lb = twice(&mut b)
-    lb.backward()
+    val (_, gb) = grad(twice(&b))
     mut c: Tensor<f32, [3]> = [-1.0, 1.0, 3.0]
-    val lc = scaled(&mut c)
-    lc.backward()
+    val (_, gc) = grad(scaled(&c))
     mut e: Tensor<f32, [2]> = [0.0, 2.0]
-    val le = edge(&mut e)
-    le.backward()
-    println("{a.grad()[0]} {a.grad()[1]} {a.grad()[2]} {b.grad()[1]} {c.grad()[1]} {e.grad()[0]} {e.grad()[1]}")
-    (a.grad().sum() + b.grad().sum() + c.grad().sum() + e.grad().sum()) as i32
+    val (_, ge) = grad(edge(&e))
+    println("{ga[0]} {ga[1]} {ga[2]} {gb[1]} {gc[1]} {ge[0]} {ge[1]}")
+    (ga.sum() + gb.sum() + gc.sum() + ge.sum()) as i32
 }
 "##,
         )],
@@ -1084,7 +1080,7 @@ fn host_math_folded_generic_dynamic_and_derived() {
 func gen<T: Float>(v: T) -> T { v.exp() }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     Tensor::scalar(w.exp().sum())
 }
 
@@ -1101,10 +1097,9 @@ func main() -> i32 {
     if dyn_exp(&h) == s { n += 1 }
     if h.map(|v: f32| v.exp())[0] == s { n += 1 }
     mut w: Tensor<f32, [2]> = [0.500326693f32, 0.0f32]
-    val l = loss(&mut w)
-    l.backward()
-    if w.grad()[0] == s { n += 1 }
-    println("{s} {folded[1]} {w.grad()[0]}")
+    val (_, g) = grad(loss(&w))
+    if g[0] == s { n += 1 }
+    println("{s} {folded[1]} {g[0]}")
     n
 }
 "##,

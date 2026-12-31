@@ -16,7 +16,7 @@ The checker validates types but does not annotate the tree. The one exception is
 - **Internals**:
   - [`symbol_table.rs`](../../../compiler/semantic-analysis/src/symbol_table.rs): the scope stack. Each binding records its type, mutability and move state.
   - [`types.rs`](../../../compiler/semantic-analysis/src/types.rs): the semantic `Type`. The enum is the reference for the current set. A monomorphized generic is a distinct nominal type named after its arguments (for example `Pair<i32, f64>`), which never reaches a backend.
-  - [`type_checkers/`](../../../compiler/semantic-analysis/src/type_checkers/): the checker, split by subject. `expressions/`, `statements/` and `declarations/` hold the dispatch, and the feature modules (`moves`, `grad`, `backward`, `gpu`, `kernel`, `pools`, and so on) hold the rules for one feature each.
+  - [`type_checkers/`](../../../compiler/semantic-analysis/src/type_checkers/): the checker, split by subject. `expressions/`, `statements/` and `declarations/` hold the dispatch, and the feature modules (`moves`, `grad`, `grad_calls`, `gpu`, `kernel`, `pools`, and so on) hold the rules for one feature each.
 
 ## Behavior
 
@@ -68,19 +68,19 @@ val c: i64 = a as i64  // ok
 
 Methods live in the same flat table as free functions, keyed `TypeName__methodName`. The backend recovers a method's receiver type by splitting its symbol on `__`, so a declared name may not contain `__` (pass 0z, `ReservedNameSeparator`). That keeps a user method from colliding with a generated symbol.
 
-### `@grad` signatures and `.backward()`
+### `@grad` signatures and `grad(...)`
 
 A `@grad` function is held to the rules its derivative needs:
 
-- The return type is a rank-0 `Tensor<f32, []>`.
-- Every differentiated parameter is `&mut` over a float element type, with literal extents.
+- It returns `f32` or `f64`, or a rank-0 `Tensor` of one.
+- Every differentiated parameter is a float number or a tensor of floats, by value or by `&`. No parameter may be `&mut`, and a method's receiver is `&self`.
 - The only attribute arguments are `wrt:` and `order:`. `order:` must be the literal 1 or 2, and 2 is refused on a method.
-- Without `wrt:`, every tensor parameter is differentiated. With it, only the parameters it names, and on a method the tensors reached from `self` through exported fields. That path requires `&mut self`.
-- A `@grad` method is an instance method of a non-generic inherent `impl` that borrows its receiver.
+- Without `wrt:`, every float parameter is differentiated. With it, only the parameters it names, and on a method the tensors reached from `self` through exported fields.
+- A `@grad` method is an instance method of a non-generic inherent `impl`.
 
 These rules live in [`type_checkers/grad.rs`](../../../compiler/semantic-analysis/src/type_checkers/grad.rs). Which constructs a `@grad` body may use is not checked here. The derivative transform in [HIR lowering](hir-lowering.md#grad-functions) owns that rule and reports it with a span.
 
-`.backward()` writes gradients into the `&mut` arguments of the `@grad` call its receiver came from, after that call returns. So a `val` bound to such a call holds those borrows until its `.backward()` releases them. The `.backward()` must be on that binding, in the same block, and only once. `.grad()` and `.hessian()` borrow their receiver, and `.zero_grad()` takes it exclusively. The user-facing rules are in the [autodiff reference](../../language-reference/autodiff.md).
+`grad(f(...))` is a builtin that a program's own function named `grad` hides. The wrapped call is checked like any other call, and its type then becomes the pair recorded for `f`: the loss and the gradient, plus the Hessian under `order: 2`. When `f` differentiates several parameters, the gradient is the struct `f::Grad`, which is declared before any signature is resolved, so a signature can name it. The code is in [`type_checkers/grad_calls.rs`](../../../compiler/semantic-analysis/src/type_checkers/grad_calls.rs), and the user-facing rules are in the [autodiff reference](../../language-reference/autodiff.md).
 
 ### `@gpu`, `@kernel` and `@test` signatures
 

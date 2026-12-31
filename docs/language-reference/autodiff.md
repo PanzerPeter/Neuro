@@ -5,8 +5,8 @@ at compile time as ordinary code beside the annotated function. Nothing records 
 program runs, and there is no gradient tape.
 
 ```neuro
-@grad
-func squared_error(w: &mut Tensor<f32, [2, 1]>, b: &mut Tensor<f32, [1]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w, b])
+func squared_error(w: &Tensor<f32, [2, 1]>, b: &Tensor<f32, [1]>, scale: f32) -> Tensor<f32, []> {
     val x: Tensor<f32, [4, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0], [3.0, 1.0]]
     val y: Tensor<f32, [4, 1]> = [[6.0], [3.0], [3.0], [6.0]]
     val prediction = x @ w
@@ -23,79 +23,67 @@ which trains it by gradient descent.
 ## What `@grad` produces
 
 The annotated function compiles as written and stays callable. Beside it the compiler generates a
-derivative with the same parameters. The derivative returns the loss together with a bundle holding
-**one gradient per differentiated parameter**. Each gradient is an owned tensor with the parameter's
-element type and shape. In the example, the gradient for `w` is a `Tensor<f32, [2, 1]>` and the
-gradient for `b` is a `Tensor<f32, [1]>`.
+derivative with the same parameters, which returns the loss together with one gradient per
+differentiated parameter.
 
 The derivative is reverse mode. It evaluates the loss once, then walks the computation backwards
 from the loss, adding each value's contribution wherever that value was used. Shapes matter here: a
 `[1]` bias broadcast down four rows gets its gradient summed over those rows.
 
-## Running the derivative: `.backward()`, `.grad()`, `.zero_grad()`
+## Running the derivative: `grad(...)`
 
-> **Planned change.** `.backward()`, `.grad()`, `.zero_grad()` and the gradient slot are planned to go
-> before the neural network library lands. The planned form is `val (loss, g) = grad(f(args))`, where
-> a gradient is an ordinary value you own. Code written against this section will need that change.
-
-The derivative runs when the loss returned by a `@grad` call is asked for it. `.backward()` runs it
-and moves each gradient into a slot beside the tensor it belongs to. `.grad()` reads that gradient,
-and `.zero_grad()` empties the slot. A training step from
+`grad` takes one call to a `@grad` function, runs its derivative in place of the call, and returns a
+pair: the value the call would have returned, and the gradient. A training step from
 [`examples/integration/training/gradient_loss.nr`](../../examples/integration/training/gradient_loss.nr):
 
 ```neuro
         pool {
-            val loss = squared_error(&mut w, &mut b, 1.0f32)
-            // From the call to this line `w` and `b` stay mutably borrowed, because
-            // this is where their gradients are written.
-            loss.backward()
-            w -= RATE * w.grad()
-            b -= RATE * b.grad()
-            w.zero_grad()
-            b.zero_grad()
+            val (loss, g) = grad(squared_error(&w, &b, 1.0f32))
+            // `g` has a field per parameter, each shaped like it.
+            w -= RATE * &g.w
+            b -= RATE * &g.b
             measured = loss.item()
         }
 ```
 
-The spelling follows tape-based frameworks, but there is no tape. The derivative runs where the call
-ran, on the arguments that call saw. A `@grad` call whose result never meets a `.backward()` runs no
-derivative.
+Calling `squared_error` without `grad` computes the loss alone and runs no derivative code.
 
-- **`.backward()`** must be called on a `val` bound directly to a `@grad` call's result, in the same
-  block as that call, and only once. Anything else is a compile error: a loss computed further
-  (`(loss * 2.0).backward()`), a `mut` binding, a call result used in place, a `.backward()` inside an
-  `if` arm below the call, or a second `.backward()` on the same binding. A second `@grad` call
-  followed by its own `.backward()` replaces a parameter's gradient. It does not add to it.
-- **Differentiated arguments stay borrowed until `.backward()`.** The gradient is written after the
-  call returns, so between the call and its `.backward()` nothing may read, borrow, move, assign or
-  update the argument. The `.backward()` ends those borrows, which lets the update line use `w` again.
-  Each differentiated argument must be `&mut name` or a `&mut` binding passed on. A call with no
-  `.backward()` borrows only for the call. When a method's `wrt:` names a field of its receiver, the
-  receiver is held the same way.
-- **`.grad()`** borrows the gradient. `w.grad()` is a `&Tensor<T, S>` shaped like `w`, and no copy is
-  made. Reading a slot that no `.backward()` has filled, or one emptied since, panics at run time. A
-  live `.grad()` borrow blocks the `.zero_grad()` or `.backward()` that would release what it points
-  at.
-- **`.zero_grad()`** releases the gradient and empties the slot. It needs `w` mutably, like a
-  `&mut self` method.
-- **A gradient belongs to its tensor.** It is released with the tensor. It is never taken from a
-  `pool` arena, even when `.backward()` runs inside one, because the slot's owner outlives the block.
-  A shape cast (`.reshape`, `.t()`, `.permute`, `.flatten`) consumes the tensor, and its result starts
-  with no gradient. `.clone()` does not copy one.
+**The gradient's type** follows what is differentiated:
+
+- With one differentiated parameter, the gradient has that parameter's own type: the gradient of a
+  `&Tensor<f32, [3, 1]>` is a `Tensor<f32, [3, 1]>`, and that of an `f64` is an `f64`.
+- With several, it is a struct with one field per parameter, named like the parameter. The struct's
+  name is the function's followed by `::Grad`: `squared_error::Grad`, `Model::loss::Grad` for a method,
+  and `loss::Grad<3>` for a generic function's instance. A signature may name it, as `Sgd::apply` does in
+  [`examples/showcase/trainer/`](../../examples/showcase/trainer/main.nr).
+
+**A gradient is an ordinary value.** You own it, so you can keep it past the next step, return it, or
+add two of them together. Nothing is attached to the parameter, so there is nothing to clear between
+steps. The arguments are borrowed only while `grad` runs, which lets the next line update them. A
+gradient computed inside a `pool` is still a heap allocation, freed when its binding goes out of scope.
+
+**`grad` needs the call itself.** `grad(loss(&w))` is accepted, and a loss computed on an earlier line
+is not, because the derivative depends on the arguments. The callee must be named directly: a `@grad`
+function, a method (`grad(model.loss(&x))`) or a method called by path
+(`grad(Model::loss(&model, &x))`), but not a function value. `grad` cannot be stored or passed. If a
+program declares its own function called `grad`, that one is used.
+
+**`grad` is not differentiated itself.** Using it inside a function that a derivative goes through is a
+compile error. For a second derivative, use [`order: 2`](#second-derivatives-order-2).
 
 ## Signature rules
 
 A `@grad` function:
 
-- returns its loss as a rank-0 `Tensor<f32, []>`. A bare `f32` is `Copy` and has no gradient to carry.
-  The reverse pass starts from the loss with a seed of `1.0`.
-- differentiates **every** tensor parameter it takes, unless a [`wrt:`](#choosing-what-is-differentiated-wrt)
-  list says otherwise. Each differentiated parameter is borrowed `&mut` and has the type
-  `Tensor<f32 | f64, [...]>` with literal extents, or shape parameters of a generic function. The
-  borrow is mutable because `.backward()` writes the gradient into the caller's tensor.
-- takes at least one tensor parameter to differentiate. A function with none is refused.
-- may take other parameters of any type, passed however it likes. They are constants and have no
-  gradient.
+- returns its loss as an `f32` or `f64`, or as a rank-0 `Tensor<f32, []>` or `Tensor<f64, []>`.
+- differentiates every float parameter it takes, numbers and tensors alike, unless a
+  [`wrt:`](#choosing-what-is-differentiated-wrt) list says otherwise. Each has the type `f32`, `f64` or
+  `Tensor<f32 | f64, [...]>` with literal extents, or shape parameters of a generic function, and is
+  passed by value or by `&`.
+- takes at least one parameter to differentiate. A function with none is refused.
+- takes no `&mut` parameter. The derivative reads its inputs again after the forward computation, so the
+  function may not have changed them.
+- may take other parameters of any type. They are constants and have no gradient.
 - is a free function or a method (see [Methods](#methods)). A generic function is differentiated once
   per instance the program uses, at that instance's concrete shapes.
 
@@ -104,15 +92,16 @@ Breaking any of these rules is a type error at the offending parameter or return
 ## Choosing what is differentiated: `wrt:`
 
 `@grad(wrt: [...])` lists what the derivative is taken with respect to. Everything left out is a
-constant: it has no gradient, `.backward()` leaves its slot alone, and it may be passed by value or
-by `&`. `@grad(wrt: [w, b])` over `(w: &mut ..., b: &mut ..., data: &Tensor<...>)` differentiates `w`
-and `b` and reads `data`.
+constant and has no gradient. `@grad(wrt: [w, b])` over `(w: &Tensor<...>, b: &Tensor<...>, rate: f32)`
+differentiates `w` and `b` and reads `rate`. Listing fewer parameters also makes the derivative cheaper,
+because it skips every operation the listed ones do not reach.
 
 An entry is either a parameter's name or, on a method, a path from `self` to a tensor: through fields
 (`self.head.w`) and array elements at a literal position (`self.heads[1]`). A path may pass only
 through **exported** fields, because naming a private one would tie the annotation to a layout the
-type does not promise. A method whose `wrt:` names a path must take `&mut self`. `.backward()` writes
-that field's gradient slot after the call returns, and the receiver stays mutably borrowed until then.
+type does not promise. The gradient of a path is named after its last field, with an array position
+appended: `g.w` for `self.head.w` and `g.heads_1` for `self.heads[1]`. Two entries whose gradients would
+share a name are refused.
 From [`examples/integration/training/frozen_features.nr`](../../examples/integration/training/frozen_features.nr), where only
 the head of a model learns:
 
@@ -125,7 +114,7 @@ impl Dense {
 
 impl Model {
     @grad(wrt: [self.head.w, self.head.b])
-    func loss(&mut self, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [4, 2]>, y: &Tensor<f32, [4, 1]>) -> Tensor<f32, []> {
         val hidden = x @ &self.features
         val residual = self.head.forward(&hidden) - y
         val squares = &residual * &residual
@@ -134,19 +123,19 @@ impl Model {
 }
 ```
 
-After `loss.backward()`, `model.head.w.grad()` and `model.head.b.grad()` hold the gradients, and
-`model.features` has none. Every read of a listed field, in a branch, a loop or a function or method
-the body calls, adds to that field's one gradient.
+`val (l, g) = grad(model.loss(&x, &y))` gives `g.w` and `g.b`, and nothing for `model.features`. Every
+read of a listed field, in a branch, a loop or a function or method the body calls, adds to that
+field's one gradient.
 
-A `wrt:` entry that is not a parameter, is not a tensor, is listed twice, is a tensor not borrowed
-`&mut`, reaches through a private field, indexes past an array's end, or names `self` in a function
-without a receiver is a type error at that entry. An empty list is a type error too.
+A `wrt:` entry that is not a parameter, has no derivative, is listed twice, reaches through a private
+field, indexes past an array's end, or names `self` in a function without a receiver is a type error at
+that entry. An empty list is a type error too.
 
 ## Methods
 
-`@grad` on a method differentiates the method's tensor parameters under the same rules as a
+`@grad` on a method differentiates the method's float parameters under the same rules as a
 function's. Without a `wrt:` path, the receiver is a **constant**: the body may read its fields, and
-they steer the gradient without receiving one. A constant receiver is borrowed for the call alone.
+they steer the gradient without receiving one.
 
 ```neuro
 struct Penalty {
@@ -160,7 +149,7 @@ struct Objective {
 
 impl Objective {
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2, 1]>, b: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2, 1]>, b: &Tensor<f32, [1]>) -> Tensor<f32, []> {
         val x: Tensor<f32, [4, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0], [3.0, 1.0]]
         val y: Tensor<f32, [4, 1]> = [[6.0], [3.0], [3.0], [6.0]]
         val prediction = x @ w
@@ -174,12 +163,9 @@ impl Objective {
 ```
 
 This method comes from [`examples/integration/training/ridge_objective.nr`](../../examples/integration/training/ridge_objective.nr),
-where an ordinary method of the same type trains it with `self.loss(&mut w, &mut b)` and
-`loss.backward()`.
+where an ordinary method of the same type trains it with `grad(self.loss(&w, &b))`.
 
-- The receiver is borrowed, as `&self` or `&mut self`. A method taking `self` by value is a type
-  error. Differentiating the receiver's fields writes their gradients into the receiver after the call
-  returns, and a consumed receiver cannot hold them.
+- The receiver is borrowed as `&self`. A method taking `&mut self` or `self` by value is a type error.
 - The body may read a field of the receiver, or of a struct parameter, through any chain of struct
   fields and literal array positions (`self.penalty.strength`, `self.heads[1]`). A number, `bool` or
   `char` is copied, a tensor is read through a borrow (`x @ &self.w`), and a struct or array field may
@@ -192,16 +178,17 @@ where an ordinary method of the same type trains it with `self.loss(&mut w, &mut
 
 ## Second derivatives: `order: 2`
 
-`@grad(order: 2)` also asks for each differentiated parameter's second derivative. After
-`.backward()`, `w.hessian()` borrows it beside `w.grad()`. For a parameter of shape `S` it is a
-`&Tensor<T, S ++ S>`: a `[2]` parameter's Hessian is `[2, 2]`, a `[2, 3]` one's is `[2, 3, 2, 3]`, and
-the element at `[i..., j...]` is how gradient element `i` changes along parameter element `j`.
-`.grad()` still means the first derivative, so adding `order: 2` never changes what existing code
-reads. `order: 1` is the default spelled out. Any other order is a type error at the value.
+`@grad(order: 2)` also asks for each differentiated parameter's second derivative, and `grad` then
+returns a third element holding it, the **Hessian**. For a parameter of shape `S` it is a
+`Tensor<T, S ++ S>`: a `[2]` parameter's Hessian is `[2, 2]`, a `[2, 3]` one's is `[2, 3, 2, 3]`, and
+the element at `[i..., j...]` is how gradient element `i` changes along parameter element `j`. A number's
+second derivative is a number. With several differentiated parameters the Hessian is a struct like the
+gradient, named `f::Hessian`. `order: 1` is the default spelled out. Any other order is a type error at
+the value.
 
 ```neuro
 @grad(order: 2)
-func logistic_loss(theta: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func logistic_loss(theta: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x: Tensor<f32, [6]> = [-2.0, -1.0, -0.5, 0.5, 1.0, 2.5]
     val y: Tensor<f32, [6]> = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0]
     val weight = theta[0]
@@ -213,16 +200,15 @@ func logistic_loss(theta: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 ```
 
-Its caller takes Newton steps, solving `H d = g` with the curvature that `.hessian()` reads:
+Its caller takes Newton steps, solving `H d = g` with the curvature in `h`:
 
 ```neuro
         pool {
-            val l = logistic_loss(&mut theta)
-            l.backward()
-            loss = l.sum()
-            val (g0, g1) = (theta.grad()[0], theta.grad()[1])
-            val (a, b) = (theta.hessian()[0, 0], theta.hessian()[0, 1])
-            val (c, d) = (theta.hessian()[1, 0], theta.hessian()[1, 1])
+            val (l, g, h) = grad(logistic_loss(&theta))
+            loss = l.item()
+            val (g0, g1) = (g[0], g[1])
+            val (a, b) = (h[0, 0], h[0, 1])
+            val (c, d) = (h[1, 0], h[1, 1])
             slope = g0.abs() + g1.abs()
             // The inverse of a 2 x 2 matrix, applied to the gradient.
             val det = a * d - b * c
@@ -234,13 +220,8 @@ Its caller takes Newton steps, solving `H d = g` with the curvature that `.hessi
 Both come from [`examples/showcase/newton_fit.nr`](../../examples/showcase/newton_fit.nr). Newton's
 method reaches the minimum in about a tenth of the steps gradient descent takes.
 
-- **The Hessian has a slot of its own**, beside the gradient's, with the same rules. Reading it before
-  an `order: 2` `.backward()` has filled it panics. It is released with its tensor and never taken from
-  a `pool` arena. `.zero_grad()` and a shape cast empty it, and so does a first-order `.backward()`,
-  which replaces the gradient. A Hessian taken at an earlier point is therefore never left behind.
 - **Each parameter gets the Hessian with respect to itself.** With two differentiated parameters `w`
-  and `b`, `w.hessian()` and `b.hessian()` are filled. The mixed derivatives between `w` and `b` are
-  not computed.
+  and `b`, the result holds `h.w` and `h.b`. The mixed derivatives between `w` and `b` are not computed.
 - **The cost grows with the parameter.** The Hessian of an `n`-element parameter is built one row at a
   time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
   buffer holds `n²` elements.
@@ -268,7 +249,7 @@ func bootstrap(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, [4, 1]> {
 
 ```neuro
 @grad
-func td_detached(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func td_detached(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val target = rewards() + (successors() @ w) * GAMMA
     val fixed = target.detach()
     val error = features() @ w - fixed
@@ -277,7 +258,7 @@ func td_detached(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
 }
 
 @grad
-func td_no_grad(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func td_no_grad(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val error = features() @ w - bootstrap(w)
     val squares = &error * &error
     return Tensor::scalar(squares.mean())
@@ -289,9 +270,7 @@ the two train to the same weights bit for bit. The same loss without a fence (th
 settles on a different line.
 
 - **`.detach()` consumes an owned receiver and reads a borrowed one**, like a shape cast. An owned
-  buffer is handed on, not shared; a borrowed one is copied. Either way the result starts with an
-  empty gradient slot. Outside a `@grad` body, `.detach()` only moves or copies the tensor and forgets
-  its gradient.
+  buffer is handed on, not shared; a borrowed one is copied. Outside a `@grad` body, `.detach()` only moves or copies the tensor.
 - **`@no_grad` takes no arguments and annotates a free function.** It cannot share a function with
   `@grad`, and it is not accepted on a method yet. Outside a derivative the function is an ordinary one.
 - **A `@no_grad` call only reads its arguments.** The derivative reads them again after the call, so an
@@ -301,7 +280,7 @@ settles on a different line.
   may return nothing, as a statement (`log(loss)`). Inside a branch or a loop, the derivative may run
   it more than once.
 - **Both fences hold at every order.** Under `order: 2` a fenced value is a constant to the second
-  derivative too. So `.hessian()` is the derivative of the gradient with the fenced values held fixed.
+  derivative too. So the Hessian is the derivative of the gradient with the fenced values held fixed.
 
 ## What a `@grad` body may contain
 
@@ -366,8 +345,8 @@ func forward(w: &Tensor<f32, [2]>, layers: &[Layer], x: &Tensor<f32, [4]>) -> Te
 A branch can also pick the arithmetic:
 
 ```neuro
-@grad
-func robust_fit(w: &mut Tensor<f32, [2, 1]>, limit: f32, sweeps: i32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func robust_fit(w: &Tensor<f32, [2, 1]>, limit: f32, sweeps: i32) -> Tensor<f32, []> {
     val x: Tensor<f32, [3, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0]]
     val y: Tensor<f32, [3, 1]> = [[5.0], [2.0], [2.0]]
     mut prediction = x @ w
@@ -403,7 +382,7 @@ func squared_distance(prediction: &Tensor<f32, [3, 1]>, target: &Tensor<f32, [3,
 }
 
 @grad
-func fit(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func fit(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val x: Tensor<f32, [3, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0]]
     val y: Tensor<f32, [3, 1]> = [[5.0], [2.0], [2.0]]
     val prediction = x @ w
@@ -453,8 +432,8 @@ all. It is a constant.
 | `@grad` and `@gpu` on one function | Refused at compile time |
 
 A loss built from `.sum()` or `.mean()` is a host tensor, since those reductions return a host scalar.
-A gradient lands on its parameter's device whatever the last operation was, so `w.grad()` on a device
-tensor is a device tensor. A parameter on another GPU has its gradient copied there by `.backward()`.
+A gradient lands on its parameter's device whatever the last operation was, so a device tensor's gradient is a
+device tensor. A parameter on another GPU has its gradient copied there.
 
 ### Function values
 
@@ -464,13 +443,13 @@ That covers a closure (its captures, borrowed or copied, enter the derivative li
 function named as a value (`val f = square`), a `>>` composition, a `|>` pipeline stage, a helper's
 function-typed parameter, and the function given to `.map`, `.zip` and `.reduce`.
 
-A function-typed parameter of the `@grad` function itself gets its function from the call that runs
-`.backward()`. Each distinct function passed there gets its own derivative, the way a generic function
+A function-typed parameter of the `@grad` function or method itself gets its function from the call
+written inside `grad(...)`. Each distinct function passed there gets its own derivative, the way a generic function
 gets one per type argument:
 
 ```neuro
 @grad
-func activated_error(w: &mut Tensor<f32, [2, 1]>, activate: (f32) -> f32) -> Tensor<f32, []> {
+func activated_error(w: &Tensor<f32, [2, 1]>, activate: (f32) -> f32) -> Tensor<f32, []> {
     val x: Tensor<f32, [4, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0], [3.0, 1.0]]
     val y: Tensor<f32, [4, 1]> = [[5.0], [2.0], [2.0], [5.0]]
     val prediction = (x @ w).map(activate)
@@ -480,14 +459,16 @@ func activated_error(w: &mut Tensor<f32, [2, 1]>, activate: (f32) -> f32) -> Ten
 }
 ```
 
-`activated_error(&mut w, |v: f32| -> f32 { v * gain })` and
-`activated_error(&mut w, lift >> soften)` each run a derivative made for the function they pass. Both
+`grad(activated_error(&w, |v: f32| -> f32 { v * gain }))` and
+`grad(activated_error(&w, lift >> soften))` each run a derivative made for the function they pass. Both
 calls come from [`examples/integration/training/activation_fit.nr`](../../examples/integration/training/activation_fit.nr).
 
-The function passed there must be written at the call: a closure or a composition, or a local bound
-to one that captures nothing. A function chosen at run time is refused. That includes a binding set by
+The function passed there may be a function's name, a closure or a composition written at the call, or a
+`val` bound to one of those. A closure bound to a `val` keeps the values it captured where it was
+written. If it owns something other than a tensor (a `move` closure over a `string` or a `Vec`), write it
+at the call instead. A function chosen at run time is refused. That includes a binding set by
 an `if` whose arms give different functions, a function reassigned inside a branch or a loop, and a
-function-typed parameter of an ordinary function passed on into a `@grad` call whose `.backward()` runs.
+function-typed parameter of an ordinary function passed on into a `grad` call.
 Write the choice as an `if` around two direct calls instead.
 
 `.map`, `.zip` and `.reduce` are differentiated as loops over the elements, so the tensor can be any
@@ -584,14 +565,14 @@ computes: the loss at that point is the executed path's loss, and its gradient i
 
 A derivative is trusted only once a second, independent computation agrees with it.
 [`tools/grad_differential.py`](../../tools/grad_differential.py) runs each `@grad` case on real inputs
-through `.backward()` and reads every gradient back with `.grad()`. It then computes central finite
+through `grad`. It then computes central finite
 differences of the compiled function at the same point, and requires the two to agree componentwise.
 At a point where the path changes, a central difference would straddle both paths. Those cases compare
 against finite differences of the executed path alone. A case with a `.detach()` or a `@no_grad` call
 is compared against finite differences of the function with the fenced values frozen at the point.
 
-A second derivative is read back with `.hessian()` and compared against central finite differences of
-the compiled `.grad()`, which has itself just been checked against the loss. The harness runs as
+A second derivative is compared against central finite differences of
+the compiled gradient, which has itself just been checked against the loss. The harness runs as
 `cargo test -p neuroc --test grad_differential`, or directly with
 `python tools/grad_differential.py --neuroc target/debug/neuroc`.
 
@@ -599,5 +580,5 @@ the compiled `.grad()`, which has itself just been checked against the loss. The
 
 - [Functions](functions.md), the function forms a `@grad` function is written in
 - [Tensors](tensors.md), the tensor type, its shapes and its methods
-- [Ownership and Borrowing](ownership.md), the `&mut` borrows a differentiated argument holds
+- [Ownership and Borrowing](ownership.md), the borrows a `@grad` function's parameters take
 - [Structs and Enums](structs.md), the receiver fields a `@grad` method may read

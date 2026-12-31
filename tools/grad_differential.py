@@ -15,18 +15,20 @@ harness differentiates the compiled function numerically, and the result must ma
 derivative written out by hand on this side. That fixes the step size and the tolerance and
 proves the comparison has teeth, against compiled code rather than a model of it.
 
-The tensor cases are the pass condition of the reverse-mode transform and of the
-`.backward()` / `.grad()` layer that runs it. Each is a `@grad` function, and the module
-holds, beside it, a generated Neuro probe that builds the parameters, calls the function,
-runs `.backward()` and returns one element of one parameter's `.grad()` (or the loss) as an
-`f64`. The harness requires those gradients to agree with central finite differences of the
+Each is also a `@grad` function of `f64` numbers, and a generated Neuro probe returns the
+partials `grad` gives, which must match the finite differences and the hand derivative.
+
+The tensor cases are the pass condition of the reverse-mode transform on tensors. Each is a
+`@grad` function, and the module holds, beside it, a generated probe that builds the
+parameters, wraps the call in `grad` and returns one element of one parameter's gradient (or
+the loss) as an `f64`. The harness requires those gradients to agree with central finite differences of the
 compiled primal `f` at the same point; the analytic gradient stays as a third opinion.
 Every probe has a scalar signature, so no aggregate crosses the C boundary and the cases run
 on every platform, with any number of differentiated parameters.
 
 The Hessian cases extend that to `@grad(order: 2)`. Each is a tensor case (its gradient is
-checked exactly as above) whose probe also reads `.hessian()`, and the second derivatives
-must agree with central differences of the compiled `.grad()` and with a Hessian written out
+checked exactly as above) whose probe also reads the Hessian `grad` returns, and the second
+derivatives must agree with central differences of the compiled gradient and with a Hessian written out
 by hand. Differencing the gradient, rather than taking second differences of the loss, keeps
 four to five digits in `f32` where a second difference would keep two, and the gradient it
 differences has just been checked against the primal.
@@ -133,12 +135,15 @@ class Case:
         self.source = source
         self.point = point
         self.gradient = gradient
+        signature = source.split(f"func {name}(")[1].split(")")[0]
+        self.parameters = signature.split(", ")
 
 
 CASES = [
     Case(
         "affine",
         """
+@grad
 func affine(x: f64, y: f64) -> f64 {
     return (3.0 * x) + (-2.0 * y) + 7.0
 }
@@ -151,6 +156,7 @@ func affine(x: f64, y: f64) -> f64 {
     Case(
         "product",
         """
+@grad
 func product(x: f64, y: f64) -> f64 {
     return x * y
 }
@@ -161,6 +167,7 @@ func product(x: f64, y: f64) -> f64 {
     Case(
         "cubic_polynomial",
         """
+@grad
 func cubic_polynomial(x: f64, y: f64) -> f64 {
     val cube = x * x * x
     val cross = 2.0 * x * y
@@ -173,6 +180,7 @@ func cubic_polynomial(x: f64, y: f64) -> f64 {
     Case(
         "rational",
         """
+@grad
 func rational(x: f64, y: f64) -> f64 {
     val numerator = (x * x) + y
     val denominator = 1.0 + (y * y)
@@ -197,6 +205,7 @@ func shift(value: f64) -> f64 {
     return value - 1.5
 }
 
+@grad
 func nested_calls(x: f64) -> f64 {
     val inner = shift(x)
     return scale(inner * inner)
@@ -210,6 +219,7 @@ func nested_calls(x: f64) -> f64 {
     Case(
         "taken_branch",
         """
+@grad
 func taken_branch(x: f64, y: f64) -> f64 {
     if x > y { return 3.0 * x * x }
     return (x * y) - 2.0
@@ -222,6 +232,7 @@ func taken_branch(x: f64, y: f64) -> f64 {
     Case(
         "untaken_branch",
         """
+@grad
 func untaken_branch(x: f64, y: f64) -> f64 {
     if x > y { return 3.0 * x * x }
     return (x * y) - 2.0
@@ -235,6 +246,7 @@ func untaken_branch(x: f64, y: f64) -> f64 {
     Case(
         "accumulating_loop",
         """
+@grad
 func accumulating_loop(x: f64, y: f64) -> f64 {
     mut total: f64 = 0.0
     mut step: i32 = 0
@@ -257,6 +269,7 @@ func accumulating_loop(x: f64, y: f64) -> f64 {
     Case(
         "power_loop",
         """
+@grad
 func power_loop(x: f64) -> f64 {
     mut acc: f64 = 1.0
     mut step: i32 = 0
@@ -275,6 +288,7 @@ func power_loop(x: f64) -> f64 {
     Case(
         "unused_parameter",
         """
+@grad
 func unused_parameter(x: f64, y: f64) -> f64 {
     return (x * x) + 1.0
 }
@@ -304,8 +318,9 @@ class TensorCase:
     such as a closure for a function-typed parameter; `name` is then a free function passing
     the same, for the same reason. `fields` maps a tensor's index to the field path it
     occupies in `receiver` (`"layer.w"`), for a method whose `wrt:` names that path: the
-    receiver expression moves the tensor `w<index>` in, the call does not pass it, and its
-    gradient is read back through the receiver.
+    receiver expression moves the tensor `w<index>` in, and the call does not pass it.
+    `gradients` names each differentiated tensor's field of the gradient struct, for a case
+    with more than one; a single gradient is `grad`'s second element itself.
 
     `path`, when set, names a second function in `source` with the primal's signature that
     computes only the path the primal executes at `point`. It exists for a point AT a kink,
@@ -332,6 +347,7 @@ class TensorCase:
         receiver=None,
         extra_arguments=(),
         fields=(),
+        gradients=(),
     ):
         self.name = name
         self.source = source
@@ -343,6 +359,7 @@ class TensorCase:
         self.callee = callee or name
         self.receiver = receiver
         self.extra_arguments = extra_arguments
+        self.gradients = gradients
         self.fields = dict(fields)
 
     def split(self, point):
@@ -376,7 +393,7 @@ def right_matmul_gradient(*w):
 # One branching body, differentiated at a point inside each arm.
 PIECEWISE = """
 @grad
-func taken_arm(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func taken_arm(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x = w[0]
     val y = w[1]
     mut s = x * y
@@ -394,7 +411,7 @@ func taken_arm(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 # An early return, an `if` expression with an `else if`, and a short-circuit `&&`.
 EARLY_RETURN = """
 @grad
-func early_return(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func early_return(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x = w[0]
     val y = w[1]
     val scale = if x > 1.0 && y > 0.0 { x * 0.0 + 2.0 } else if x > 0.0 { x } else { -x }
@@ -416,7 +433,7 @@ TENSOR_CASES = [
         "weighted_squares",
         """
 @grad
-func weighted_squares(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func weighted_squares(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val squares = w * w
     val weights: Tensor<f32, [3]> = [3.0, -2.0, 0.5]
     val weighted = squares * weights
@@ -430,8 +447,8 @@ func weighted_squares(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
     TensorCase(
         "element_product",
         """
-@grad
-func element_product(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func element_product(w: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     val scaled_product = w[0] * w[1] * scale
     return Tensor::scalar(scaled_product - w[0])
 }
@@ -447,14 +464,14 @@ func element_product(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
         # `[3]` one the caller below instantiates, under its mangled name.
         "shape_generic$g_c3",
         """
-@grad
-func shape_generic<N>(w: &mut Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func shape_generic<N>(w: &Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
     val first = w[0]
     val last = w[2]
     return Tensor::scalar((first * last + first) * scale)
 }
 
-func instantiate_shape_generic(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func instantiate_shape_generic(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     shape_generic(w, 1.0f32)
 }
 """,
@@ -468,7 +485,7 @@ func instantiate_shape_generic(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         "element_quotient",
         """
 @grad
-func element_quotient(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func element_quotient(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val numerator = (w[0] * w[0]) + w[1]
     val denominator = (w[1] * w[1]) + 1.0
     return Tensor::scalar(numerator / denominator)
@@ -486,7 +503,7 @@ func element_quotient(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "left_matmul",
         """
 @grad
-func left_matmul(a: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
+func left_matmul(a: &Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
     val b: Tensor<f32, [3, 2]> = [[1.0, -1.0], [0.5, 2.0], [-2.0, 1.5]]
     val k: Tensor<f32, [2, 2]> = [[1.0, 2.0], [-1.0, 0.5]]
     val contracted = a @ b
@@ -502,7 +519,7 @@ func left_matmul(a: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
         "right_matmul",
         """
 @grad
-func right_matmul(w: &mut Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
+func right_matmul(w: &Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
     val a: Tensor<f32, [2, 3]> = [[1.0, 2.0, -1.0], [0.5, -1.5, 2.0]]
     val contracted = a @ w
     val squares = &contracted * &contracted
@@ -517,7 +534,7 @@ func right_matmul(w: &mut Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
         "broadcast_row",
         """
 @grad
-func broadcast_row(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func broadcast_row(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val m: Tensor<f32, [2, 3]> = [[1.0, -2.0, 0.5], [0.25, 1.5, -1.0]]
     val shifted = m + w
     val squares = &shifted * &shifted
@@ -536,7 +553,7 @@ func broadcast_row(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         "broadcast_column",
         """
 @grad
-func broadcast_column(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func broadcast_column(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val m: Tensor<f32, [2, 3]> = [[1.0, -2.0, 0.5], [0.25, 1.5, -1.0]]
     val scaled = w * m
     val squares = &scaled * &scaled
@@ -555,7 +572,7 @@ func broadcast_column(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
         "row_means",
         """
 @grad
-func row_means(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
+func row_means(w: &Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
     val means = w.mean(axis: 1)
     val squares = &means * &means
     return Tensor::scalar(squares.sum())
@@ -571,7 +588,7 @@ func row_means(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
         "negation_and_reuse",
         """
 @grad
-func negation_and_reuse(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func negation_and_reuse(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val negated = 0.0 - w
     val squared = negated * w
     val total = squared + w
@@ -590,7 +607,7 @@ func negation_and_reuse(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "rank_zero_cube",
         """
 @grad
-func rank_zero_cube(w: &mut Tensor<f32, []>) -> Tensor<f32, []> {
+func rank_zero_cube(w: &Tensor<f32, []>) -> Tensor<f32, []> {
     val square = w * w
     return square * w
 }
@@ -603,7 +620,7 @@ func rank_zero_cube(w: &mut Tensor<f32, []>) -> Tensor<f32, []> {
         "unread_element",
         """
 @grad
-func unread_element(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func unread_element(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar((w[0] * w[0]) + 1.0)
 }
 """,
@@ -650,7 +667,7 @@ func unread_element(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "tensor_power_loop",
         """
 @grad
-func tensor_power_loop(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func tensor_power_loop(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut step = 0
     while step < 3 {
@@ -669,7 +686,7 @@ func tensor_power_loop(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "data_dependent_loop",
         """
 @grad
-func data_dependent_loop(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func data_dependent_loop(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut total = w[0]
     while total < 10.0 {
         total = total * w[1] + 1.0
@@ -688,7 +705,7 @@ func data_dependent_loop(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "nested_loops",
         """
 @grad
-func nested_loops(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func nested_loops(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut outer = 0
     while outer < 2 {
@@ -716,7 +733,7 @@ func nested_loops(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "loop_carried_loss",
         """
 @grad
-func loop_carried_loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loop_carried_loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut total: Tensor<f32, []> = Tensor::scalar(w[1])
     mut remaining = 2
     while remaining > 0 || total.sum() < 0.0 {
@@ -736,7 +753,7 @@ func loop_carried_loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "skipped_loop_and_shadowing",
         """
 @grad
-func skipped_loop_and_shadowing(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func skipped_loop_and_shadowing(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 3.0
     mut count = 0
     while count < 0 {
@@ -767,14 +784,14 @@ func skipped_loop_and_shadowing(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "kink_branch",
         """
 @grad
-func kink_branch(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func kink_branch(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x = w[0]
     val y = w[1]
     if x > y { return Tensor::scalar(x * x) }
     return Tensor::scalar(x * y)
 }
 
-func kink_branch_path(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func kink_branch_path(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(w[0] * w[1])
 }
 """,
@@ -789,7 +806,7 @@ func kink_branch_path(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "kink_trip_count",
         """
 @grad
-func kink_trip_count(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+func kink_trip_count(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {
     mut acc = w[0]
     while acc < 4.0 {
         acc = acc * w[0]
@@ -797,7 +814,7 @@ func kink_trip_count(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
     return Tensor::scalar(acc)
 }
 
-func kink_trip_count_path(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+func kink_trip_count_path(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {
     return Tensor::scalar(w[0] * w[0])
 }
 """,
@@ -813,7 +830,7 @@ func kink_trip_count_path(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
         "transposed",
         """
 @grad
-func transposed(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
+func transposed(w: &Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
     val copy = w * 1.0
     val flipped = copy.t()
     val weights: Tensor<f32, [3, 2]> = [[1.0, -2.0], [0.5, 3.0], [-1.5, 2.5]]
@@ -830,7 +847,7 @@ func transposed(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
         "reshaped",
         """
 @grad
-func reshaped(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
+func reshaped(w: &Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
     val scaled = w * 2.0
     val columns = scaled.reshape([3, 2])
     val weights: Tensor<f32, [3, 2]> = [[1.0, -2.0], [0.5, 3.0], [-1.5, 2.5]]
@@ -848,7 +865,7 @@ func reshaped(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
         "converted",
         """
 @grad
-func converted(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func converted(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val x = w[0]
     val wide = x as f64
     val squared = (wide * wide) as f32
@@ -867,7 +884,7 @@ func converted(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "computed_reads",
         """
 @grad
-func computed_reads(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func computed_reads(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut i = 0
     mut s = 0.0f32
     while i < 3 {
@@ -886,7 +903,7 @@ func computed_reads(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         "sliced",
         """
 @grad
-func sliced(w: &mut Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
+func sliced(w: &Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
     val flipped = w[(0..3).rev(), 1]
     val rows = w[1..3, ..]
     val weights: Tensor<f32, [3]> = [1.0, -2.0, 0.5]
@@ -903,7 +920,7 @@ func sliced(w: &mut Tensor<f32, [3, 2]>) -> Tensor<f32, []> {
         "contracted",
         """
 @grad
-func contracted(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
+func contracted(w: &Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
     val b: Tensor<f32, [3, 2]> = [[1.0, -1.0], [0.5, 2.0], [-2.0, 1.5]]
     val c = einsum("ij,jk->ik", w, &b)
     val rows = einsum("ij->i", w)
@@ -921,7 +938,7 @@ func contracted(w: &mut Tensor<f32, [2, 3]>) -> Tensor<f32, []> {
         "counted_loops",
         """
 @grad
-func counted_loops(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func counted_loops(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in 0..3 {
         s = s + w[i] * w[i]
@@ -959,7 +976,7 @@ func counted_loops(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         "stepped",
         """
 @grad
-func stepped(w: &mut Tensor<f32, [6]>) -> Tensor<f32, []> {
+func stepped(w: &Tensor<f32, [6]>) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in (0..6).step(2) {
         s = s + w[i] * w[i]
@@ -994,7 +1011,7 @@ func squared_norm(x: &Tensor<f32, [3]>) -> f32 {
     return squares.sum()
 }
 
-func weighted_ends(x: &mut Tensor<f32, [3]>, k: f32) -> f32 {
+func weighted_ends(x: &Tensor<f32, [3]>, k: f32) -> f32 {
     x[0] * k + x[2]
 }
 
@@ -1026,7 +1043,7 @@ func leading_pair<N>(x: &Tensor<f32, [N]>) -> f32 {
 }
 
 @grad
-func through_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func through_calls(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val h = w * 1.0
     val x = squared_norm(&h)
     val ends = weighted_ends(w, 3.0)
@@ -1045,8 +1062,8 @@ func through_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
     ),
     TensorCase(
         # One derivative per callee: a recursive helper, a mutually recursive pair, a
-        # recursive tensor helper taking its argument by borrow, a helper shared by a `&mut`
-        # and a `&` call site, and a closure reading an implicitly borrowed capture.
+        # recursive tensor helper taking its argument by borrow, a helper called with two
+        # different borrows, and a closure reading an implicitly borrowed capture.
         "recursive_calls",
         """
 func rec_power(x: f32, n: i32) -> f32 {
@@ -1075,7 +1092,7 @@ func rec_sq(t: &Tensor<f32, [3]>) -> f32 {
 }
 
 @grad
-func recursive_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func recursive_calls(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val doubled = w * 2.0
     val scale = w * 1.0
     val read = || (w * scale.clone()).sum()
@@ -1108,7 +1125,7 @@ func fv_apply(f: (f32) -> f32, x: f32, n: i32) -> f32 {
 func fv_twice(f: (f32) -> f32, x: f32) -> f32 { fv_apply(f, fv_apply(f, x, 0), 0) }
 
 @grad
-func function_value_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func function_value_calls(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val k = w[2]
     val total = fv_apply(fv_square, w[0], 1) + fv_apply(|v| v * k, w[1], 2) + fv_twice(fv_square, w[2])
     return Tensor::scalar(total)
@@ -1127,7 +1144,7 @@ func function_value_calls(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 func tv_soft(v: f32) -> f32 { v - v * v * v * 0.1 }
 
 @grad
-func traversals(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func traversals(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val k = w[2]
     val a = w.map(|v: f32| -> f32 { v * v * k })
     val b = w.zip(a, |x: f32, y: f32| -> f32 { x * y })
@@ -1153,7 +1170,7 @@ func traversals(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 func tc_gain(t: &Tensor<f32, [3]>, x: f32) -> f32 { x * t[2] }
 
 @grad
-func traversal_captures(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func traversal_captures(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val a = w.map(|x: f32| -> f32 { x * x * w[0] + tc_gain(w, x) })
     return Tensor::scalar(a.reduce(1.0f32, |acc: f32, x: f32| -> f32 { acc * w[1] + x }))
 }
@@ -1184,7 +1201,7 @@ impl SmPair {
 }
 
 @grad
-func struct_methods(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func struct_methods(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val p = SmPair::make(w, 0.5)
     return Tensor::scalar(p.dot(w) + p.total() * w[1])
 }
@@ -1199,8 +1216,8 @@ func struct_methods(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         ),
     ),
     TensorCase(
-        # A helper that only reads the parameter takes `&`, and the differentiated `&mut`
-        # is handed to it directly, as a shared reborrow, instead of through a copy.
+        # A helper that only reads the parameter takes `&`, and the differentiated tensor
+        # is handed to it directly instead of through a copy.
         "read_only_helper",
         """
 func read_pair(t: &Tensor<f32, [2]>) -> f32 {
@@ -1212,7 +1229,7 @@ func read_second<N>(t: &Tensor<f32, [N]>) -> f32 {
 }
 
 @grad
-func read_only_helper(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func read_only_helper(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(read_pair(w) * 2.0 + read_second(w))
 }
 """,
@@ -1222,13 +1239,12 @@ func read_only_helper(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         lambda a, b: (2.0 * (b + 1.0), 2.0 * a + 3.0),
     ),
     TensorCase(
-        # Two differentiated parameters, so the bundle holds two gradients and
-        # `.backward()` fills two slots; the broadcast bias gathers its partials
-        # from both rows.
+        # Two differentiated parameters, so `grad` returns a struct of two gradients; the
+        # broadcast bias gathers its partials from both rows.
         "weight_and_bias",
         """
-@grad
-func weight_and_bias(w: &mut Tensor<f32, [2, 2]>, b: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w, b])
+func weight_and_bias(w: &Tensor<f32, [2, 2]>, b: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     val shifted = w + b
     val squares = &shifted * &shifted
     return Tensor::scalar(squares.sum() * scale)
@@ -1246,6 +1262,7 @@ func weight_and_bias(w: &mut Tensor<f32, [2, 2]>, b: &mut Tensor<f32, [2]>, scal
         ),
         constants=(1.5,),
         more_shapes=((2,),),
+        gradients=("w", "b"),
     ),
     TensorCase(
         # A `@grad` method under rule 3: the receiver is a constant, read for a number, a
@@ -1264,8 +1281,8 @@ struct Weighting {
 }
 
 impl Weighting {
-    @grad
-    func loss(&self, w: &mut Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
+    @grad(wrt: [w])
+    func loss(&self, w: &Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
         mut value = w * 1.0
         mut done = 0
         while done < self.rounds {
@@ -1278,7 +1295,7 @@ impl Weighting {
     }
 }
 
-func method_receiver(w: &mut Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
+func method_receiver(w: &Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
     val weighting = """
         + WEIGHTING
         + """
@@ -1303,13 +1320,13 @@ func method_receiver(w: &mut Tensor<f32, [3]>, scale: f32) -> Tensor<f32, []> {
         "selected_params",
         """
 @grad(wrt: [b])
-func selective(b: &mut Tensor<f32, [2]>, frozen: Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+func selective(b: &Tensor<f32, [2]>, frozen: Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     val p = b * &frozen
     val q = &p * b
     return Tensor::scalar(q.sum() * scale + frozen.sum())
 }
 
-func selected_params(b: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+func selected_params(b: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     selective(b, make_tensor_2(0.5, -1.0), scale)
 }
 """,
@@ -1339,7 +1356,7 @@ struct Stack {
 
 impl Stack {
     @grad(wrt: [self.gauge.w, self.heads[1], k])
-    func loss(&mut self, k: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+    func loss(&self, k: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
         val w = self.gauge.w.clone()
         val p = w * k
         mut total = p.sum() * self.gauge.gain
@@ -1351,12 +1368,12 @@ impl Stack {
 }
 
 func selected_fields(
-    w: &mut Tensor<f32, [2]>,
-    h: &mut Tensor<f32, [2]>,
-    k: &mut Tensor<f32, [2]>,
+    w: &Tensor<f32, [2]>,
+    h: &Tensor<f32, [2]>,
+    k: &Tensor<f32, [2]>,
     scale: f32
 ) -> Tensor<f32, []> {
-    mut stack = Stack {
+    val stack = Stack {
         gauge: Gauge { w: w.clone(), gain: 1.5 },
         heads: [make_tensor_2(0.5, -1.0), h.clone()]
     }
@@ -1382,6 +1399,7 @@ func selected_fields(
             "heads: [make_tensor_2(0.5, -1.0), w1] }"
         ),
         fields={0: "gauge.w", 1: "heads[1]"},
+        gradients=("w", "heads_1", "k"),
     ),
     TensorCase(
         # Calls through function values, each target known at compile time: a closure
@@ -1404,7 +1422,7 @@ func twice(f: (f32) -> f32, x: f32) -> f32 {
 }
 
 @grad
-func function_values(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func function_values(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val s = w[1] * 2.0
     val scaled = |x: f32| -> f32 { x * s }
     val shrink = halved >> cube
@@ -1444,18 +1462,18 @@ func function_values(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         ),
     ),
     TensorCase(
-        # A function-typed parameter of the `@grad` function itself: the `.backward()` call
+        # A function-typed parameter of the `@grad` function itself: the `grad` call
         # passes a closure capturing one of its own locals, and the derivative it runs is
         # specialized to that closure, the capture passed along as an argument.
         "passed_function",
         """
-@grad
-func passed_inner(w: &mut Tensor<f32, [2]>, f: (f32) -> f32, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func passed_inner(w: &Tensor<f32, [2]>, f: (f32) -> f32, scale: f32) -> Tensor<f32, []> {
     val mapped = w.map(f)
     return Tensor::scalar(mapped.sum() * scale + f(w[0] * w[1]))
 }
 
-func passed_function(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+func passed_function(w: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     passed_inner(w, |x: f32| -> f32 { x * x * scale }, scale)
 }
 """,
@@ -1474,7 +1492,7 @@ func passed_function(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
         "elementwise_math",
         """
 @grad
-func elementwise_math(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func elementwise_math(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val grown = w.exp() * 0.25
     val curved = w.tanh() + w.log()
     val rooted = w.sqrt() - w.pow(3.0) * 0.5
@@ -1501,8 +1519,8 @@ func elementwise_math(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         # differentiated.
         "scalar_math",
         """
-@grad
-func scalar_math(w: &mut Tensor<f32, [2]>, p: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func scalar_math(w: &Tensor<f32, [2]>, p: f32) -> Tensor<f32, []> {
     val x = w[0]
     val y = w[1]
     return Tensor::scalar(x.pow(p) + y.abs() * x.sqrt() + (x * y).exp().log())
@@ -1522,7 +1540,7 @@ func scalar_math(w: &mut Tensor<f32, [2]>, p: f32) -> Tensor<f32, []> {
         "abs_at_zero",
         """
 @grad
-func abs_at_zero(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func abs_at_zero(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val weights: Tensor<f32, [2]> = [3.0, 2.0]
     val scaled = w.abs() * weights
     return Tensor::scalar(scaled.sum())
@@ -1538,7 +1556,7 @@ func abs_at_zero(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "math_in_control_flow",
         """
 @grad
-func math_in_control_flow(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func math_in_control_flow(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut step = 0
     while step < 2 {
@@ -1568,7 +1586,7 @@ func math_in_control_flow(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "detached",
         """
 @grad
-func detached(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func detached(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val doubled = w * 2.0
     mut acc = doubled.detach()
     mut step = 0
@@ -1585,7 +1603,7 @@ func detached(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(acc.sum() + tail.sum())
 }
 
-func detached_frozen(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func detached_frozen(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val cubed: Tensor<f32, [2]> = [0.84375, -3.90625]
     val frozen: Tensor<f32, [2]> = [0.5625, 1.5625]
     val acc = &cubed * w
@@ -1614,15 +1632,15 @@ func rescaled<N>(w: &Tensor<f32, [N]>, k: f32) -> Tensor<f32, [N]> {
     w * k
 }
 
-@grad
-func no_grad_calls(w: &mut Tensor<f32, [2]>, k: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func no_grad_calls(w: &Tensor<f32, [2]>, k: f32) -> Tensor<f32, []> {
     val m = peak(w)
     val r = rescaled(w, k)
     val mixed = &r * w
     return Tensor::scalar(mixed.sum() * m + w[0] * w[1])
 }
 
-func no_grad_calls_frozen(w: &mut Tensor<f32, [2]>, k: f32) -> Tensor<f32, []> {
+func no_grad_calls_frozen(w: &Tensor<f32, [2]>, k: f32) -> Tensor<f32, []> {
     val m = 0.75f32
     val r: Tensor<f32, [2]> = [1.125, -1.875]
     val mixed = &r * w
@@ -1652,7 +1670,7 @@ func damped<N>(w: &Tensor<f32, [N]>, n: i32) -> f32 {
 
 @checkpoint
 @grad
-func checkpointed_loops(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func checkpointed_loops(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut s = w[0]
     for k in 0..5 { s = s * w[1] * 0.5 + damped(w, 4) }
     return Tensor::scalar(s)
@@ -1668,7 +1686,7 @@ func checkpointed_loops(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "item_read",
         """
 @grad
-func item_read(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func item_read(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val squares = (w * w).sum(axis: 0)
     return Tensor::scalar(squares.item() * w[0])
 }
@@ -1691,7 +1709,7 @@ func squared_past(x: f32, limit: f32) -> f32 {
 }
 
 @grad
-func loop_exits(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loop_exits(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut t = w[0]
     'outer: for i in 0..4 {
         if i == 1 { continue }
@@ -1717,7 +1735,7 @@ enum MatchedLayer { Scale(f32), Square, Shift { by: f32 } }
 enum MatchedState { Ready(Tensor<f32, [2]>), Done(Tensor<f32, [2]>) }
 
 @grad
-func matched_layers(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func matched_layers(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val layers = [MatchedLayer::Scale(2.0), MatchedLayer::Square, MatchedLayer::Shift { by: 1.0 }]
     mut state = MatchedState::Ready(w * 1.0)
     for i in 0..4 {
@@ -1748,7 +1766,7 @@ func matched_layers(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "row_loop",
         """
 @grad
-func row_loop(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+func row_loop(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     mut t = 0.0f32
     for (i, row) in w.enumerate() {
         for x in row { t += x * x * (i as f32 + 1.0) }
@@ -1766,7 +1784,7 @@ func row_loop(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
         "parting_names",
         """
 @grad
-func parting_names(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func parting_names(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val s = w[0] * w[1]
     mut x = s
     mut y = s
@@ -1894,7 +1912,7 @@ def diagonal(entries):
 # One branching `@grad(order: 2)` body, differentiated twice at a point inside each arm.
 SECOND_ORDER_BRANCH = """
 @grad(order: 2)
-func branch_taken(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func branch_taken(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val a = w[0]
     val b = w[1]
     if a > b {
@@ -1911,7 +1929,7 @@ HESSIAN_CASES = [
         "spec_squared_total",
         """
 @grad(order: 2)
-func spec_squared_total(x: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func spec_squared_total(x: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     x.sum(axis: 0) * x.sum(axis: 0)
 }
 """,
@@ -1925,8 +1943,8 @@ func spec_squared_total(x: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
         # the point, so a constant answer cannot pass.
         "scaled_cubic",
         """
-@grad(order: 2)
-func scaled_cubic(w: &mut Tensor<f32, [2]>, s: f32) -> Tensor<f32, []> {
+@grad(wrt: [w], order: 2)
+func scaled_cubic(w: &Tensor<f32, [2]>, s: f32) -> Tensor<f32, []> {
     val a = w[0]
     val b = w[1]
     return Tensor::scalar((a * a * a + a * b * b) * s)
@@ -1943,7 +1961,7 @@ func scaled_cubic(w: &mut Tensor<f32, [2]>, s: f32) -> Tensor<f32, []> {
         "matrix_quadratic",
         """
 @grad(order: 2)
-func matrix_quadratic(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
+func matrix_quadratic(w: &Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
     val a: Tensor<f32, [2, 2]> = [[1.0, 2.0], [3.0, -1.0]]
     val p = a @ w
     val s = &p * &p
@@ -1960,7 +1978,7 @@ func matrix_quadratic(w: &mut Tensor<f32, [2, 2]>) -> Tensor<f32, []> {
         "looped_cube",
         """
 @grad(order: 2)
-func looped_cube(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func looped_cube(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut p = w * 1.0
     mut k = 0
     while k < 2 {
@@ -1997,7 +2015,7 @@ func looped_cube(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "smooth_math",
         """
 @grad(order: 2)
-func smooth_math(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func smooth_math(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val e = w.exp()
     val t = w.tanh()
     val l = w.log()
@@ -2018,7 +2036,7 @@ func smooth_math(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "power_and_magnitude",
         """
 @grad(order: 2)
-func power_and_magnitude(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func power_and_magnitude(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val cubed = w.pow(3.0)
     val magnitude = w.abs()
     val signed_square = &magnitude * w
@@ -2067,7 +2085,7 @@ func twice_apply(f: (f32) -> f32, x: f32, n: i32) -> f32 {
 }
 
 @grad(order: 2)
-func recursive_calls_twice(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func recursive_calls_twice(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val grown = twice_grown(w, 2)
     val power = twice_power(w[0], 3) + twice_ping(3, w[1])
     return Tensor::scalar(power + grown.sum() + twice_apply(twice_cube, w[0] * w[1], 2))
@@ -2092,13 +2110,13 @@ func recursive_calls_twice(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
         "generic_cross$g_c2",
         """
 @grad(order: 2)
-func generic_cross<N>(w: &mut Tensor<f32, [N]>) -> Tensor<f32, []> {
+func generic_cross<N>(w: &Tensor<f32, [N]>) -> Tensor<f32, []> {
     val first = w[0]
     val last = w[1]
     return Tensor::scalar(first * first * last)
 }
 
-func instantiate_generic_cross(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func instantiate_generic_cross(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     generic_cross(w)
 }
 """,
@@ -2126,18 +2144,16 @@ def element_coordinates(position, shape):
 
 def hessian_probe_source(case):
     """`probe_hessian_f(i, <elements>, <constants>) -> f64`: element `i` of the one
-    parameter's `.hessian()` after `.backward()`, in row-major order."""
+    parameter's Hessian, in row-major order."""
     (shape,) = case.shapes
     count = math.prod(shape)
     params = [f"a{k}: f64" for k in range(count)]
     params += [f"c{k}: f32" for k in range(len(case.constants))]
-    arguments = ["&mut w0"] + [f"c{k}" for k in range(len(case.constants))]
+    arguments = ["&w0"] + [f"c{k}" for k in range(len(case.constants))]
     elements = ", ".join(f"a{k}" for k in range(count))
     lines = [
-        f"    mut w0 = {constructor_name(shape)}({elements})",
-        f"    val loss = {case.callee}({', '.join(arguments)})",
-        "    loss.backward()",
-        "    val h = w0.hessian()",
+        f"    val w0 = {constructor_name(shape)}({elements})",
+        f"    val (_, _, h) = grad({case.callee}({', '.join(arguments)}))",
     ]
     for position in range(count * count):
         element = f"h[{element_coordinates(position, (*shape, *shape))}]"
@@ -2212,6 +2228,7 @@ def build_library(neuroc, work_dir):
     sources.update(dict.fromkeys(case.source for case in tensor_cases))
     shapes = dict.fromkeys(shape for case in tensor_cases for shape in case.shapes)
     sources.update(dict.fromkeys(constructor_source(shape) for shape in shapes))
+    sources.update(dict.fromkeys(scalar_probe_source(case) for case in CASES))
     sources.update(dict.fromkeys(probe_source(case) for case in tensor_cases))
     sources.update(dict.fromkeys(hessian_probe_source(case) for case in HESSIAN_CASES))
     source_path.write_text("".join(sources), encoding="utf-8")
@@ -2248,6 +2265,15 @@ def bind_entry(library, case):
     entry.restype = ctypes.c_double
     entry.argtypes = [ctypes.c_double] * len(case.point)
     return entry
+
+
+def scalar_derivative(library, case):
+    """What `grad` of a scalar case's call returns at its point: the value and the partials."""
+    probe = getattr(library, probe_name(case))
+    probe.restype = ctypes.c_double
+    probe.argtypes = [ctypes.c_int64] + [ctypes.c_double] * len(case.point)
+    value = probe(PROBE_LOSS, *case.point)
+    return value, [probe(index, *case.point) for index in range(len(case.point))]
 
 
 def detectable(expected):
@@ -2295,6 +2321,20 @@ def probe_name(case):
     return f"probe_{source_identifier(case.name)}"
 
 
+def scalar_probe_source(case):
+    """`probe_f(i, <coordinates>) -> f64`: partial `i` of a scalar case, or the value for
+    `PROBE_LOSS`."""
+    names = [param.split(":")[0].strip() for param in case.parameters]
+    lines = [f"    val (value, g) = grad({case.name}({', '.join(names)}))"]
+    lines.append(f"    if i == {PROBE_LOSS} {{ return value }}")
+    for index, name in enumerate(names):
+        partial = f"g.{name}" if len(names) > 1 else "g"
+        lines.append(f"    if i == {index} {{ return {partial} }}")
+    lines.append("    return 0.0 / 0.0")
+    body = "\n".join(lines)
+    return f"\nfunc {probe_name(case)}(i: i64, {', '.join(case.parameters)}) -> f64 {{\n{body}\n}}\n"
+
+
 def source_identifier(symbol):
     """A case's symbol spelled as a Neuro name: an instance symbol carries `$`, which
     no name can, so the probe written for it in source replaces it."""
@@ -2302,13 +2342,12 @@ def source_identifier(symbol):
 
 
 def probe_source(case):
-    """A Neuro function running `case`'s `.backward()` and returning one number of it.
+    """A Neuro function differentiating `case`'s call and returning one number of the result.
 
     `probe_f(i, <elements>, <constants>) -> f64` builds each differentiated tensor from its
-    elements, calls the case's function, runs `.backward()`, and returns element `i` of the
+    elements, wraps the call of the case's function in `grad`, and returns element `i` of the
     parameters' gradients laid end to end, or the loss for `PROBE_LOSS`. Scalars in, a scalar
-    out: nothing about `GradsOf_f` or the slot's layout crosses the C boundary, which is the
-    point, since what is under test is exactly that machinery.
+    out: no gradient struct crosses the C boundary.
     """
     params = [f"a{k}: f64" for k in range(len(case.point))]
     params += [f"c{k}: f32" for k in range(len(case.constants))]
@@ -2318,27 +2357,24 @@ def probe_source(case):
     for index, shape in enumerate(case.shapes):
         count = math.prod(shape)
         elements = ", ".join(f"a{start + k}" for k in range(count))
-        lines.append(f"    mut w{index} = {constructor_name(shape)}({elements})")
+        lines.append(f"    val w{index} = {constructor_name(shape)}({elements})")
         if index not in case.fields:
-            arguments.append(f"&mut w{index}")
+            arguments.append(f"&w{index}")
         start += count
     arguments += list(case.extra_arguments)
     arguments += [f"c{k}" for k in range(len(case.constants))]
     callee = case.callee
     if case.receiver:
-        # A receiver holding a differentiated field is borrowed `&mut` by the call.
-        binding = "mut" if case.fields else "val"
-        lines.append(f"    {binding} receiver = {case.receiver}")
+        lines.append(f"    val receiver = {case.receiver}")
         callee = f"receiver.{callee}"
-    lines.append(f"    val loss = {callee}({', '.join(arguments)})")
-    lines.append("    loss.backward()")
+    order2 = ", _" if isinstance(case, HessianCase) else ""
+    lines.append(f"    val (loss, g{order2}) = grad({callee}({', '.join(arguments)}))")
     lines.append(f"    if i == {PROBE_LOSS} {{ return loss.sum() as f64 }}")
     flat = 0
     for index, shape in enumerate(case.shapes):
-        source = f"receiver.{case.fields[index]}" if index in case.fields else f"w{index}"
-        lines.append(f"    val g{index} = {source}.grad()")
+        gradient = f"g.{case.gradients[index]}" if case.gradients else "g"
         if not shape:
-            lines.append(f"    if i == {flat} {{ return g{index}.sum() as f64 }}")
+            lines.append(f"    if i == {flat} {{ return {gradient}.sum() as f64 }}")
             flat += 1
             continue
         for position in range(math.prod(shape)):
@@ -2347,7 +2383,7 @@ def probe_source(case):
             for extent in reversed(shape):
                 coordinates.append(str(rest % extent))
                 rest //= extent
-            element = f"g{index}[{', '.join(reversed(coordinates))}]"
+            element = f"{gradient}[{', '.join(reversed(coordinates))}]"
             lines.append(f"    if i == {flat} {{ return {element} as f64 }}")
             flat += 1
     # Unreachable for an index the harness asks for; a NaN fails any comparison it reaches.
@@ -2420,7 +2456,7 @@ def release(handle):
 
 
 class TensorEntry:
-    """The compiled primal, its `.backward()` probe and the input constructors of a case."""
+    """The compiled primal, its gradient probe and the input constructors of a case."""
 
     def __init__(self, library, case):
         self.case = case
@@ -2468,7 +2504,7 @@ class TensorEntry:
         return value
 
     def derivative(self, point):
-        """`.backward()` at `point`: the loss it leaves and every parameter's `.grad()`."""
+        """`grad` at `point`: the loss it returns and every parameter's gradient."""
         arguments = (*point, *self.case.constants)
         loss = self.probe(PROBE_LOSS, *arguments)
         gradient = [self.probe(index, *arguments) for index in range(len(point))]
@@ -2476,7 +2512,7 @@ class TensorEntry:
 
 
 class HessianEntry(TensorEntry):
-    """A tensor entry whose case also has its `.hessian()` probed."""
+    """A tensor entry whose case also has its Hessian probed."""
 
     def __init__(self, library, case):
         super().__init__(library, case)
@@ -2485,12 +2521,12 @@ class HessianEntry(TensorEntry):
         self.hessian_probe.argtypes = self.probe.argtypes
 
     def gradient(self, point):
-        """The compiled `.grad()` at `point`."""
+        """The compiled gradient at `point`."""
         arguments = (*point, *self.case.constants)
         return [self.probe(index, *arguments) for index in range(len(point))]
 
     def hessian(self, point):
-        """The compiled `.hessian()` at `point`, row-major."""
+        """The compiled Hessian at `point`, row-major."""
         arguments = (*point, *self.case.constants)
         return [self.hessian_probe(index, *arguments) for index in range(len(point) ** 2)]
 
@@ -2530,7 +2566,7 @@ def run_hessian_case(entry, corrupt):
     compare(
         finite,
         expected,
-        "finite differences of `.grad()`",
+        "finite differences of the gradient",
         "the second-derivative rules",
         F32_RELATIVE_TOLERANCE,
         F32_ABSOLUTE_TOLERANCE,
@@ -2538,15 +2574,15 @@ def run_hessian_case(entry, corrupt):
     compare(
         produced,
         finite,
-        "`.hessian()`",
-        "finite differences of `.grad()`",
+        "the compiled Hessian",
+        "finite differences of the gradient",
         F32_RELATIVE_TOLERANCE,
         F32_ABSOLUTE_TOLERANCE,
     )
     compare(
         produced,
         expected,
-        "`.hessian()`",
+        "the compiled Hessian",
         "the second-derivative rules",
         REVERSE_RELATIVE_TOLERANCE,
         REVERSE_ABSOLUTE_TOLERANCE,
@@ -2586,7 +2622,7 @@ def run_tensor_case(entry, corrupt):
     compare(
         [reported],
         [primal],
-        "the loss `.backward()` left",
+        "the loss `grad` returned",
         "the primal",
         REVERSE_RELATIVE_TOLERANCE,
         REVERSE_ABSOLUTE_TOLERANCE,
@@ -2611,7 +2647,7 @@ def run_tensor_case(entry, corrupt):
     compare(
         produced,
         finite,
-        "`.backward()` / `.grad()`",
+        "`grad`",
         "finite differences",
         F32_RELATIVE_TOLERANCE,
         F32_ABSOLUTE_TOLERANCE,
@@ -2619,7 +2655,7 @@ def run_tensor_case(entry, corrupt):
     compare(
         produced,
         expected,
-        "`.backward()` / `.grad()`",
+        "`grad`",
         "the derivative rules",
         REVERSE_RELATIVE_TOLERANCE,
         REVERSE_ABSOLUTE_TOLERANCE,
@@ -2644,8 +2680,11 @@ def run(neuroc, corrupt):
             if corrupt:
                 expected = [partial + SELF_TEST_PERTURBATION for partial in expected]
             try:
-                produced = fd_gradient(bind_entry(library, case), case.point)
-                compare(produced, expected)
+                entry = bind_entry(library, case)
+                value, partials = scalar_derivative(library, case)
+                compare([value], [entry(*case.point)], "the value `grad` returned", "the primal")
+                compare(partials, expected, "`grad`")
+                compare(fd_gradient(entry, case.point), expected)
             except Failure as failure:
                 failures.append(f"{case.name}: {failure}")
         for case in TENSOR_CASES:

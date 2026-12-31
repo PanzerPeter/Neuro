@@ -354,8 +354,9 @@ impl Lowerer {
                     let lowered = self.lower_impl(def)?;
                     for method in &def.methods {
                         if crate::autodiff::is_grad(&method.attributes) {
-                            grad_methods
-                                .push((lowered.type_name.clone(), method.name.name.clone()));
+                            let owner = &lowered.type_name;
+                            hir_items.extend(self.gradient_struct_item(owner, method));
+                            grad_methods.push((owner.clone(), method.name.name.clone()));
                         }
                     }
                     hir_items.push(HirItem::Impl(lowered));
@@ -467,8 +468,8 @@ impl Lowerer {
         // backend pre-declares every function signature before emitting any body, so
         // position among the items does not matter.
         hir_items.append(&mut self.closure_items);
-        // `@grad` lowers to the function plus its derivative: the bundle struct and
-        // `__f__rev`, derived from the lowered bodies.
+        // `@grad` lowers to the function plus its derivative `__f__rev`, derived from the
+        // lowered bodies.
         let mut calls = crate::autodiff::Calls::default();
         let derived = crate::autodiff::derive_reverses(
             &hir_items,
@@ -482,6 +483,7 @@ impl Lowerer {
         crate::autodiff::derive_method_reverses(
             &mut hir_items,
             &grad_methods,
+            &self.grad_specializations,
             &self.grad_params,
             &self.structs,
             &self.marks,
@@ -703,7 +705,13 @@ impl Lowerer {
         // fallback instance for a generic-enum construction in a position no expected
         // type reaches (a tail `if` branch), so it is tracked for the whole body.
         let saved_return = std::mem::replace(&mut self.current_return, return_type.clone());
+        // A body calling `grad` is never differentiated itself, so the copies it makes of
+        // closure captures are in no derivative's way.
+        let copies = self.grad_takes_functions
+            && crate::closures::reads_free(body, crate::autodiff::GRAD_BUILTIN);
+        let saved_copies = std::mem::replace(&mut self.copies_captures, copies);
         let lowered = self.lower_body_stmts(body, return_type);
+        self.copies_captures = saved_copies;
         self.current_return = saved_return;
         lowered
     }

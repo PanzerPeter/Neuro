@@ -30,17 +30,14 @@ fn a_recursive_callee_differentiates_twice() {
     let source = format!(
         "{HELPERS}
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val g = grown(w, 2)
     return Tensor::scalar(halve(w.sum(), 3) + power(w[0], 3) + g.sum() + mix(w[0], w[1]))
 }}
 
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [2.0, 0.5]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
-    val h: &Tensor<f32, [2, 2]> = w.hessian()
+    val (l, g, h) = grad(loss(&w))
     println(\"{{l.sum()}} {{g[0]}} {{g[1]}} {{h[0, 0]}} {{h[0, 1]}} {{h[1, 0]}} {{h[1, 1]}}\")
     0
 }}
@@ -61,55 +58,49 @@ fn equivalent_forms_of_a_recursive_call_agree_twice() {
     let source = format!(
         "{HELPERS}
 @grad(order: 2)
-func tail(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func tail(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     Tensor::scalar(power(w[0], 3))
 }}
 
 @grad(order: 2)
-func bound(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func bound(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     val p = power(w[0], 3)
     return Tensor::scalar(p)
 }}
 
 @grad(order: 2)
-func arm(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func arm(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     val p = if w[0] > 0.0 {{ power(w[0], 3) }} else {{ 0.0 }}
     Tensor::scalar(p)
 }}
 
 @grad(order: 2)
-func through_closure(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func through_closure(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     val f = |x: f32| -> f32 {{ power(x, 3) }}
     Tensor::scalar(f(w[0]))
 }}
 
 @grad(order: 2)
-func argument(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {{
+func argument(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {{
     Tensor::scalar(power(power(w[0], 1), 3))
 }}
 
-func show(w: &Tensor<f32, [1]>) {{
-    val h: &Tensor<f32, [1, 1]> = w.hessian()
-    print(\"{{w.grad()[0]}}/{{h[0, 0]}} \")
+func show(g: &Tensor<f32, [1]>, h: &Tensor<f32, [1, 1]>) {{
+    print(\"{{g[0]}}/{{h[0, 0]}} \")
 }}
 
 func main() -> i32 {{
     mut w: Tensor<f32, [1]> = [2.0]
-    val a = tail(&mut w)
-    a.backward()
-    show(&w)
-    val b = bound(&mut w)
-    b.backward()
-    show(&w)
-    val c = arm(&mut w)
-    c.backward()
-    show(&w)
-    val d = through_closure(&mut w)
-    d.backward()
-    show(&w)
-    val e = argument(&mut w)
-    e.backward()
-    show(&w)
+    val (_, g, h) = grad(tail(&w))
+    show(&g, &h)
+    val (_, g, h) = grad(bound(&w))
+    show(&g, &h)
+    val (_, g, h) = grad(arm(&w))
+    show(&g, &h)
+    val (_, g, h) = grad(through_closure(&w))
+    show(&g, &h)
+    val (_, g, h) = grad(argument(&w))
+    show(&g, &h)
     println(\"\")
     0
 }}
@@ -127,7 +118,7 @@ fn second_derivatives_through_recursion_in_a_loop_leak_nothing() {
     let source = format!(
         "{HELPERS}
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {{
     val g = grown(w, 2)
     Tensor::scalar(g.sum() + power(w[1], 3) + mix(w[0], w[1]))
 }}
@@ -135,13 +126,13 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {{
 func main() -> i32 {{
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
     mut i = 0
+    mut last = 0.0f32
     while i < 50 {{
-        val l = loss(&mut w)
-        l.backward()
+        val (_, _, h) = grad(loss(&w))
+        last = h[1, 1]
         i = i + 1
     }}
-    val h: &Tensor<f32, [2, 2]> = w.hessian()
-    h[1, 1] as i32
+    last as i32
 }}
 "
     );
@@ -161,7 +152,7 @@ fn a_run_time_element_read_differentiates_twice() {
 func pick(t: &Tensor<f32, [2]>, i: i64) -> f32 { t[i] * t[i] }
 
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [2]>, i: i64) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, i: i64) -> Tensor<f32, []> {
     mut product = 1.0f32
     for k in 0..2 {
         product = product * w[k] * w[k]
@@ -171,10 +162,7 @@ func loss(w: &mut Tensor<f32, [2]>, i: i64) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [2.0, 3.0]
-    val l = loss(&mut w, 1)
-    l.backward()
-    val g = w.grad()
-    val h: &Tensor<f32, [2, 2]> = w.hessian()
+    val (l, g, h) = grad(loss(&w, 1))
     println("{l.item()} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 0]} {h[1, 1]}")
     0
 }
@@ -193,7 +181,7 @@ fn a_run_time_slice_in_a_callee_under_order_two_is_reported_at_the_slice() {
 func pick(t: &Tensor<f32, [2, 2]>, i: i64) -> f32 { t[i, ..].sum() }
 
 @grad(order: 2)
-func loss(w: &mut Tensor<f32, [2, 2]>, i: i64) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2, 2]>, i: i64) -> Tensor<f32, []> {
     val s = pick(w, i)
     Tensor::scalar(s * s)
 }

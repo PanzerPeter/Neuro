@@ -535,7 +535,7 @@
     },
     "builtin_functions": {
       "name": "support.function.builtin.neuro",
-      "match": "\\b(print|println|panic|assert|unreachable)\\b(?=\\s*\\()"
+      "match": "(?<!\\.)\\b(print|println|panic|assert|unreachable|grad)\\b(?=\\s*\\()"
     },
     "screaming_variants": {
       "comment": "`Device::GPU` and `Device::GPU(0)`: an ALL-CAPS segment after a capitalised type is an enum variant, so it takes the type colour the qualifier already has. Module paths are lowercase (`geometry::ORIGIN_SHIFT`), so their constants keep `#screaming_constants`. Listed ahead of `#types`, which would otherwise claim `Device` at the same offset and leave the variant to a later rule.",

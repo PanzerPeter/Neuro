@@ -1,7 +1,7 @@
 // A recurrent cell trained to hold the first input of a sequence. Integration example: a
 // `@grad` method with `wrt:` fields, a cell method returning a tuple of tensors, a branch
 // and an early exit inside the time loop, a closure over the cell's gain, a stride taken
-// from a parameter, a `Vec` of sequences, and `.backward()` in a `pool` on every step. The
+// from a parameter, a `Vec` of sequences, and `grad` in a `pool` on every step. The
 // derivative keeps one record per time step and reads them back last one first.
 
 struct Sequence {
@@ -30,7 +30,7 @@ func advance(
 
 impl Cell {
     @grad(wrt: [self.keep, self.take])
-    func loss(&mut self, data: &Vec<Sequence>, stride: i32, length: i32) -> Tensor<f32, []> {
+    func loss(&self, data: &Vec<Sequence>, stride: i32, length: i32) -> Tensor<f32, []> {
         val gain = self.gain
         val read = |out: f32| -> f32 { out * gain }
         mut total = 0.0f32
@@ -72,10 +72,9 @@ func main() -> i32 {
     mut last = 0.0f32
     loop {
         pool {
-            val l = cell.loss(&data, 2, 6)
-            l.backward()
-            cell.keep -= cell.keep.grad() * 0.05
-            cell.take -= cell.take.grad() * 0.05
+            val (l, g) = grad(cell.loss(&data, 2, 6))
+            cell.keep -= &g.keep * 0.05
+            cell.take -= &g.take * 0.05
             last = l.item()
         }
         steps += 1

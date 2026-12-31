@@ -385,7 +385,7 @@ pub(crate) struct CodegenContext<'ctx> {
     /// The drop flags of the temporaries the current statements hold to their end,
     /// innermost statement last.
     pub(crate) statement_temporaries: Vec<PointerValue<'ctx>>,
-    /// The derivative-placing functions a `.backward()` called, each with its tensor type.
+    /// The derivative-placing functions called so far, each with its tensor type.
     pub(crate) derivative_homes: Vec<(FunctionValue<'ctx>, Type)>,
 
     /// Stack of lexical name scopes, innermost last and pushed in lockstep with

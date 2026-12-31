@@ -382,6 +382,10 @@ impl Lowerer {
             ));
         }
 
+        if name == crate::autodiff::GRAD_BUILTIN {
+            return self.lower_grad(args, span);
+        }
+
         if PANIC_BUILTINS.contains(&name) {
             let param = match name {
                 "panic" => vec![HirType::String],

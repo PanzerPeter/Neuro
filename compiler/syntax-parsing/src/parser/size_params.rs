@@ -192,29 +192,36 @@ fn rekind_own_sizes(items: &mut [Item]) {
 /// Per parameter of a declaration, its kind when it is a size.
 type SizeKinds = Vec<Option<GenericParamKind>>;
 
-/// For each generic struct and enum, the kind of each parameter when it is a size (an
+/// For each generic struct, enum and gradient struct, the kind of each parameter when it is a size (an
 /// extent or a shape), or `None` for a name declared more than once.
 fn collect_extent_positions(items: &[Item], out: &mut HashMap<String, Option<SizeKinds>>) {
     for item in items {
-        let (name, generics) = match item {
-            Item::Struct(def) => (&def.name.name, &def.generics),
-            Item::Enum(def) => (&def.name.name, &def.generics),
+        let (names, generics) = match item {
+            Item::Struct(def) => (vec![def.name.name.clone()], &def.generics),
+            Item::Enum(def) => (vec![def.name.name.clone()], &def.generics),
+            // The structs of a `@grad` function's gradients take its own parameters.
+            Item::Function(def) if def.attributes.iter().any(|a| a.name.name == "grad") => {
+                let owned = |kind| format!("{}::{kind}", def.name.name);
+                (vec![owned("Grad"), owned("Hessian")], &def.generics)
+            }
             Item::Module(def) => {
                 collect_extent_positions(&def.items, out);
                 continue;
             }
             _ => continue,
         };
-        let positions = generics
+        let positions: SizeKinds = generics
             .iter()
             .map(|g| {
                 matches!(g.kind, GenericParamKind::Extent | GenericParamKind::Shape)
                     .then(|| g.kind.clone())
             })
             .collect();
-        out.entry(name.clone())
-            .and_modify(|seen| *seen = None)
-            .or_insert(Some(positions));
+        for name in names {
+            out.entry(name)
+                .and_modify(|seen| *seen = None)
+                .or_insert_with(|| Some(positions.clone()));
+        }
     }
 }
 

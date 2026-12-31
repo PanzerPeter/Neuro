@@ -126,9 +126,9 @@ func borrowed(t: &Tensor<f32, [2, 2]>) {
 }
 ```
 
-A tensor value is a DLPack handle, a pointer to a `DLManagedTensorVersioned` whose `data` field addresses a flat, row-major run of the elements. The buffer is allocated at construction and released when its binding leaves scope, through the handle's `deleter`, which is also the release path for a foreign owner. The handle carries the rank, shape, strides, element dtype and device, so the pointer a Neuro program passes is the one NumPy or PyTorch reads, with nothing wrapped or converted at the boundary. The handle's `manager_ctx` points to a compiler-private control block that shares the allocation and is released with it. A foreign consumer hands that pointer back to the deleter and never reads through it. The block holds the tensor's gradient slot, which the deleter releases first, so a gradient never outlives its tensor (see [Automatic Differentiation](autodiff.md#running-the-derivative-backward-grad-zero_grad)).
+A tensor value is a DLPack handle, a pointer to a `DLManagedTensorVersioned` whose `data` field addresses a flat, row-major run of the elements. The buffer is allocated at construction and released when its binding leaves scope, through the handle's `deleter`, which is also the release path for a foreign owner. The handle carries the rank, shape, strides, element dtype and device, so the pointer a Neuro program passes is the one NumPy or PyTorch reads, with nothing wrapped or converted at the boundary. The handle's `manager_ctx` points to a compiler-private control block that shares the allocation and is released with it. A foreign consumer hands that pointer back to the deleter and never reads through it.
 
-The buffer keeps one address for its whole life and is aligned to 64 bytes, as DLPack requires. `.clone()` allocates a second handle and buffer. `.detach()` consumes the tensor and returns the same buffer with an empty gradient slot (see [Automatic Differentiation](autodiff.md#stopping-the-gradient-detach-and-no_grad)). A host tensor's handle reports the `kDLCPU` device. A device tensor reports `kDLCUDA`, or `kDLROCM` on an AMD build.
+The buffer keeps one address for its whole life and is aligned to 64 bytes, as DLPack requires. `.clone()` allocates a second handle and buffer. `.detach()` consumes the tensor and returns the same buffer, as a constant to any derivative (see [Automatic Differentiation](autodiff.md#stopping-the-gradient-detach-and-no_grad)). A host tensor's handle reports the `kDLCPU` device. A device tensor reports `kDLCUDA`, or `kDLROCM` on an AMD build.
 
 A tensor held in a struct field, array element or enum payload is released with the value that holds it (see the [memory model](memory-model.md)).
 
@@ -1177,7 +1177,7 @@ These are the limits a reader is most likely to hit. Each one is described in fu
 - [Types](types.md): the scalar element types a tensor holds, and the arrays that coerce to tensors
 - [Generics and traits](generics-and-traits.md#generic-functions): how shape parameters are monomorphized
 - [Operators](operators.md): the arithmetic and compound-assignment families tensors implement
-- [Automatic Differentiation](autodiff.md): `@grad` over tensors, `.backward()` and `.detach()`
+- [Automatic Differentiation](autodiff.md): `@grad` over tensors, `grad(...)` and `.detach()`
 - [Memory model](memory-model.md): when a tensor's buffer is released
 - [CLI usage](../guides/cli-usage.md): `--gpu-arch` and emitting object files
 - [examples/tensors/](../../examples/tensors/): a runnable program per feature on this page

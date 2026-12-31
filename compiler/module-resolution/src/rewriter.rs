@@ -197,13 +197,15 @@ impl Resolver<'_> {
         }
         let path = segments.join("::");
         let from = self.graph.display(self.from).to_string();
+        let gradient = is_gradient_type(&site, segments);
 
         let start = match self.lookup(head) {
             Some(Binding::Module(module)) => Some(module),
             // A type in scope opens a type path: `Point::new`, or `Pt::new` after
             // `import geometry::{Point as Pt}`.
             Some(Binding::Item(canonical)) => {
-                if segments.len() > 2 {
+                // `Model::loss::Grad` reaches through the method the gradient is of.
+                if segments.len() > 2 + usize::from(gradient) {
                     return Err(ModuleError::UnknownModule {
                         path,
                         from,
@@ -265,6 +267,14 @@ impl Resolver<'_> {
                 }
                 self.graph.check_visible(self.from, module, item)?;
                 rewrite_bare(site, &self.graph.canonical_through(module, item));
+                Ok(())
+            }
+            // `model::loss::Grad`, `model::Net::loss::Grad`: named under the function, or the
+            // type whose method it is, which carries the visibility.
+            [owner, rest @ ..] if gradient && self.graph.declares(module, owner) => {
+                self.graph.check_visible(self.from, module, owner)?;
+                let owner = self.graph.canonical_through(module, owner);
+                rewrite_bare(site, &format!("{owner}::{}", rest.join("::")));
                 Ok(())
             }
             [ty, member] => {
@@ -414,6 +424,16 @@ fn enum_pattern(
         payload,
         span,
     }
+}
+
+/// Whether a type name is a gradient's: the struct the compiler declares for a `@grad`
+/// function under the function's own name, `loss::Grad` or `Model::loss::Grad`.
+pub(crate) fn is_gradient_type(site: &Site<'_>, segments: &[String]) -> bool {
+    matches!(site, Site::TypeName(_))
+        && matches!(
+            segments.last().map(String::as_str),
+            Some("Grad" | "Hessian")
+        )
 }
 
 /// Replace a resolved name with the canonical name of what it reaches.

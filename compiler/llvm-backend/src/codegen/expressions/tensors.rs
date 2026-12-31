@@ -445,9 +445,6 @@ impl<'ctx> CodegenContext<'ctx> {
             .map(|extent| self.eval_extent(extent, &operands))
             .collect::<CodegenResult<Vec<_>>>()?;
         self.build_dlpack_redescribe(source, &receiver_ty, result_ty, &dims)?;
-        // The derivatives belonged to the consumed receiver and are shaped like it, so the
-        // result starts without them.
-        self.release_derivatives(source)?;
         Ok(source.into())
     }
 

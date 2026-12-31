@@ -75,10 +75,15 @@ impl Lowerer {
 
         let mangled = crate::mangle_instance(name, &template.generics, &subst, &const_subst);
         if crate::autodiff::is_grad(&template.attributes) {
-            let grad = crate::autodiff::GradParams::of(
-                crate::param_names(&template),
-                &template.attributes,
-            )?;
+            let written = ast_types::FunctionDef {
+                return_type: Some(crate::autodiff::gradient_result(&template)),
+                body: Vec::new(),
+                ..(*template).clone()
+            };
+            let (_, result) =
+                self.instance_signature(&written, subst.clone(), const_subst.clone())?;
+            let grad =
+                crate::autodiff::GradParams::of(&template.params, &template.attributes, result)?;
             self.grad_params.insert(mangled.clone(), grad);
         }
         if !self.mono_seen.contains(&mangled) {

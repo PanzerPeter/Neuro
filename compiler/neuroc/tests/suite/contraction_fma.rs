@@ -33,7 +33,7 @@ func arm(a: &Tensor<f32, [1, 2]>, b: &Tensor<f32, [2, 1]>, flag: bool) -> f32 {
 }
 
 @grad(wrt: [x])
-func loss(x: &mut Tensor<f32, [1, 2]>, w: &Tensor<f32, [2, 2]>, v: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func loss(x: &Tensor<f32, [1, 2]>, w: &Tensor<f32, [2, 2]>, v: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     Tensor::scalar(((x @ w) @ v).sum())
 }
 
@@ -65,9 +65,8 @@ func main() -> i32 {
     // The derivative's contraction `g @ w^T` fuses too: `g` is `[-1, 1 - e]`.
     mut p: Tensor<f32, [1, 2]> = [[0.5, 0.5]]
     val w: Tensor<f32, [2, 2]> = [[1.0, 1.0001220703125], [0.0, 0.0]]
-    val l = loss(&mut p, &w, &b)
-    l.backward()
-    if p.grad()[0, 0] != want { return 9 }
+    val (_, gp) = grad(loss(&p, &w, &b))
+    if gp[0, 0] != want { return 9 }
 
     val f = 0.000000007450580596923828125
     val c: Tensor<f64, [1, 2]> = [[1.0, 1.000000007450580596923828125]]

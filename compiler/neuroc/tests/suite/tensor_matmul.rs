@@ -453,12 +453,12 @@ func main() -> i32 {
 fn a_batched_product_differentiates_over_a_stretched_batch() {
     let source = r#"
 @grad(wrt: [w, x])
-func loss(w: &mut Tensor<f32, [1, 3, 2]>, x: &mut Tensor<f32, [2, 4, 3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [1, 3, 2]>, x: &Tensor<f32, [2, 4, 3]>) -> Tensor<f32, []> {
     Tensor::scalar((x @ w).sum())
 }
 
 @grad(wrt: [w])
-func squared(w: &mut Tensor<f32, [3, 2]>, x: &Tensor<f32, [2, 4, 3]>) -> Tensor<f32, []> {
+func squared(w: &Tensor<f32, [3, 2]>, x: &Tensor<f32, [2, 4, 3]>) -> Tensor<f32, []> {
     val y = x @ w
     Tensor::scalar((&y * &y).sum())
 }
@@ -469,14 +469,12 @@ func main() -> i32 {
         [[1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
         [[2.0, 0.0, 0.0], [0.0, 0.0, 2.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]]
     ]
-    val l = loss(&mut w, &mut x)
+    val (l, g_l) = grad(loss(&w, &x))
     println("{l.item()}")
-    l.backward()
-    println("{w.grad().sum()} {w.grad()[0, 2, 1]} {x.grad().sum()} {x.grad()[1, 3, 2]}")
+    println("{g_l.w.sum()} {g_l.w[0, 2, 1]} {g_l.x.sum()} {g_l.x[1, 3, 2]}")
     mut v: Tensor<f32, [3, 2]> = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
-    val m = squared(&mut v, &x)
-    m.backward()
-    println("{m.item()} {v.grad().sum()} {v.grad()[2, 0]}")
+    val (m, gv) = grad(squared(&v, &x))
+    println("{m.item()} {gv.sum()} {gv[2, 0]}")
     return 0
 }
 "#;

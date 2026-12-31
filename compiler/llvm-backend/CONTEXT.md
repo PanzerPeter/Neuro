@@ -93,7 +93,7 @@ LLVM pin, so it is regenerated on an upgrade. A CPU past the baseline gets a sta
 **No tensor loops here.** Every operation over a tensor's elements arrives as a call to a function
 `hir-lowering` outlined and `mlir-backend` computed. The HIR arms for them answer `computed_in_mlir`,
 an internal error. What stays has no loop: building or re-describing a handle, one element, cloning,
-device moves, derivative slots.
+device moves.
 
 - `ExternalBodies` is IR **text** plus `(function, symbol)` pairs, so the two backends never share an
   `LLVMContext`. The wrapper (`codegen_external_body`) turns each tensor into an exploded row-major
@@ -195,13 +195,13 @@ they cannot resolve. That is right for a read and a silently lost write. A write
 A tensor value is a pointer to a `DLManagedTensorVersioned`, so an FFI boundary needs no wrap step. A
 `&Tensor` is the address of a cell holding the handle.
 
-- The structure and Neuro's control block (byte length, `grad`, `hessian`, shape block) share one
+- The structure and Neuro's control block (byte length, shape block) share one
   allocation; the elements are a second, 64-byte-aligned one. The aligned allocator differs per platform
   (`ALIGNED_ALLOC_FN` / `ALIGNED_FREE_FN`), and on Windows crossing the two corrupts the heap.
 - The control block is reached at its fixed offset, **never through `manager_ctx`**: a foreign handle
   carries its producer's context there.
-- Release always goes through the handle's own `deleter`: derivatives, then data, then the shape block,
-  then the structure.
+- Release always goes through the handle's own `deleter`: data, then the shape block, then the
+  structure.
 - **Read extents from the handle** (`handle_axes`, `handle_extent`), never from the type. A dynamic tensor
   owns a shape block, and a static handle widened to a dynamic type keeps its constant arrays. Strides
   count elements, not bytes.
@@ -210,13 +210,11 @@ A tensor value is a pointer to a `DLManagedTensorVersioned`, so an FFI boundary 
 - **A host read of an existing tensor goes through `load_host_data`**, which aborts on a device tensor.
   Operations with a device form branch with `split_on_home`.
 - `.reshape`, `.flatten`, `.detach()` and `.to()` return the receiver's own handle, so they must
-  `mark_moved_for_drop` it or it is freed twice. The first three also release the derivative slots.
-- `.grad()` yields the slot's own address. `__set_grad` releases both slots, so a first-order pass leaves
-  no stale Hessian.
+  `mark_moved_for_drop` it or it is freed twice.
 - `builds_its_own_buffer` is a whitelist of shapes that provably allocate: an `if` or a block may yield a
   buffer a binding still owns.
 - Fills and squares are loops, so the binary does not grow with the shape.
-- A row view (`build_tensor_view`) lives in caller storage, and its deleter frees only derivative slots.
+- A row view (`build_tensor_view`) lives in caller storage, and its deleter frees nothing.
 
 ## Arithmetic
 - **Overflow** (`+ - *`, unary `-`, `.abs()`) panics at `-O0` and wraps above. A shift amount outside the

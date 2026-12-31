@@ -1,5 +1,5 @@
 // Showcase: a least-squares fit that stops halfway, saves a checkpoint, and resumes from it.
-// Integration example: `@grad` with `.backward()`, `.grad()` and `.zero_grad()` trains the
+// Integration example: `@grad` and `grad(loss(..))` train the
 // weights, `std::safetensors` writes them with the step count in the metadata, an annotated
 // `val ... else` reads them back typed by the annotation, `.parse::<i32>()` recovers the step,
 // and `std::fs` removes the file. The resumed run must end on the same bits as a run that
@@ -10,7 +10,7 @@ const STEPS: i32 = 12
 const SAVED_AT: i32 = 5
 
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [3, 1]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3, 1]>) -> Tensor<f32, []> {
     val x: Tensor<f32, [4, 3]> = [
         [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [2.0, 1.0, 1.0]
     ]
@@ -24,10 +24,8 @@ func train(start: Tensor<f32, [3, 1]>, count: i32) -> (Tensor<f32, [3, 1]>, f32)
     mut w = start
     mut last = 0.0f32
     for _ in 0..count {
-        val l = loss(&mut w)
-        l.backward()
-        w -= RATE * w.grad()
-        w.zero_grad()
+        val (l, g) = grad(loss(&w))
+        w -= RATE * &g
         last = l.item()
     }
     (w, last)

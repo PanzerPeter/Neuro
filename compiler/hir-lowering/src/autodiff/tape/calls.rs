@@ -11,9 +11,9 @@ use neuro_hir::{
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
-use crate::autodiff::RECEIVER;
 use crate::autodiff::callee::{self, passed_type};
 use crate::autodiff::emit;
+use crate::autodiff::{RECEIVER, is_reverse_name};
 
 use super::leaf::{
     clone_call, is_aggregate, is_copied_field, is_place_type, local_root, place_of, receiver_path,
@@ -29,6 +29,9 @@ use super::{
 /// inlining cannot unfold recursion.
 const RECURSION_THROUGH_WRT: &str =
     "a recursive call passing a struct that holds a `wrt:` field; pass the field's tensor instead";
+
+/// What a `grad` in a body a derivative goes through is refused as.
+const NESTED_GRAD: &str = "a `grad` inside a function a derivative goes through; the second derivative is what `@grad(order: 2)` returns";
 
 /// The builtins that stop the program, `assert` only when its condition is false.
 const FAILURES: [&str; 3] = ["panic", "unreachable", ASSERT];
@@ -57,6 +60,12 @@ impl<'f> Linearizer<'f> {
         expr: &HirExpr,
     ) -> Result<Leaf, LoweringError> {
         let span = expr.span;
+        if let HirExprKind::Variable(name) | HirExprKind::FieldAccess { field: name, .. } =
+            &callee.kind
+            && is_reverse_name(name)
+        {
+            return Err(self.refuse(NESTED_GRAD, span));
+        }
         let target = match &callee.kind {
             HirExprKind::Variable(name)
                 if FAILURES.contains(&name.as_str())
@@ -431,6 +440,9 @@ impl<'f> Linearizer<'f> {
         }
         let mut operands = Vec::with_capacity(args.len());
         for (param, arg) in function.params.iter().zip(args) {
+            if matches!(param.ty, HirType::Reference { mutable: true, .. }) {
+                return Err(self.refuse("an argument a `@no_grad` call borrows mutably", arg.span));
+            }
             let leaf = self.leaf(arg)?;
             if !is_rebuilt(&leaf) {
                 return Err(self.refuse(
@@ -460,11 +472,6 @@ impl<'f> Linearizer<'f> {
                     )
                 }
                 HirType::Reference { mutable: false, .. } => read,
-                HirType::Reference { mutable: true, .. } => {
-                    return Err(
-                        self.refuse("an argument a `@no_grad` call borrows mutably", arg.span)
-                    );
-                }
                 // A struct the body built is a fresh literal already.
                 _ if matches!(leaf, Leaf::Built { .. }) => read,
                 other => match self.copied(read, other) {

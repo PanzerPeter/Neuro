@@ -3,6 +3,11 @@
 Changes to the Neuro VS Code extension. Grammar updates that follow a language change are
 listed in the [Neuro changelog](https://github.com/PanzerPeter/Neuro/blob/main/CHANGELOG.md).
 
+## 2.1.1
+
+- `grad(...)` highlights as a builtin function.
+- A `grad` snippet inserts `val (loss, g) = grad(...)`.
+
 ## 2.1.0
 
 ### Added

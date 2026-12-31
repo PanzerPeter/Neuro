@@ -1,6 +1,6 @@
 // A training objective carried as a value, with its loss a `@grad` method.
 // Integration example: `@grad` on a method whose receiver is a constant the loss reads,
-// `.backward()`, `.grad()` and `.zero_grad()` driving gradient descent, `@` and
+// `grad(self.loss(..))` driving gradient descent, `@` and
 // broadcasting, a `pool` around each step, nested structs, and a `Vec` of `Copy` records.
 // Each `Objective` carries its own ridge penalty. The derivative treats the receiver as a
 // constant, so its fields steer the gradient without receiving one. A stronger penalty
@@ -23,10 +23,10 @@ struct Run {
 }
 
 impl Objective {
-    // Every tensor parameter is differentiated, so both are borrowed `&mut`. The
-    // receiver is only read, so `&self` is enough.
+    // Without `wrt:` a method differentiates its float parameters and reads the receiver as
+    // a constant.
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2, 1]>, b: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2, 1]>, b: &Tensor<f32, [1]>) -> Tensor<f32, []> {
         // Four samples whose targets are exactly `x @ [1, 2] + 1`.
         val x: Tensor<f32, [4, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0], [3.0, 1.0]]
         val y: Tensor<f32, [4, 1]> = [[6.0], [3.0], [3.0], [6.0]]
@@ -46,13 +46,9 @@ impl Objective {
         mut step = 0
         while step < self.steps {
             pool {
-                val loss = self.loss(&mut w, &mut b)
-                // `w` and `b` stay mutably borrowed from the call to this line.
-                loss.backward()
-                w -= 0.05f32 * w.grad()
-                b -= 0.05f32 * b.grad()
-                w.zero_grad()
-                b.zero_grad()
+                val (loss, g) = grad(self.loss(&w, &b))
+                w -= 0.05f32 * &g.w
+                b -= 0.05f32 * &g.b
                 measured = loss.item()
             }
             step += 1

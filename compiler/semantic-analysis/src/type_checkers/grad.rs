@@ -1,21 +1,19 @@
 // `@grad` signature rules.
 //
-// A `@grad` function lowers to a pure derivative sibling, `__f__rev`, returning the loss
-// and a generated `GradsOf_f` bundle with one owned gradient per differentiated
-// parameter. What that pair looks like is fixed entirely by the signature, so the
+// A `@grad` function lowers to a pure derivative sibling, `__f__rev`, returning what
+// `grad(f(args))` yields: the result and its gradient, one value per differentiated
+// parameter. What that is follows from the signature alone (`grad_types.rs`), so the
 // signature is what is checked here; which operations the body may use is the transform's
 // own rule set, and the transform reports a construct it cannot differentiate itself.
 //
-// `order: 2` asks for second derivatives as well (`.hessian()`), `order: 1` is the default
-// spelled out, and no other order has an accessor. A method takes first derivatives only.
+// `order: 2` asks for second derivatives as well, `order: 1` is the default spelled out, and
+// there is no other. A method takes first derivatives only.
 //
 // `wrt: [...]` picks what is differentiated: a parameter by name, or a tensor reached from
 // a method's receiver through exported fields and literal array positions, `self.encoder.w`
-// or `self.heads[1]`. Without it every tensor parameter is
-// differentiated and a method's receiver is a constant. Whatever is differentiated is held
-// to one rule: `.backward()` writes its gradient slot after the call returns, so a
-// parameter is borrowed `&mut`, and a path through the receiver needs `&mut self`.
-// Everything else is a constant and may be passed however the function wants.
+// or `self.heads[1]`. Without it every float scalar and float tensor parameter is
+// differentiated and a method's receiver is a constant. The derivative reads its inputs
+// after the forward computation, so nothing is taken `&mut`.
 
 use ast_types::{
     Attribute, AttributeNamedArg, Expr, FunctionDef, ImplDef, Item, MethodDef, Parameter, SelfParam,
@@ -26,9 +24,10 @@ use crate::errors::TypeError;
 use crate::types::{ArrayLen, Type};
 
 use super::TypeChecker;
+use super::grad_types::{self, GRADIENT, struct_name};
 
 /// The attribute that asks for a derivative.
-const GRAD_ATTRIBUTE: &str = "grad";
+pub(super) const GRAD_ATTRIBUTE: &str = "grad";
 
 /// The attribute declaring a function a constant to every derivative that calls it.
 const NO_GRAD_ATTRIBUTE: &str = "no_grad";
@@ -39,34 +38,21 @@ const CHECKPOINT_ATTRIBUTE: &str = "checkpoint";
 /// The attributes whose functions no derivative goes through.
 const WITHOUT_DERIVATIVE: [&str; 4] = [NO_GRAD_ATTRIBUTE, "gpu", "kernel", "test"];
 
-/// The generated bundle's name prefix. Duplicated in `hir-lowering`, which emits the
-/// struct; the two slices must agree, and a clash is caught here, where it has a span.
-const BUNDLE_PREFIX: &str = "GradsOf_";
-
 /// The argument selecting what is differentiated.
-const WRT_LABEL: &str = "wrt";
+pub(super) const WRT_LABEL: &str = "wrt";
 
-/// The argument selecting how many derivatives `.backward()` fills.
-const ORDER_LABEL: &str = "order";
+/// The argument selecting how many derivatives `grad` returns.
+pub(super) const ORDER_LABEL: &str = "order";
 
-/// The orders with an accessor: `.grad()` reads the first, `.hessian()` the second.
+/// The orders `grad` returns: the gradient alone, or the Hessian with it.
 const FIRST_ORDER: i128 = 1;
-const SECOND_ORDER: i128 = 2;
+pub(super) const SECOND_ORDER: i128 = 2;
 
 /// The receiver's name, the root of every field path a method's `wrt:` may list.
-const RECEIVER: &str = "self";
+pub(super) const RECEIVER: &str = "self";
 
-/// Which of a `@grad` function's arguments its `.backward()` writes a gradient slot through,
-/// and so holds borrowed from the call to the `.backward()`.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct GradSelection {
-    /// One flag per declared parameter, the receiver excluded.
-    pub(crate) params: Vec<bool>,
-    /// Whether a `wrt:` path reaches a tensor through the receiver.
-    pub(crate) receiver: bool,
-    /// Whether the function takes a receiver, which a call by path passes first.
-    pub(crate) method: bool,
-}
+/// What a `@grad` signature differentiates, by the name of each gradient.
+type Gradients = Vec<String>;
 
 /// A `@grad` attribute's arguments.
 struct GradArguments<'a> {
@@ -78,10 +64,9 @@ struct GradArguments<'a> {
 /// The receiver a method's `wrt:` paths start from.
 struct Receiver<'a> {
     type_name: &'a str,
-    self_param: Option<&'a SelfParam>,
 }
 
-fn grad_attribute(attributes: &[Attribute]) -> Option<&Attribute> {
+pub(super) fn grad_attribute(attributes: &[Attribute]) -> Option<&Attribute> {
     attributes
         .iter()
         .find(|attr| attr.name.name == GRAD_ATTRIBUTE)
@@ -93,10 +78,14 @@ fn checkpoint_attribute(attributes: &[Attribute]) -> Option<&Attribute> {
         .find(|attr| attr.name.name == CHECKPOINT_ATTRIBUTE)
 }
 
-/// Whether `ty` is the rank-0 `f32` tensor a differentiated function returns. The reverse
-/// pass seeds with `1.0` at that type, which is why no seed parameter exists.
+/// Whether `ty` is the number a differentiated function returns: a float scalar or a rank-0
+/// float tensor. The reverse pass seeds with `1.0` at that type, which is why no seed
+/// parameter exists.
 fn is_scalar_loss(ty: &Type) -> bool {
-    matches!(ty, Type::Tensor { element, shape } if **element == Type::F32 && shape.is_empty())
+    match ty {
+        Type::Tensor { element, shape } => element.is_float() && shape.is_empty(),
+        ty => ty.is_float(),
+    }
 }
 
 /// What a signature rule reports against: the name a diagnostic spells, where it points,
@@ -109,31 +98,18 @@ struct SignatureSite<'a> {
     generic: bool,
 }
 
-/// Why a differentiated parameter cannot be differentiated, or `None` when it can.
-fn differentiated_param_problem(ty: &Type, generic: bool) -> Option<&'static str> {
-    let Type::Reference {
-        inner,
-        mutable: true,
-    } = ty
-    else {
-        return Some(
-            "must be borrowed `&mut`, because it is differentiated and its gradient is written after the call returns",
-        );
-    };
-    differentiated_tensor_problem(inner, generic)
-}
-
-/// Why a tensor cannot be differentiated, or `None` when it can.
+/// Why a value of type `ty` cannot be differentiated, or `None` when it can.
 ///
 /// A shape parameter is an extent every instance fixes, so a generic function's template
 /// may name one; only a dynamic `?` axis has no static shape to give a gradient buffer.
-fn differentiated_tensor_problem(ty: &Type, generic: bool) -> Option<&'static str> {
+fn differentiation_problem(ty: &Type, generic: bool) -> Option<&'static str> {
     let Type::Tensor { element, shape } = ty else {
-        return None;
+        return (!ty.is_float())
+            .then_some("; only an `f32` or `f64` scalar or tensor has a derivative");
     };
     if !element.is_float() {
         return Some(
-            "has an element type other than `f32` or `f64`, the two that have a derivative",
+            ", which has an element type other than `f32` or `f64`, the two that have a derivative",
         );
     }
     if shape.iter().any(|axis| match axis.extent {
@@ -142,7 +118,7 @@ fn differentiated_tensor_problem(ty: &Type, generic: bool) -> Option<&'static st
         _ => true,
     }) {
         return Some(
-            "has an extent that is not a literal; a gradient buffer is shaped like its parameter and needs a static shape",
+            ", which has an extent that is not a literal; a gradient buffer is shaped like its parameter and needs a static shape",
         );
     }
     None
@@ -255,6 +231,9 @@ impl TypeChecker {
             };
             (params, *ret)
         };
+        self.enter_generic_scope(&func.generics, &func.lifetimes);
+        let result = self.resolve_quietly(&grad_types::gradient_result(func));
+        self.exit_generic_scope();
         let name = &func.name.name;
         let signature = SignatureSite {
             name,
@@ -265,18 +244,81 @@ impl TypeChecker {
         };
         // Recorded even when the signature is refused: the call sites then check against
         // the intent, and the refusal is reported once, here.
-        let selection = self.check_grad_signature(&signature, &params, &ret, wrt, None);
-        self.grad_functions.insert(name.clone(), selection);
+        self.grad_results
+            .insert(name.clone(), result.unwrap_or(Type::Unknown));
+        let _ = self.check_grad_signature(&signature, &params, &ret, wrt, None);
+    }
 
-        // `__f__rev` needs no such test: declared names may not contain `__` at all.
-        let bundle = format!("{BUNDLE_PREFIX}{name}");
-        if self.struct_defs.contains_key(&bundle) || self.generic_structs.contains_key(&bundle) {
-            self.record_error(TypeError::GradGeneratedNameTaken {
-                function: name.clone(),
-                generated: bundle,
-                span: func.name.span,
-            });
+    /// [`TypeChecker::resolve_type`] of a type built from annotations already resolved once,
+    /// whose errors were reported then.
+    fn resolve_quietly(&mut self, ty: &ast_types::Type) -> Option<Type> {
+        let reported = self.errors.len();
+        let resolved = self.resolve_type(ty);
+        self.errors.truncate(reported);
+        resolved
+    }
+
+    /// Declare the struct holding the gradients of each `@grad` method that differentiates
+    /// several values, `Model::loss::Grad`, so a signature may name it. Returns the methods.
+    pub(crate) fn predeclare_method_gradients<'a>(
+        &mut self,
+        items: &'a [Item],
+    ) -> Vec<(&'a ImplDef, &'a MethodDef)> {
+        let mut declared = Vec::new();
+        for item in items {
+            let Item::Impl(def) = item else { continue };
+            for method in &def.methods {
+                let Some(attr) = grad_attribute(&method.attributes) else {
+                    continue;
+                };
+                let listed = attr.named.iter().find(|arg| arg.label.name == WRT_LABEL);
+                let count = match listed.map(|arg| &arg.value) {
+                    Some(Expr::ArrayLiteral { elements, .. }) => elements.len(),
+                    _ => grad_types::differentiated(&method.params, &method.attributes).len(),
+                };
+                if count > 1 {
+                    self.struct_defs
+                        .insert(method_struct_name(def, method), Vec::new());
+                    self.struct_modules
+                        .insert(method_struct_name(def, method), def.module);
+                    declared.push((def, method));
+                }
+            }
         }
+        declared
+    }
+
+    /// Give each struct [`Self::predeclare_method_gradients`] declared its fields. A gradient
+    /// the signature rules refuse is left out; they report it.
+    pub(crate) fn resolve_method_gradients(&mut self, methods: &[(&ImplDef, &MethodDef)]) {
+        for (def, method) in methods {
+            let fields = self.method_gradients(def, method);
+            self.struct_defs
+                .insert(method_struct_name(def, method), fields);
+        }
+    }
+
+    /// The name and type of each gradient of a `@grad` method: its differentiated
+    /// parameters, then the paths its `wrt:` lists.
+    fn method_gradients(&mut self, def: &ImplDef, method: &MethodDef) -> Vec<(String, Type)> {
+        let mut gradients = Vec::new();
+        for param in grad_types::differentiated(&method.params, &method.attributes) {
+            if let Some(ty) = self.resolve_quietly(&param.ty) {
+                gradients.push((param.name.name.clone(), ty.referent().clone()));
+            }
+        }
+        if let Some(Expr::ArrayLiteral { elements, .. }) =
+            grad_types::grad_argument(&method.attributes, WRT_LABEL)
+        {
+            for entry in elements {
+                if let Some(name) = field_path_name(entry)
+                    && let Ok(ty) = self.field_path_type(entry, &def.type_name.name)
+                {
+                    gradients.push((name, ty));
+                }
+            }
+        }
+        gradients
     }
 
     /// A `@grad` method. Its signature rules are a free function's, applied to the
@@ -333,14 +375,19 @@ impl TypeChecker {
             return;
         };
 
-        // A `wrt:` naming a field, or a `@model` receiver, writes gradient slots reachable
-        // through the receiver after the call returns, and a receiver the call consumed
-        // has nowhere to keep them. A constant receiver holds to the same form, so adding
-        // a `wrt:` never changes which receivers are legal.
-        if matches!(method.self_param, Some(SelfParam::Owned)) {
+        // The derivative reads the receiver after the forward computation, so a method that
+        // writes or consumes it has no one value to differentiate at.
+        let taken = match method.self_param {
+            Some(SelfParam::Owned) => Some("self"),
+            Some(SelfParam::RefMut) => Some("&mut self"),
+            _ => None,
+        };
+        if let Some(taken) = taken {
             self.record_error(TypeError::GradSignature {
                 function: name.clone(),
-                problem: "takes `self` by value; a `@grad` method borrows its receiver, as `&self` or `&mut self`".to_string(),
+                problem: format!(
+                    "takes `{taken}`; a `@grad` method borrows its receiver shared, as `&self`"
+                ),
                 span: method.name.span,
             });
         }
@@ -352,23 +399,25 @@ impl TypeChecker {
             params: &method.params,
             generic: false,
         };
-        let receiver = Receiver {
-            type_name,
-            self_param: method.self_param.as_ref(),
-        };
-        let mut selection = self.check_grad_signature(
+        let receiver = Receiver { type_name };
+        let _ = self.check_grad_signature(
             &signature,
             params.get(1..).unwrap_or_default(),
             &ret,
             wrt,
             Some(&receiver),
         );
-        selection.method = method.self_param.is_some();
-        self.grad_functions.insert(key, selection);
+        let gradient = match self.method_gradients(def, method).as_slice() {
+            [(_, only)] => only.clone(),
+            [] => Type::Unknown,
+            _ => Type::Struct(method_struct_name(def, method)),
+        };
+        self.grad_results
+            .insert(key, Type::Tuple(vec![(*ret).clone(), gradient]));
     }
 
     /// The arguments of `attr`, or `None` when it takes one `@grad` does not, or an
-    /// `order:` no accessor reads, which is reported here.
+    /// `order:` there is none of, which is reported here.
     fn grad_arguments<'a>(&mut self, attr: &'a Attribute) -> Option<GradArguments<'a>> {
         if let Some(arg) = attr.args.first() {
             self.record_error(TypeError::GradFormUnsupported {
@@ -420,9 +469,9 @@ impl TypeChecker {
         Some(GradArguments { wrt, second_order })
     }
 
-    /// The rules every `@grad` signature obeys, whatever declares it: the loss is a
-    /// rank-0 `f32` tensor, and everything differentiated is a differentiable tensor that
-    /// `.backward()` can write a gradient slot through. Returns what is differentiated.
+    /// The rules every `@grad` signature obeys, whatever declares it: the loss is one float,
+    /// nothing is borrowed `&mut`, and everything differentiated has a derivative. Returns the
+    /// name of each gradient.
     fn check_grad_signature(
         &mut self,
         signature: &SignatureSite<'_>,
@@ -430,54 +479,69 @@ impl TypeChecker {
         ret: &Type,
         wrt: Option<&AttributeNamedArg>,
         receiver: Option<&Receiver<'_>>,
-    ) -> GradSelection {
+    ) -> Gradients {
         let name = signature.name;
-        if !is_scalar_loss(ret) {
-            self.record_error(TypeError::GradSignature {
+        let report = |this: &mut Self, problem: String, span: Span| {
+            this.record_error(TypeError::GradSignature {
                 function: name.to_string(),
-                problem: format!("returns '{ret}'; a differentiated function returns its loss as a rank-0 `Tensor<f32, []>`"),
-                span: signature.return_span.unwrap_or(signature.name_span),
+                problem,
+                span,
             });
-        }
-
-        let selection = match wrt {
-            None => GradSelection {
-                params: params
-                    .iter()
-                    .map(|ty| matches!(ty.referent(), Type::Tensor { .. }))
-                    .collect(),
-                receiver: false,
-                method: false,
-            },
-            Some(wrt) => match self.wrt_selection(signature, params, wrt, receiver) {
-                Some(selection) => selection,
-                None => return GradSelection::default(),
-            },
         };
-
-        for ((param, ty), _) in signature
-            .params
-            .iter()
-            .zip(params.iter())
-            .zip(&selection.params)
-            .filter(|(_, selected)| **selected)
-        {
-            if let Some(problem) = differentiated_param_problem(ty, signature.generic) {
-                self.record_error(TypeError::GradSignature {
-                    function: name.to_string(),
-                    problem: format!("takes '{}' as '{ty}', which {problem}", param.name.name),
-                    span: param.name.span,
-                });
+        if !is_scalar_loss(ret) {
+            report(
+                self,
+                format!(
+                    "returns '{ret}'; a differentiated function returns its loss as an `f32` or `f64`, or a rank-0 tensor of one"
+                ),
+                signature.return_span.unwrap_or(signature.name_span),
+            );
+        }
+        for (param, ty) in signature.params.iter().zip(params) {
+            if matches!(ty, Type::Reference { mutable: true, .. }) {
+                report(
+                    self,
+                    format!(
+                        "takes '{}' as '{ty}'; the derivative reads its inputs after the forward computation, so a `@grad` function borrows them shared, `&`",
+                        param.name.name
+                    ),
+                    param.name.span,
+                );
             }
         }
-        if wrt.is_none() && !selection.params.contains(&true) {
-            self.record_error(TypeError::GradSignature {
-                function: name.to_string(),
-                problem: "has no tensor parameter to differentiate with respect to".to_string(),
-                span: signature.name_span,
-            });
+        if let Some(wrt) = wrt {
+            return self
+                .wrt_selection(signature, params, wrt, receiver)
+                .unwrap_or_default();
         }
-        selection
+
+        let mut gradients = Gradients::new();
+        for (param, ty) in signature.params.iter().zip(params) {
+            let value = ty.referent();
+            // Whether a tensor of a type parameter's elements has a gradient is known only at
+            // an instance, and what `grad` returns may not depend on that.
+            let open = matches!(value, Type::Tensor { element, .. } if matches!(**element, Type::Generic(_)));
+            if !open && !grad_types::is_float_value(&param.ty) {
+                continue;
+            }
+            if let Some(problem) = differentiation_problem(value, signature.generic) {
+                report(
+                    self,
+                    format!("takes '{}' as '{ty}'{problem}", param.name.name),
+                    param.name.span,
+                );
+            }
+            gradients.push(param.name.name.clone());
+        }
+        if gradients.is_empty() {
+            report(
+                self,
+                "has no float scalar or float tensor parameter to differentiate with respect to"
+                    .to_string(),
+                signature.name_span,
+            );
+        }
+        gradients
     }
 
     /// What a `wrt:` list selects, or `None` when it is not a list at all. Every entry it
@@ -488,7 +552,7 @@ impl TypeChecker {
         params: &[Type],
         wrt: &AttributeNamedArg,
         receiver: Option<&Receiver<'_>>,
-    ) -> Option<GradSelection> {
+    ) -> Option<Gradients> {
         let name = signature.name;
         let report = |this: &mut Self, problem: String, span: Span| {
             this.record_error(TypeError::GradSignature {
@@ -515,74 +579,60 @@ impl TypeChecker {
             return None;
         }
 
-        let mut selection = GradSelection {
-            params: vec![false; params.len()],
-            receiver: false,
-            method: false,
-        };
-        let mut paths: Vec<String> = Vec::new();
+        let mut gradients = Gradients::new();
+        let mut listed: Vec<String> = Vec::new();
         for entry in elements {
             let span = entry.span();
-            if let Expr::Identifier(ident) = entry
-                && ident.name != RECEIVER
-            {
-                let problem = self.select_param(signature, params, &ident.name, &mut selection);
-                if let Some(problem) = problem {
-                    report(self, problem, span);
+            let (path, name, problem) = match entry {
+                Expr::Identifier(ident) if ident.name != RECEIVER => (
+                    ident.name.clone(),
+                    Some(ident.name.clone()),
+                    param_problem(signature, params, &ident.name),
+                ),
+                _ => {
+                    let Some(path) = field_path_text(entry) else {
+                        report(self, "lists an entry in `wrt:` that is neither a parameter name nor a field path rooted at `self`".to_string(), span);
+                        continue;
+                    };
+                    let problem = match receiver {
+                        None => Some(format!(
+                            "lists '{path}' in `wrt:`, but only a method's `wrt:` may name a field of `self`"
+                        )),
+                        Some(receiver) => {
+                            self.field_problem(&path, entry, receiver, signature.generic)
+                        }
+                    };
+                    (path, field_path_name(entry), problem)
                 }
-                continue;
-            }
-            let Some(path) = field_path_text(entry) else {
-                report(self, "lists an entry in `wrt:` that is neither a parameter name nor a field path rooted at `self`".to_string(), span);
-                continue;
-            };
-            let problem = match receiver {
-                None => Some(format!(
-                    "lists '{path}' in `wrt:`, but only a method's `wrt:` may name a field of `self`"
-                )),
-                Some(receiver) => self.select_field(&path, entry, receiver, signature.generic),
             };
             if let Some(problem) = problem {
                 report(self, problem, span);
-            } else if paths.contains(&path) {
-                report(self, format!("lists '{path}' in `wrt:` twice"), span);
-            } else {
-                paths.push(path);
-                selection.receiver = true;
+                continue;
             }
+            if listed.contains(&path) {
+                report(self, format!("lists '{path}' in `wrt:` twice"), span);
+                continue;
+            }
+            listed.push(path.clone());
+            let Some(name) = name else { continue };
+            if gradients.contains(&name) {
+                report(
+                    self,
+                    format!(
+                        "lists '{path}' in `wrt:`, whose gradient would be named '{name}' like that of an earlier entry; a gradient is named after the last field of its path"
+                    ),
+                    span,
+                );
+                continue;
+            }
+            gradients.push(name);
         }
-        Some(selection)
-    }
-
-    /// Select the parameter `name`, or say why it cannot be.
-    fn select_param(
-        &self,
-        signature: &SignatureSite<'_>,
-        params: &[Type],
-        name: &str,
-        selection: &mut GradSelection,
-    ) -> Option<String> {
-        let Some(position) = signature.params.iter().position(|p| p.name.name == name) else {
-            return Some(format!(
-                "lists '{name}' in `wrt:`, which is not one of its parameters"
-            ));
-        };
-        if selection.params[position] {
-            return Some(format!("lists '{name}' in `wrt:` twice"));
-        }
-        let ty = params.get(position)?;
-        if !matches!(ty.referent(), Type::Tensor { .. }) {
-            return Some(format!(
-                "lists '{name}' in `wrt:`, which is a '{ty}'; only a tensor has a gradient"
-            ));
-        }
-        selection.params[position] = true;
-        None
+        Some(gradients)
     }
 
     /// Why the field path `entry` (rendered as `path`) cannot be differentiated through
     /// `receiver`, or `None` when it can.
-    fn select_field(
+    fn field_problem(
         &self,
         path: &str,
         entry: &Expr,
@@ -595,18 +645,11 @@ impl TypeChecker {
         };
         if !matches!(leaf, Type::Tensor { .. }) {
             return Some(format!(
-                "lists '{path}' in `wrt:`, which is a '{leaf}'; only a tensor has a gradient"
+                "lists '{path}' in `wrt:`, which is a '{leaf}'; only a tensor field has a gradient"
             ));
         }
-        if let Some(problem) = differentiated_tensor_problem(&leaf, generic) {
-            return Some(format!("lists '{path}' in `wrt:`, which {problem}"));
-        }
-        if !matches!(receiver.self_param, Some(SelfParam::RefMut)) {
-            return Some(format!(
-                "lists '{path}' in `wrt:`, reached through the receiver, so it must take `&mut self`: `.backward()` writes that field's gradient slot after the call returns"
-            ));
-        }
-        None
+        differentiation_problem(&leaf, generic)
+            .map(|problem| format!("lists '{path}' in `wrt:`{problem}"))
     }
 
     /// The type a `wrt:` field path reaches from a receiver of type `type_name`, or why it
@@ -670,6 +713,44 @@ impl TypeChecker {
             }
             _ => Err("is not a field path rooted at `self`".to_string()),
         }
+    }
+}
+
+/// Why the parameter `name` cannot be differentiated, or `None` when it can.
+fn param_problem(signature: &SignatureSite<'_>, params: &[Type], name: &str) -> Option<String> {
+    let Some(position) = signature.params.iter().position(|p| p.name.name == name) else {
+        return Some(format!(
+            "lists '{name}' in `wrt:`, which is not one of its parameters"
+        ));
+    };
+    let ty = params.get(position)?;
+    let problem = differentiation_problem(ty.referent(), signature.generic)?;
+    Some(match ty.referent() {
+        Type::Tensor { .. } => format!("lists '{name}' in `wrt:`{problem}"),
+        _ => format!("lists '{name}' in `wrt:`, which is a '{ty}'{problem}"),
+    })
+}
+
+/// The struct holding the gradients of the method `method` of `def`'s type.
+fn method_struct_name(def: &ImplDef, method: &MethodDef) -> String {
+    let owner = struct_name(&def.type_name.name, &method.name.name);
+    struct_name(&owner, GRADIENT)
+}
+
+/// What the gradient of the field path `entry` is named: the path's last field, followed by
+/// the array positions read from it, `w` for `self.layer.w` and `heads_1` for
+/// `self.heads[1]`.
+fn field_path_name(entry: &Expr) -> Option<String> {
+    match entry {
+        Expr::FieldAccess { object, field, .. } => {
+            field_path_text(object).map(|_| field.name.clone())
+        }
+        Expr::Index { object, index, .. } => Some(format!(
+            "{}_{}",
+            field_path_name(object)?,
+            literal_position(index)?
+        )),
+        _ => None,
     }
 }
 

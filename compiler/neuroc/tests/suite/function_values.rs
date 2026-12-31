@@ -148,7 +148,7 @@ fn closure_stages_differentiate_where_they_are_written() {
 func square(x: f32) -> f32 { x * x }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val a = w[0] |> (|x| x * 3.0)
     val both = square >> (|x| x + w[1])
     return Tensor::scalar(a + both(w[0]))
@@ -156,9 +156,7 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (l, g) = grad(loss(&w))
     // l = 3 + (1 + 2) = 6; dl/dw0 = 3 + 2 w0 = 5; dl/dw1 = 1.
     (l.sum() + g[0] * 10.0 + g[1]) as i32
 }

@@ -60,6 +60,10 @@ impl Lowerer {
                 }
             }
         }
+        let grad_methods = crate::autodiff::methods_with_gradient_struct(items);
+        for (name, ..) in &grad_methods {
+            self.structs.insert(name.clone(), Vec::new());
+        }
         for item in items {
             if let Item::Struct(def) = item
                 && def.generics.is_empty()
@@ -67,6 +71,11 @@ impl Lowerer {
                 self.register_struct(def)?;
             }
         }
+        for (name, owner, method) in grad_methods {
+            let fields = self.method_gradients(owner, method)?;
+            self.structs.insert(name, fields);
+        }
+        self.grad_takes_functions = crate::autodiff::grad_takes_functions(items);
         for item in items {
             if let Item::Enum(def) = item
                 && def.generics.is_empty()
@@ -357,8 +366,9 @@ impl Lowerer {
                 self.extent_sigs.insert(mangled.clone(), sig);
             }
             if crate::autodiff::is_grad(&method.attributes) {
-                let names = method.params.iter().map(|p| p.name.name.clone()).collect();
-                let grad = crate::autodiff::GradParams::of(names, &method.attributes)?;
+                let result = self.method_gradient_result(struct_name, method)?;
+                let grad =
+                    crate::autodiff::GradParams::of(&method.params, &method.attributes, result)?;
                 self.grad_params.insert(mangled.clone(), grad);
             }
             self.impl_methods
@@ -574,7 +584,8 @@ impl Lowerer {
             self.extent_sigs.insert(func.name.name.clone(), sig);
         }
         if crate::autodiff::is_grad(&func.attributes) {
-            let grad = crate::autodiff::GradParams::of(crate::param_names(func), &func.attributes)?;
+            let result = self.resolve_type(&crate::autodiff::gradient_result(func))?;
+            let grad = crate::autodiff::GradParams::of(&func.params, &func.attributes, result)?;
             self.grad_params.insert(func.name.name.clone(), grad);
         }
         Ok(())

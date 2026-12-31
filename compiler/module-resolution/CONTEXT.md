@@ -41,6 +41,8 @@ base in one offset space.
 - **A path's head is looked up the same way, then starts at the program's root directory**, not
   the writing file's; `./` and `../` are relative to the file. An unknown head in two segments is
   a type the checker owns (`Vec::new`). In three or more it is `UnknownModule`.
+- **`loss::Grad` in a type** names a struct the compiler declares under a `@grad` function, so the path
+  resolves through the function (or `Type::method`) and the last segment is left for the checker.
 
 ### Modules
 - **Discovery is reference-driven.** Globbing a directory would pull every unrelated program in

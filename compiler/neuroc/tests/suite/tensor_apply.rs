@@ -256,7 +256,7 @@ fn regression_a_borrowed_temporary_was_refused_by_tensor_builtins() {
 struct H { t: Tensor<f32, [2]>, n: string }
 func mk(x: &Tensor<f32, [2]>) -> H { H { t: x * 3.0, n: "ab" + "c" } }
 @grad
-func f(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(x.zip(&(x * 2.0), |a, b| a * b).sum()) }
+func f(x: &Tensor<f32, [2]>) -> Tensor<f32, []> { Tensor::scalar(x.zip(&(x * 2.0), |a, b| a * b).sum()) }
 func main() -> i32 {
     mut t: f32 = 0.0
     for r in 0..10 {
@@ -270,9 +270,8 @@ func main() -> i32 {
         val g = x.gather(&(&ids * 1))
         val c = x.zip(&(&x * 1.0), |a, b| a * b).zip(&x, |a, b| a + b)
         t += y.sum() + s.sum() + z.sum() + e + g.sum() + gen(&x) + c.sum()
-        val l = f(&mut x)
-        l.backward()
-        t += x.grad()[1]
+        val (_, gx) = grad(f(&x))
+        t += gx[1]
     }
     (t / 10.0) as i32
 }

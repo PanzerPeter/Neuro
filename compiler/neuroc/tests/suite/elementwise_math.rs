@@ -120,7 +120,7 @@ func main() -> i32 {
 }
 
 #[test]
-fn every_rule_differentiates_through_backward() {
+fn every_rule_differentiates_in_reverse() {
     let test = CompileTest::new();
     // The hand derivative of each term at w = [0.5, 1.0, 2.0]: exp, 1/x, 1/(2 sqrt x),
     // 1 - tanh^2 and 3 x^2 per element, plus exp + 2x + sign for the scalar terms of w0.
@@ -129,7 +129,7 @@ fn every_rule_differentiates_through_backward() {
         "math_grad.nr",
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val e = w.exp()
     val l = w.log()
     val s = w.sqrt()
@@ -142,9 +142,7 @@ func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [3]> = [0.5, 1.0, 2.0]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (_, g) = grad(loss(&w))
     mut code: i32 = 0
     if close(g[0] as f64, 9.540997055552731) { code += 1 }
     if close(g[1] as f64, 7.6382561700730705) { code += 2 }
@@ -164,15 +162,13 @@ fn the_gradient_of_abs_is_zero_at_exactly_zero() {
         "math_abs_grad.nr",
         r#"
 @grad
-func l1(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func l1(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     return Tensor::scalar(w.abs().sum())
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [3]> = [-2.0, 0.0, 3.0]
-    val l = l1(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (_, g) = grad(l1(&w))
     mut code: i32 = 0
     if g[0] == -1.0 { code += 1 }
     if g[1] == 0.0 { code += 2 }
@@ -189,7 +185,7 @@ fn math_on_half_precision_in_a_grad_body_is_refused_where_it_is() {
     let test = CompileTest::new();
     let source = r#"
 @grad(wrt: [w])
-func loss(w: &mut Tensor<f32, [2]>, h: &Tensor<bf16, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, h: &Tensor<bf16, [2]>) -> Tensor<f32, []> {
     val r = h.sqrt()
     return Tensor::scalar(w.sum())
 }
@@ -304,7 +300,7 @@ func main() -> i32 {
 }
 
 #[test]
-fn sin_cos_erf_and_clamp_differentiate_through_backward() {
+fn sin_cos_erf_and_clamp_differentiate_in_reverse() {
     let test = CompileTest::new();
     // At w = [0.25, -0.75, 2.0], each element's derivative is cos(w) - sin(w) +
     // 2/sqrt(pi) exp(-w^2) + (1 inside [-0.75, 1.0], else 0): the lower bound itself is
@@ -314,7 +310,7 @@ fn sin_cos_erf_and_clamp_differentiate_through_backward() {
         "math_trig_grad.nr",
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val s = w.sin()
     val c = w.cos()
     val e = w.erf()
@@ -324,9 +320,7 @@ func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [3]> = [0.25, -0.75, 2.0]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (_, g) = grad(loss(&w))
     mut code: i32 = 0
     if close(g[0] as f64, 2.7815225918) { code += 1 }
     if close(g[1] as f64, 3.0562586981) { code += 2 }
@@ -350,7 +344,7 @@ fn regression_clamp_gradient_on_an_infinite_bound_is_not_nan() {
         "clamp_infinite_bound_grad.nr",
         r#"
 @grad
-func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [3]>) -> Tensor<f32, []> {
     val inf = 1.0f32 / 0.0f32
     val t = w.clamp(-inf, inf).sum() * 0.0f32
     val s = w[1].clamp(-inf, 1.0f32) * 2.0f32
@@ -360,9 +354,7 @@ func loss(w: &mut Tensor<f32, [3]>) -> Tensor<f32, []> {
 func main() -> i32 {
     val inf = 1.0f32 / 0.0f32
     mut w: Tensor<f32, [3]> = [inf, -inf, 5.0]
-    val l = loss(&mut w)
-    l.backward()
-    val g = w.grad()
+    val (_, g) = grad(loss(&w))
     mut code: i32 = 0
     if g[0] == 0.0f32 { code += 1 }
     if g[1] == 2.0f32 { code += 2 }

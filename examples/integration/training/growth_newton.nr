@@ -1,5 +1,5 @@
 // A growth curve fitted by Newton's method through recursion. Integration example:
-// `@grad(order: 2)` with `.hessian()`, a recursive helper differentiated twice, a closure
+// `@grad(order: 2)` returning a Hessian, a recursive helper differentiated twice, a closure
 // over a tensor of the loss, a recursive helper that takes a function value, `pool` around
 // every step, a `Vec` of `Copy` structs recording the run, and string interpolation.
 
@@ -19,7 +19,7 @@ func square(v: f32) -> f32 { v * v }
 
 // p is (a, r): the model is a (1 + r)^t, fitted to four yearly values of 2 (1.1)^t.
 @grad(order: 2)
-func fit_loss(p: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func fit_loss(p: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val a = p[0]
     val r = p[1]
     val e1 = a * compound(r, 1) - 2.2
@@ -47,11 +47,10 @@ func main() -> i32 {
         mut measured = 0.0f32
         val (a, r) = (p[0], p[1])
         pool {
-            val loss = fit_loss(&mut p)
-            loss.backward()
-            val (g0, g1) = (p.grad()[0], p.grad()[1])
-            val (h00, h01) = (p.hessian()[0, 0], p.hessian()[0, 1])
-            val (h10, h11) = (p.hessian()[1, 0], p.hessian()[1, 1])
+            val (loss, gp, h) = grad(fit_loss(&p))
+            val (g0, g1) = (gp[0], gp[1])
+            val (h00, h01) = (h[0, 0], h[0, 1])
+            val (h10, h11) = (h[1, 0], h[1, 1])
             // The Newton step solves H d = g for the 2 x 2 Hessian.
             val det = h00 * h11 - h01 * h10
             measured = loss.item()

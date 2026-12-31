@@ -8,8 +8,8 @@ use crate::compile_harness::{CompileTest, run};
 use std::process::Command;
 
 const LOSS: &str = r#"
-@grad
-func loss(w: &mut Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func loss(w: &Tensor<f32, [2]>, scale: f32) -> Tensor<f32, []> {
     val squares = w * w
     return Tensor::scalar(squares.sum() * scale)
 }
@@ -61,7 +61,7 @@ fn a_body_the_transform_refuses_is_reported_where_it_is() {
     let test = CompileTest::new();
     let source = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val top = w.max()
     return Tensor::scalar(top)
 }
@@ -77,26 +77,11 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 #[test]
-fn a_signature_the_transform_cannot_serve_is_a_type_error() {
-    let test = CompileTest::new();
-    let source = r#"
-@grad
-func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-    Tensor::scalar(w.sum())
-}
-"#;
-    let diagnostics = test
-        .check("grad_shared_param.nr", source)
-        .expect_err("a differentiated parameter must be `&mut`");
-    assert!(diagnostics.contains("`&mut`"), "{diagnostics}");
-}
-
-#[test]
 fn a_grad_function_with_branches_and_loops_still_runs_as_its_primal() {
     let test = CompileTest::new();
     let source = r#"
 @grad
-func clipped_power(w: &mut Tensor<f32, [2]>, rounds: i32) -> Tensor<f32, []> {
+func clipped_power(w: &Tensor<f32, [2]>, rounds: i32) -> Tensor<f32, []> {
     mut acc = w * 1.0
     mut done = 0
     while done < rounds {
@@ -110,8 +95,8 @@ func clipped_power(w: &mut Tensor<f32, [2]>, rounds: i32) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [2.0, 3.0]
-    val small = clipped_power(&mut w, 2)
-    val clipped = clipped_power(&mut w, 5)
+    val small = clipped_power(&w, 2)
+    val clipped = clipped_power(&w, 5)
     (small.sum() + clipped.sum()) as i32
 }
 "#;
@@ -127,7 +112,7 @@ fn a_refused_statement_in_a_loop_is_reported_where_it_is() {
     let test = CompileTest::new();
     let source = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     while acc.sum() < 10.0 {
         acc = &acc * w
@@ -152,8 +137,8 @@ func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 fn a_generic_grad_function_gets_a_derivative_per_instance() {
     let test = CompileTest::new();
     let source = r#"
-@grad
-func loss<N>(w: &mut Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func loss<N>(w: &Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
     val first = w[0]
     val second = w[1]
     return Tensor::scalar((first * first + second * second) * scale)
@@ -162,8 +147,8 @@ func loss<N>(w: &mut Tensor<f32, [N]>, scale: f32) -> Tensor<f32, []> {
 func main() -> i32 {
     mut a: Tensor<f32, [2]> = [1.0, 2.0]
     mut b: Tensor<f32, [3]> = [1.0, 2.0, 3.0]
-    val la = loss(&mut a, 2.0f32)
-    val lb = loss(&mut b, 1.0f32)
+    val la = loss(&a, 2.0f32)
+    val lb = loss(&b, 1.0f32)
     (la.sum() + lb.sum()) as i32
 }
 "#;
@@ -204,7 +189,7 @@ fn a_grad_function_calling_helpers_runs_and_gets_a_derivative() {
     let test = CompileTest::new();
     let source = r#"
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val h = w * 1.0
     return Tensor::scalar(squared_norm(&h) + larger(w[0], w[1]))
 }
@@ -221,7 +206,7 @@ func larger(a: f32, b: f32) -> f32 {
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&mut w)
+    val l = loss(&w)
     l.sum() as i32
 }
 "#;
@@ -250,7 +235,7 @@ func main() -> i32 {
 
 /// A `@grad` body may call a closure, a composition, a helper taking a function, and a
 /// traversal, and a function-typed parameter of the `@grad` function gets the target each
-/// `.backward()` call passes it.
+/// `grad` call passes it.
 #[test]
 fn a_grad_body_calling_function_values_backpropagates_through_them() {
     let test = CompileTest::new();
@@ -259,7 +244,7 @@ func square(x: f32) -> f32 { x * x }
 func apply(f: (f32) -> f32, x: f32) -> f32 { f(x) }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
     val s = w[1] * 2.0
     val scaled = |x: f32| -> f32 { x * s }
     val both = square >> square
@@ -271,9 +256,7 @@ func loss(w: &mut Tensor<f32, [2]>, f: (f32) -> f32) -> Tensor<f32, []> {
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
     val k = 3.0f32
-    val l = loss(&mut w, |x: f32| -> f32 { x * k })
-    l.backward()
-    val g = w.grad()
+    val (l, g) = grad(loss(&w, |x: f32| -> f32 { x * k }))
     // l = 4 + 1 + 6 + 5; dl/dw0 = s + 4 w0^3 + 2 w0 = 10, dl/dw1 = 2 w0 + k + 2 w1 = 9.
     (l.sum() + g[0] * 10.0 + g[1]) as i32
 }
@@ -291,7 +274,7 @@ fn a_function_value_chosen_at_run_time_is_reported_where_it_is_chosen() {
 func square(x: f32) -> f32 { x * x }
 
 @grad
-func loss(w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val f = if w[0] > 1.0 { square >> square } else { |x: f32| -> f32 { x } }
     return Tensor::scalar(f(w[1]))
 }
@@ -316,7 +299,7 @@ struct Net {
 
 impl Net {
     @grad(wrt: [self.layer.w, self.heads[1], k])
-    func loss(&mut self, k: &mut Tensor<f32, [2]>, frozen: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, k: &Tensor<f32, [2]>, frozen: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         val w = self.layer.w.clone()
         val p = w * k
         return Tensor::scalar(p.sum() + self.heads[1][0] * frozen.sum())
@@ -327,11 +310,10 @@ func main() -> i32 {
     mut net = Net { layer: Layer { w: [1.0, 2.0] }, heads: [[0.0, 0.0], [3.0, 4.0]] }
     mut k: Tensor<f32, [2]> = [5.0, 6.0]
     mut frozen: Tensor<f32, [2]> = [1.0, 1.0]
-    val l = net.loss(&mut k, &mut frozen)
-    l.backward()
-    val w = net.layer.w.grad()
-    val h = net.heads[1].grad()
-    val g = k.grad()
+    val (l, gk) = grad(net.loss(&k, &frozen))
+    val w = &gk.w
+    val h = &gk.heads_1
+    val g = &gk.k
     // l = 17 + 6; dl/dw = k, dl/dheads[1] = [2, 0], dl/dk = w.
     assert(w[0] == 5.0f32 && w[1] == 6.0f32)
     assert(h[0] == 2.0f32 && h[1] == 0.0f32)
@@ -347,14 +329,14 @@ func main() -> i32 {
 
 #[test]
 fn a_grad_method_called_by_path_runs_its_derivative_like_the_method_call() {
-    // BUG-180: `Obj::loss(&o, ...)` took its receiver as the first argument, so
-    // `.backward()` found no `@grad` call and refused the loss.
+    // BUG-180: `Obj::loss(&o, ...)` takes its receiver as the first argument, and was not
+    // recognized as a call of the `@grad` method.
     let shared = r#"
 struct Obj { k: f32 }
 
 impl Obj {
     @grad
-    func loss(&self, w: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         return Tensor::scalar((w * w).sum() * self.k)
     }
 }
@@ -362,9 +344,7 @@ impl Obj {
 func main() -> i32 {
     val o = Obj { k: 1.0 }
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = Obj::loss(&o, &mut w)
-    l.backward()
-    val g = w.grad()
+    val (_, g) = grad(Obj::loss(&o, &w))
     g[1] as i32
 }
 "#;
@@ -377,7 +357,7 @@ struct Net { export layer: Layer }
 
 impl Net {
     @grad(wrt: [self.layer.w, k])
-    func loss(&mut self, k: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, k: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         val w = self.layer.w.clone()
         return Tensor::scalar((w * k).sum())
     }
@@ -386,49 +366,15 @@ impl Net {
 func main() -> i32 {
     mut net = Net { layer: Layer { w: [1.0, 2.0] } }
     mut k: Tensor<f32, [2]> = [5.0, 6.0]
-    val l = Net::loss(&mut net, &mut k)
-    l.backward()
-    val w = net.layer.w.grad()
-    val g = k.grad()
+    val (l, gk) = grad(Net::loss(&net, &k))
+    val w = &gk.w
+    val g = &gk.k
     assert(w[0] == 5.0f32 && w[1] == 6.0f32)
     assert(g[0] == 1.0f32 && g[1] == 2.0f32)
     l.sum() as i32
 }
 "#;
     assert_eq!(run("grad_path_method_wrt.nr", through_receiver), 17);
-}
-
-#[test]
-fn a_tensor_wrt_leaves_out_has_an_empty_slot() {
-    let test = CompileTest::new();
-    let source = r#"
-@grad(wrt: [b])
-func loss(w: &mut Tensor<f32, [2]>, b: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
-    val p = w * b
-    return Tensor::scalar(p.sum())
-}
-
-func main() -> i32 {
-    mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    mut b: Tensor<f32, [2]> = [3.0, 4.0]
-    val l = loss(&mut w, &mut b)
-    l.backward()
-    val g = w.grad()
-    0
-}
-"#;
-    let exe = test.write_source("grad_wrt_empty.nr", source);
-    let exe = test.compile(&exe).expect("compile failed");
-    let output = Command::new(&exe).output().expect("run");
-    assert!(
-        !output.status.success(),
-        "reading an unlisted gradient must panic"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("empty gradient slot"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]
@@ -439,7 +385,7 @@ struct Net { w: Tensor<f32, [2]> }
 
 impl Net {
     @grad(wrt: [self.w])
-    func loss(&mut self) -> Tensor<f32, []> {
+    func loss(&self) -> Tensor<f32, []> {
         return Tensor::scalar(self.w.sum())
     }
 }

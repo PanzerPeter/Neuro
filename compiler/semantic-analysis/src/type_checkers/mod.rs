@@ -99,10 +99,9 @@ pub(crate) struct TypeChecker {
     /// Generic methods, keyed by the method's mangled key in `functions`, generic-impl
     /// instances included, with the parameters each declares itself.
     generic_methods: HashMap<String, MethodGenerics>,
-    /// Functions carrying a `@grad`, generic templates included by name, with what each
-    /// differentiates. A `val` bound directly to a call of one holds the borrows of those
-    /// arguments until its `.backward()`.
-    grad_functions: HashMap<String, grad::GradSelection>,
+    /// Functions carrying a `@grad`, generic templates included by name, with the type
+    /// `grad` of a call to each has.
+    grad_results: HashMap<String, Type>,
     /// Generic struct templates, keyed by name. A generic struct is NOT a
     /// usable type on its own; each distinct set of type arguments is monomorphized
     /// into a distinct nominal struct registered in `struct_defs` on demand. The
@@ -277,8 +276,8 @@ pub(crate) struct TypeChecker {
     /// For each call being checked, innermost last, its span and what its callee's
     /// lifetimes say it keeps of its arguments (`None` for a callee with no summary).
     call_flows: Vec<(shared_types::Span, Option<lifetime_flow::LifetimeFlow>)>,
-    /// The names the body being checked calls `.backward()` on (`backward::backward_losses`).
-    backward_losses: HashSet<String>,
+    /// The `grad` call being checked.
+    grad_call: Option<grad_calls::GradCall>,
     /// Whether the method body being checked took `self` by value. A consuming
     /// receiver owns its value, so its fields may be moved out; every other receiver
     /// is a borrow whose fields belong to the caller.
@@ -546,7 +545,6 @@ struct PoolContext {
     routable: HashSet<(String, usize)>,
 }
 
-mod backward;
 mod closures;
 mod collections;
 mod const_eval;
@@ -558,6 +556,8 @@ mod exhaustiveness;
 mod expressions;
 mod gpu;
 mod grad;
+mod grad_calls;
+mod grad_types;
 mod iteration;
 mod iterator_adapters;
 mod kernel;
@@ -621,7 +621,7 @@ impl TypeChecker {
             consuming_self_methods: HashSet::new(),
             generic_funcs: HashMap::new(),
             generic_methods: HashMap::new(),
-            grad_functions: HashMap::new(),
+            grad_results: HashMap::new(),
             generic_structs: HashMap::new(),
             generic_impls: HashMap::new(),
             registering_instances: Vec::new(),
@@ -673,7 +673,7 @@ impl TypeChecker {
             current_param_scope: 0,
             flow_governs_returns: false,
             call_flows: Vec::new(),
-            backward_losses: HashSet::new(),
+            grad_call: None,
             self_is_owned: false,
             self_reborrows: HashMap::new(),
             borrow_free_calls: HashSet::new(),
@@ -1255,6 +1255,7 @@ impl TypeChecker {
 
     /// Check a complete program
     pub(crate) fn check_program(&mut self, items: &[Item]) -> Result<(), ()> {
+        let items = &*grad_types::with_gradient_structs(items);
         // Pass 0z: reject declared names containing the reserved `__` separator before
         // anything mangles with it, so a collision surfaces as a diagnostic on the
         // declaration rather than as a duplicate symbol in the backend.
@@ -1302,10 +1303,12 @@ impl TypeChecker {
             })
             .filter(|def| self.predeclare_struct(def))
             .collect();
+        let grad_methods = self.predeclare_method_gradients(items);
         for def in structs {
             self.resolve_struct_fields(def);
         }
         self.refresh_early_instances();
+        self.resolve_method_gradients(&grad_methods);
 
         // A hand-written `impl Copy` makes its struct `Copy` exactly as the derive does, so
         // it is recorded with the derives, before anything asks.

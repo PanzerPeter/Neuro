@@ -9,7 +9,7 @@ func soften(v: f32) -> f32 {
 
 // A gain per pixel and one shared shift, fitted so that every softened pixel reads 0.6.
 @grad
-func fit(gain: &mut Tensor<f32, [32, 64]>, bias: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+func fit(gain: &Tensor<f32, [32, 64]>, bias: &Tensor<f32, [1]>) -> Tensor<f32, []> {
     val pixels = Tensor::<f32, [32, 64]>::ones() * 0.5f32
     val shift = bias[0]
     val scaled = gain.zip(pixels, |g: f32, p: f32| -> f32 { g * p })
@@ -22,12 +22,11 @@ func main() -> i32 {
     mut gain = Tensor::<f32, [32, 64]>::ones() * 0.2f32
     mut bias: Tensor<f32, [1]> = [0.0]
     mut steps = 0
-    mut loss = fit(&mut gain, &mut bias).sum()
+    mut loss = fit(&gain, &bias).sum()
     while loss > 0.000001 && steps < 500 {
-        val l = fit(&mut gain, &mut bias)
-        l.backward()
-        gain -= gain.grad() * 1000.0
-        bias -= bias.grad() * 0.5
+        val (l, g) = grad(fit(&gain, &bias))
+        gain -= &g.gain * 1000.0
+        bias -= &g.bias * 0.5
         loss = l.sum()
         steps = steps + 1
     }

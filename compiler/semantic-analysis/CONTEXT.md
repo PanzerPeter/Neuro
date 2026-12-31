@@ -234,9 +234,15 @@ Each attribute's form is checked here and its body rules elsewhere: the derivati
 - **`@kernel`** inputs resolve to `&Tensor` and outputs to `&mut Tensor`, and calls borrow them
   (`borrow_kernel_inputs`). An output may be named only to index it inside `unsafe`, to partition it, or to
   pass it to another kernel.
-- **`.backward()`** writes into the `&mut` arguments of an earlier call. `backward_losses` collects such
-  losses before the body is checked, and the loss binding holds those borrows until `.backward()`. Without
-  one the call borrows only for itself.
+- **`grad(f(..))`** is a builtin in `check_plain_call`, after a program's own `grad`. The wrapped call is
+  checked like any other, and only its type changes, to the pair `check_grad_attributes` recorded for `f`
+  (`grad_results`). For a generic `f` the pair replaces the return type before substitution.
+- **Gradient structs** (`f::Grad`, `f::Hessian`) are declarations added to the program before checking,
+  over `f`'s own parameters. A method's is filled from resolved types instead, because a `wrt:` path may
+  cross a generic instance. `grad_types.rs` is a copy of `hir-lowering`'s `autodiff/types.rs`: the names,
+  fields and order must agree.
+- Which parameters are differentiated is read from the written types, so an instance cannot disagree with
+  its template.
 - A `@track_caller` or `@kernel` function is not a value: only a call supplies what it needs.
 
 ### Pool blocks (`pools.rs`)

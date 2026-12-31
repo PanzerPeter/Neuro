@@ -30,7 +30,7 @@ struct Model {
 
 impl Model {
     @grad(wrt: [self.layer.w])
-    func loss(&mut self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         val y = self.layer.forward(x) + &self.bias
         Tensor::scalar((&y * &y).sum() * Layer::make(1.0))
     }
@@ -39,9 +39,7 @@ impl Model {
 func main() -> i32 {
     mut m = Model { layer: Layer { w: [1.0, 2.0], scale: 2.0 }, bias: [0.5, 0.5] }
     val x: Tensor<f32, [2]> = [1.0, -1.0]
-    val l = m.loss(&x)
-    l.backward()
-    val g = m.layer.w.grad()
+    val (l, g) = grad(m.loss(&x))
     println("{l.sum()} {g[0]} {g[1]}")
     return 0
 }
@@ -100,7 +98,7 @@ func note(v: f32) {
 }
 
 @grad
-func f(x: &mut Tensor<f32, [2]>, p: &Poly, cfg: Poly) -> Tensor<f32, []> {
+func f(x: &Tensor<f32, [2]>, p: &Poly, cfg: Poly) -> Tensor<f32, []> {
     val s = p.at(x[0], 0) + Poly::double(x[1])
     val pair = make(x, 3.0)
     val q = Pair { a: x * 2.0, b: 1.0 }
@@ -112,9 +110,7 @@ func f(x: &mut Tensor<f32, [2]>, p: &Poly, cfg: Poly) -> Tensor<f32, []> {
 func main() -> i32 {
     mut x: Tensor<f32, [2]> = [1.0, 2.0]
     val p = Poly { c: [1.0, 2.0, 3.0], name: "p" }
-    val l = f(&mut x, &p, Poly { c: [1.0, 1.0, 1.0], name: "cfg" })
-    l.backward()
-    val g = x.grad()
+    val (l, g) = grad(f(&x, &p, Poly { c: [1.0, 1.0, 1.0], name: "cfg" }))
     println("{l.sum()} {g[0]} {g[1]}")
     return 0
 }
@@ -144,7 +140,7 @@ impl Net {
 
     // a . x  +  sum over 3 iterations of heads[1] . x  +  (a or heads[0]) . x
     @grad(wrt: [self.a, self.heads[1]])
-    func loss(&mut self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         mut total = (x * &self.a).sum()
         for k in 0..3 {
             total = total + (&self.heads[1] * x).sum()
@@ -158,10 +154,9 @@ impl Net {
 func main() -> i32 {
     mut n = Net { a: [1.0, 2.0], heads: [[3.0, 4.0], [5.0, 6.0]], pick: true }
     val x: Tensor<f32, [2]> = [1.0, -1.0]
-    val l = n.loss(&x)
-    l.backward()
-    val ga = n.a.grad()
-    val gh = n.heads[1].grad()
+    val (l, g) = grad(n.loss(&x))
+    val ga = &g.a
+    val gh = &g.heads_1
     println("{l.item()} {ga[0]} {ga[1]} {gh[0]} {gh[1]}")
     return 0
 }
@@ -191,16 +186,13 @@ impl Coef {
 
 // f(w) = k * sum(a * w^2) + w0 * w1 ; H = [[2 k a0, 1], [1, 2 k a1]]
 @grad(order: 2)
-func f(w: &mut Tensor<f32, [2]>, c: Coef) -> Tensor<f32, []> {
+func f(w: &Tensor<f32, [2]>, c: Coef) -> Tensor<f32, []> {
     Tensor::scalar(c.eval(w) + w[0] * w[1])
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = f(&mut w, Coef { a: [1.0, 3.0], k: 0.5, label: "c" })
-    l.backward()
-    val g = w.grad()
-    val h = w.hessian()
+    val (l, g, h) = grad(f(&w, Coef { a: [1.0, 3.0], k: 0.5, label: "c" }))
     println("{l.item()} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 0]} {h[1, 1]}")
     return 0
 }
@@ -229,17 +221,14 @@ impl Poly {
 
 // p(x0) * x1 with p = 1 + 2x + 3x^2
 @grad(order: 2)
-func f(w: &mut Tensor<f32, [2]>, p: &Poly) -> Tensor<f32, []> {
+func f(w: &Tensor<f32, [2]>, p: &Poly) -> Tensor<f32, []> {
     Tensor::scalar(p.at(w[0], 0) * w[1])
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [2]> = [1.0, 2.0]
     val p = Poly { c: [1.0, 2.0, 3.0] }
-    val l = f(&mut w, &p)
-    l.backward()
-    val g = w.grad()
-    val h = w.hessian()
+    val (l, g, h) = grad(f(&w, &p))
     println("{l.item()} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 0]} {h[1, 1]}")
     return 0
 }
@@ -281,7 +270,7 @@ func peek_ref(p: &Pair) -> f32 { p.s.k }
 
 // v = sum(x^2) * 2 ; then scaled by 3: sum(3 x^2) * 2 ; inner.a[0] read directly.
 @grad(order: 2)
-func f(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
+func f(x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     val p = Pair::new(x, 2.0)
     val q = p.scaled(3.0)
     val inner = Pair { a: q.a.clone(), s: Scale { k: 1.0 } }
@@ -291,10 +280,7 @@ func f(x: &mut Tensor<f32, [2]>) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut x: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = f(&mut x)
-    l.backward()
-    val g = x.grad()
-    val h = x.hessian()
+    val (l, g, h) = grad(f(&x))
     println("{l.item()} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 1]}")
     return 0
 }
@@ -330,64 +316,58 @@ func apply(layer: &Layer, x: &Tensor<f32, [2]>) -> f32 {
 }
 
 @grad
-func method(x: &mut Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
+func method(x: &Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
     Tensor::scalar(layer.apply(x))
 }
 
 @grad
-func assoc(x: &mut Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
+func assoc(x: &Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
     val v = Layer::apply_to(layer, x)
     return Tensor::scalar(v)
 }
 
 @grad
-func inline(x: &mut Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
+func inline(x: &Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
     Tensor::scalar(layer.k * (&layer.w * x * x).sum())
 }
 
 @grad
-func built(x: &mut Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
+func built(x: &Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
     val copy = Layer { w: layer.w.clone(), k: layer.k }
     Tensor::scalar(copy.apply(x))
 }
 
 @grad
-func arm(x: &mut Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
+func arm(x: &Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
     val v = if layer.k > 0.0 { apply(layer, x) } else { 0.0 }
     Tensor::scalar(v)
 }
 
 @grad
-func closure(x: &mut Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
+func closure(x: &Tensor<f32, [2]>, layer: &Layer) -> Tensor<f32, []> {
     val f = |t: &Tensor<f32, [2]>| -> f32 { layer.apply(t) }
     Tensor::scalar(f(x))
 }
 
-func show(name: string, l: Tensor<f32, []>, x: &Tensor<f32, [2]>) {
-    println("{name} {l.item()} {x.grad()[0]} {x.grad()[1]}")
+func show(name: string, l: Tensor<f32, []>, g: &Tensor<f32, [2]>) {
+    println("{name} {l.item()} {g[0]} {g[1]}")
 }
 
 func main() -> i32 {
     val layer = Layer { w: [1.0, 2.0], k: 3.0 }
     mut x: Tensor<f32, [2]> = [1.0, 2.0]
-    val a = method(&mut x, &layer)
-    a.backward()
-    show("method", a, &x)
-    val b = assoc(&mut x, &layer)
-    b.backward()
-    show("assoc", b, &x)
-    val c = inline(&mut x, &layer)
-    c.backward()
-    show("inline", c, &x)
-    val d = built(&mut x, &layer)
-    d.backward()
-    show("built", d, &x)
-    val e = arm(&mut x, &layer)
-    e.backward()
-    show("arm", e, &x)
-    val f = closure(&mut x, &layer)
-    f.backward()
-    show("closure", f, &x)
+    val (a, g) = grad(method(&x, &layer))
+    show("method", a, &g)
+    val (b, g) = grad(assoc(&x, &layer))
+    show("assoc", b, &g)
+    val (c, g) = grad(inline(&x, &layer))
+    show("inline", c, &g)
+    val (d, g) = grad(built(&x, &layer))
+    show("built", d, &g)
+    val (e, g) = grad(arm(&x, &layer))
+    show("arm", e, &g)
+    val (f, g) = grad(closure(&x, &layer))
+    show("closure", f, &g)
     return 0
 }
 "#;
@@ -444,7 +424,7 @@ func note(v: f32) {
 }
 
 @grad
-func f(x: &mut Tensor<f32, [2]>, p: &Poly, cfg: Poly) -> Tensor<f32, []> {
+func f(x: &Tensor<f32, [2]>, p: &Poly, cfg: Poly) -> Tensor<f32, []> {
     val s = p.at(x[0], 0) + Poly::double(x[1])
     val pair = make(x, 3.0)
     val q = Pair { a: x * 2.0, b: 1.0 }
@@ -461,9 +441,7 @@ func main() -> i32 {
 func step() {
     mut x: Tensor<f32, [2]> = [1.0, 2.0]
     val p = Poly { c: [1.0, 2.0, 3.0], name: "p" }
-    val l = f(&mut x, &p, Poly { c: [1.0, 1.0, 1.0], name: "cfg" })
-    l.backward()
-    val g = x.grad()
+    val (_, g) = grad(f(&x, &p, Poly { c: [1.0, 1.0, 1.0], name: "cfg" }))
     assert(g[0] == 25.0)
 }
 "#;
@@ -488,7 +466,7 @@ impl Net {
         self.deep(x, n - 1)
     }
     @grad(wrt: [self.w])
-    func loss(&mut self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    func loss(&self, x: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         Tensor::scalar(self.deep(x, 2))
     }
 }
@@ -496,8 +474,7 @@ impl Net {
 func main() -> i32 {
     mut n = Net { w: [1.0, 2.0] }
     val x: Tensor<f32, [2]> = [1.0, -1.0]
-    val l = n.loss(&x)
-    l.backward()
+    val (_, _) = grad(n.loss(&x))
     return 0
 }
 "#;
@@ -524,7 +501,7 @@ func grow(x: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, [2]> {
 
 impl Model {
     @grad(wrt: [self.w])
-    func loss(&mut self, n: i32) -> Tensor<f32, []> {
+    func loss(&self, n: i32) -> Tensor<f32, []> {
         mut cur = self.w.clone()
         for i in 0..n { cur = &cur * 2.0 }
         if n > 1 { cur = &cur * 1.0 }
@@ -535,9 +512,7 @@ impl Model {
 
 func main() -> i32 {
     mut m = Model { w: [1.0, 2.0], other: [9.0, 9.0] }
-    val l = m.loss(3)
-    l.backward()
-    val g = m.w.grad()
+    val (l, g) = grad(m.loss(3))
     println("{l.item()} {g[0]} {g[1]}")
     0
 }
@@ -559,15 +534,13 @@ impl Scale {
 func square_sum(x: &Tensor<f32, [2]>) -> f32 { (x * x).sum() }
 
 @grad
-func f(x: &mut Tensor<f32, [2]>, s: &Scale) -> Tensor<f32, []> {
+func f(x: &Tensor<f32, [2]>, s: &Scale) -> Tensor<f32, []> {
     Tensor::scalar(square_sum(&s.apply(&(x * 2.0))))
 }
 
 func main() -> i32 {
     mut x: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = f(&mut x, &Scale { k: 3.0 })
-    l.backward()
-    val g = x.grad()
+    val (l, g) = grad(f(&x, &Scale { k: 3.0 }))
     println("{l.item()} {g[0]} {g[1]}")
     0
 }

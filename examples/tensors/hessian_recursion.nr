@@ -1,5 +1,5 @@
-// Second derivatives through a recursive helper. `@grad(order: 2)` fills `.hessian()` beside
-// `.grad()`, and the helper is differentiated twice where it recurses, so Newton's method can
+// Second derivatives through a recursive helper. Under `@grad(order: 2)`, `grad` returns the
+// Hessian after the gradient, and the helper is differentiated twice where it recurses, so Newton's method can
 // minimise a polynomial written with it.
 
 // x^n, by recursion on n.
@@ -10,7 +10,7 @@ func power(x: f32, n: i32) -> f32 {
 
 // f(x) = x^4 - 3 x^2 + x, so f'(x) = 4 x^3 - 6 x + 1 and f''(x) = 12 x^2 - 6.
 @grad(order: 2)
-func f(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
+func f(w: &Tensor<f32, [1]>) -> Tensor<f32, []> {
     val x = w[0]
     Tensor::scalar(power(x, 4) - 3.0 * power(x, 2) + x)
 }
@@ -18,10 +18,9 @@ func f(w: &mut Tensor<f32, [1]>) -> Tensor<f32, []> {
 func main() -> i32 {
     mut w: Tensor<f32, [1]> = [2.0]
     for step in 0..5 {
-        val value = f(&mut w)
-        value.backward()
-        val slope = w.grad()[0]
-        val curvature = w.hessian()[0, 0]
+        val (value, g, h) = grad(f(&w))
+        val slope = g[0]
+        val curvature = h[0, 0]
         println("step {step}: x = {w[0]:.5}, f = {value.item():.5}, f' = {slope:.5}, f'' = {curvature:.4}")
         w[0] = w[0] - slope / curvature
     }

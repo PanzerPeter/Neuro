@@ -2,7 +2,7 @@
 // shape-generic helper and a branching one, the `@` contraction, a `pool` around each
 // evaluation, a `Vec` of `Copy` structs, and string interpolation. The compiler derives
 // each `@grad` function's gradient at compile time and follows every call into the callee.
-// This program only evaluates the losses, since a derivative runs only on `.backward()`
+// This program only evaluates the losses, since a derivative runs only under `grad(..)`
 // (see `gradient_loss.nr`). `residual` is straight-line tensor arithmetic that the compiler
 // computes through MLIR.
 
@@ -17,7 +17,7 @@ func squared_distance(prediction: &Tensor<f32, [3, 1]>, target: &Tensor<f32, [3,
 }
 
 @grad
-func fit(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
+func fit(w: &Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
     val x: Tensor<f32, [3, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0]]
     val y: Tensor<f32, [3, 1]> = [[5.0], [2.0], [2.0]]
     val prediction = x @ w
@@ -27,7 +27,7 @@ func fit(w: &mut Tensor<f32, [2, 1]>) -> Tensor<f32, []> {
 // Generic over the row count, so it serves any column of weights. It charges only
 // weights whose squared size passes `budget`, which makes it a branch the derivative
 // follows the same way the call does.
-func penalty<N>(w: &mut Tensor<f32, [N, 1]>, budget: f32) -> f32 {
+func penalty<N>(w: &Tensor<f32, [N, 1]>, budget: f32) -> f32 {
     val first = w[0, 0]
     val second = w[1, 0]
     val size = first * first + second * second
@@ -35,8 +35,8 @@ func penalty<N>(w: &mut Tensor<f32, [N, 1]>, budget: f32) -> f32 {
     return 0.0
 }
 
-@grad
-func regularized_fit(w: &mut Tensor<f32, [2, 1]>, budget: f32, strength: f32) -> Tensor<f32, []> {
+@grad(wrt: [w])
+func regularized_fit(w: &Tensor<f32, [2, 1]>, budget: f32, strength: f32) -> Tensor<f32, []> {
     val x: Tensor<f32, [3, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0]]
     val y: Tensor<f32, [3, 1]> = [[5.0], [2.0], [2.0]]
     val prediction = x @ w
@@ -59,8 +59,8 @@ func main() -> i32 {
         pool {
             val shrink = step as f32 * 0.5f32
             mut w: Tensor<f32, [2, 1]> = Tensor::from([[1.0f32], [2.0f32 - shrink]])
-            plain = fit(&mut w).sum()
-            regularized = regularized_fit(&mut w, 4.0f32, 2.0f32).sum()
+            plain = fit(&w).sum()
+            regularized = regularized_fit(&w, 4.0f32, 2.0f32).sum()
         }
         results.push(Scored { plain: plain, regularized: regularized })
     }

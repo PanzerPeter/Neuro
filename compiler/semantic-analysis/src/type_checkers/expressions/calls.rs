@@ -13,6 +13,7 @@ use crate::type_checkers::container_iterators::views_builtin_receiver;
 use crate::type_checkers::declarations::traits::{
     collect_self_assoc, declares_generics, signature_types,
 };
+use crate::type_checkers::grad_calls::GRAD_BUILTIN;
 use crate::type_checkers::operator_traits::comparison_method;
 use crate::type_checkers::range_values::missing_method;
 use crate::type_checkers::resolution::{SELF_ASSOC_PREFIX, SELF_TYPE_NAME};
@@ -111,6 +112,9 @@ impl TypeChecker {
         // A user-defined function of the same name shadows the builtin: only consult the
         // panic-family and standard-output resolvers when no such function is registered.
         if !self.functions.contains_key(func_name) {
+            if func_name == GRAD_BUILTIN {
+                return Some(self.check_grad_call(args, span));
+            }
             if let Some(ret) = self.resolve_panic_builtin(func_name, args, span) {
                 return Some(ret);
             }
@@ -676,6 +680,7 @@ impl TypeChecker {
                 // Calling a `&mut self` method takes an exclusive borrow of the
                 // receiver for the call: the receiver must be a mutable
                 // place and must not already be borrowed.
+                self.note_method_callee(*span, &mangled);
                 if self.mut_self_methods.contains(&mangled) {
                     self.check_mut_self_receiver(object, &obj_ty, *fa_span);
                 }

@@ -7,7 +7,6 @@ use shared_types::{Identifier, Span};
 use crate::errors::TypeError;
 use crate::symbol_table::{closure_param_origin, fn_param_origin, param_origin};
 use crate::type_checkers::TypeChecker;
-use crate::type_checkers::backward::gradient_view_root;
 use crate::type_checkers::operator_traits::{OperatorForm, binary_operator_trait};
 use crate::types::Type;
 
@@ -789,9 +788,6 @@ impl TypeChecker {
                 .attach_borrow_at(&target.name, &place, &path, exclusive);
         } else {
             self.hold_carried_borrows(&target.name, value, &value_ty);
-        }
-        if let Some(place) = gradient_view_root(value, &value_ty) {
-            self.symbols.attach_borrow(&target.name, &place, false);
         }
         self.hold_returned_borrows(&target.name, value, &value_ty);
         // The release above left the target holding only what this store gave it.

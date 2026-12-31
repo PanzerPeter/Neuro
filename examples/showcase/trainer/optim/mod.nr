@@ -19,13 +19,11 @@ impl Sgd {
         None
     }
 
-    // Move each parameter against the gradient the last `.backward()` left on it, at the
-    // rate the schedule gives for this step, then clear the gradients for the next one.
-    func apply(&self, model: &mut Linear, step: i32) {
+    // Move each parameter against its gradient, at the rate the schedule gives for this
+    // step.
+    func apply(&self, model: &mut Linear, g: Linear::loss::Grad, step: i32) {
         val rate = decay(self.rate, step)
-        model.w -= rate * model.w.grad()
-        model.b -= rate * model.b.grad()
-        model.w.zero_grad()
-        model.b.zero_grad()
+        model.w -= rate * g.w
+        model.b -= rate * g.b
     }
 }

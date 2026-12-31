@@ -18,7 +18,6 @@ use crate::codegen::context::{ALIGNED_ALLOC_FN, CodegenContext};
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::{Type, is_dynamic, static_extents};
 
-mod derivatives;
 mod handle_fields;
 mod shape_block;
 
@@ -89,37 +88,9 @@ const FIELD_CONTROL: u32 = 1;
 
 /// Field indices into the control block.
 const FIELD_DATA_BYTES: u32 = 0;
-const FIELD_GRAD: u32 = 1;
-const FIELD_HESSIAN: u32 = 2;
 /// The per-value shape block of a dynamic tensor: `2 * rank` `i64`s, the extents then the
 /// strides, which `shape` and `strides` point into. Null for a static tensor.
-const FIELD_SHAPE_BLOCK: u32 = 3;
-
-/// One of a tensor's derivative slots, each a `ptr` cell holding null or a handle it owns.
-#[derive(Clone, Copy)]
-pub(crate) enum DerivativeSlot {
-    /// What `.grad()` reads.
-    Gradient,
-    /// What `.hessian()` reads, filled only under `@grad(order: 2)`.
-    Hessian,
-}
-
-impl DerivativeSlot {
-    fn field(self) -> u32 {
-        match self {
-            DerivativeSlot::Gradient => FIELD_GRAD,
-            DerivativeSlot::Hessian => FIELD_HESSIAN,
-        }
-    }
-
-    /// The name of the slot's address in the IR, `dlpack.grad.slot` or `dlpack.hessian.slot`.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            DerivativeSlot::Gradient => "dlpack.grad",
-            DerivativeSlot::Hessian => "dlpack.hessian",
-        }
-    }
-}
+const FIELD_SHAPE_BLOCK: u32 = 1;
 
 /// Field indices into the nested `DLTensor`.
 const FIELD_DATA: u32 = 0;
@@ -509,8 +480,7 @@ impl<'ctx> CodegenContext<'ctx> {
     /// `manager_ctx` carries.
     ///
     /// The block is the compiler's own per-tensor state, reserved here so that the arena
-    /// registration a `pool` block needs and the gradient slot `@grad` needs are added as
-    /// fields rather than as a second layout. DLPack itself says nothing about the target:
+    /// registration a `pool` block needs is added as a field rather than as a second layout. DLPack itself says nothing about the target:
     /// a consumer passes the pointer back to the deleter and never reads through it.
     fn init_dlpack_control_block(
         &self,
@@ -537,9 +507,7 @@ impl<'ctx> CodegenContext<'ctx> {
             .context
             .ptr_type(inkwell::AddressSpace::default())
             .const_null();
-        for field in [FIELD_GRAD, FIELD_HESSIAN, FIELD_SHAPE_BLOCK] {
-            self.store_handle_field(control_ty, control, &[field], null.into())?;
-        }
+        self.store_handle_field(control_ty, control, &[FIELD_SHAPE_BLOCK], null.into())?;
         Ok(control)
     }
 
@@ -724,13 +692,13 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// Define the shared `deleter`, or return the existing definition.
     ///
-    /// It releases the gradient the slot owns, then the element buffer, then the shape block
-    /// a dynamic tensor owns, then the structure, in that order, because reading a field out
-    /// of the block it is about to free would be a use-after-free. The control block needs no
+    /// It releases the element buffer, then the shape block a dynamic tensor owns, then the
+    /// structure, in that order, because reading a field out of the block it is about to free
+    /// would be a use-after-free. The control block needs no
     /// release of its own: it is part of the structure's allocation, so the one `free(self)`
     /// takes both. A static tensor's shape block is null, which the release ignores.
     ///
-    /// It reads the gradient slot at its fixed offset and never loads `manager_ctx`. That
+    /// It reads the shape block at its fixed offset and never loads `manager_ctx`. That
     /// is sound because this function only ever runs on a handle whose `deleter` field
     /// names it, and only this compiler writes that name: a foreign handle carries its
     /// producer's deleter and context together.
@@ -865,8 +833,6 @@ impl<'ctx> CodegenContext<'ctx> {
                 CodegenError::InternalError("the DLPack deleter takes its handle".to_string())
             })?
             .into_pointer_value();
-        // A derivative cannot outlive the parameter it belongs to: the slot owns it.
-        self.release_derivatives(handle)?;
         if matches!(release_data, DataRelease::Borrowed) {
             self.builder.build_return(None)?;
             if let Some(block) = saved_block {

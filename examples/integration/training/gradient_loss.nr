@@ -1,16 +1,14 @@
 // Training a least-squares fit by gradient descent. Integration example: `@grad`,
-// `.backward()`, `.grad()`, `.zero_grad()` and `.item()`, the loss written with `@` and
-// broadcasting, compound assignment as the update, a `pool` around each step, and a `Vec`
-// of progress records. `@grad` leaves `squared_error` as written and adds a derivative the
-// compiler builds beside it. `.backward()` runs that derivative and parks a gradient beside
-// each parameter. Nothing is recorded while the program runs.
+// `grad(..)` and `.item()`, the loss written with `@` and broadcasting, compound assignment
+// as the update, a `pool` around each step, and a `Vec` of progress records. `@grad` leaves
+// `squared_error` as written and adds a derivative the compiler builds beside it. `grad`
+// runs that derivative and returns the loss with one gradient per parameter.
 
-// Every tensor parameter is differentiated, so each one is borrowed `&mut`: the
-// gradient belongs to the caller's tensor, not to a copy. `scale` is a plain
-// number and is treated as a constant.
+// `wrt:` names the two parameters to differentiate. `scale` is left out, so the derivative
+// treats it as a constant.
 
-@grad
-func squared_error(w: &mut Tensor<f32, [2, 1]>, b: &mut Tensor<f32, [1]>, scale: f32) -> Tensor<f32, []> {
+@grad(wrt: [w, b])
+func squared_error(w: &Tensor<f32, [2, 1]>, b: &Tensor<f32, [1]>, scale: f32) -> Tensor<f32, []> {
     // Four samples of two features, and the targets they should map to. The targets
     // are exactly `x @ [1, 2] + 1`, so the loss reaches zero at that weight.
     val x: Tensor<f32, [4, 2]> = [[1.0, 2.0], [2.0, 0.0], [0.0, 1.0], [3.0, 1.0]]
@@ -42,16 +40,11 @@ func main() -> i32 {
     for step in 0..STEPS {
         mut measured = 0.0f32
         // Everything a step computes lives in the arena and goes at the closing brace.
-        // The gradients do not: they belong to `w` and `b`, which outlive the block.
         pool {
-            val loss = squared_error(&mut w, &mut b, 1.0f32)
-            // From the call to this line `w` and `b` stay mutably borrowed, because
-            // this is where their gradients are written.
-            loss.backward()
-            w -= RATE * w.grad()
-            b -= RATE * b.grad()
-            w.zero_grad()
-            b.zero_grad()
+            val (loss, g) = grad(squared_error(&w, &b, 1.0f32))
+            // `g` has a field per parameter, each shaped like it.
+            w -= RATE * &g.w
+            b -= RATE * &g.b
             // The loss is a rank-0 tensor; `.item()` copies its one element out, so the
             // number outlives the arena the tensor is released with.
             measured = loss.item()

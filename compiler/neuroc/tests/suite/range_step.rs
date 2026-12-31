@@ -228,43 +228,39 @@ fn a_run_time_stride_in_a_grad_body_is_walked_back() {
 const STRIDE: i32 = 2
 
 @grad
-func by_parameter(w: &mut Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
+func by_parameter(w: &Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in (0..4).step(k) { s = s + w[i as u64] }
     Tensor::scalar(s * s)
 }
 
 @grad
-func by_const(w: &mut Tensor<f32, [4]>) -> Tensor<f32, []> {
+func by_const(w: &Tensor<f32, [4]>) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in (0..4).step(STRIDE) { s = s + w[i as u64] }
     Tensor::scalar(s * s)
 }
 
 @grad
-func at_the_edge(w: &mut Tensor<f32, [4]>, n: u8) -> Tensor<f32, []> {
+func at_the_edge(w: &Tensor<f32, [4]>, n: u8) -> Tensor<f32, []> {
     mut s = w[0]
     for i in (250u8..=255).rev().step(n) { s = s * w[1] }
     for i in (0u8..=1).rev().step(n) { s = s * w[1] }
     Tensor::scalar(s)
 }
 
-func show(w: &Tensor<f32, [4]>, l: f32) {
-    val g = w.grad()
+func show(g: &Tensor<f32, [4]>, l: f32) {
     println("{l} {g[0]} {g[1]} {g[2]} {g[3]}")
 }
 
 func main() -> i32 {
     mut w: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
-    val a = by_parameter(&mut w, 2)
-    a.backward()
-    show(&w, a.sum())
-    val b = by_const(&mut w)
-    b.backward()
-    show(&w, b.sum())
-    val c = at_the_edge(&mut w, 3u8)
-    c.backward()
-    show(&w, c.sum())
+    val (a, g) = grad(by_parameter(&w, 2))
+    show(&g, a.sum())
+    val (b, g) = grad(by_const(&w))
+    show(&g, b.sum())
+    val (c, g) = grad(at_the_edge(&w, 3u8))
+    show(&g, c.sum())
     0
 }
 "#;
@@ -280,7 +276,7 @@ fn a_zero_stride_panics_in_a_derivative() {
     let test = CompileTest::new();
     let source = r#"
 @grad
-func loss(w: &mut Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
+func loss(w: &Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
     mut s = 0.0f32
     for i in (0..4).step(k) { s = s + w[i as u64] }
     Tensor::scalar(s)
@@ -288,7 +284,7 @@ func loss(w: &mut Tensor<f32, [4]>, k: i32) -> Tensor<f32, []> {
 
 func main() -> i32 {
     mut w: Tensor<f32, [4]> = [1.0, 2.0, 3.0, 4.0]
-    val l = loss(&mut w, 0)
+    val l = loss(&w, 0)
     0
 }
 "#;

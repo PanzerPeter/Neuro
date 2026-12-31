@@ -243,7 +243,9 @@ it. Closures capture it like any scalar.
   reads parameters without it (`visible_params`).
 
 ### `@grad` and the derivative transform (`autodiff/`)
-`@grad func f` lowers to `f`, a `GradsOf_f` struct and `__f__rev(<params>) -> (loss, GradsOf_f)`.
+`@grad func f` lowers to `f` and `__f__rev(<params>) -> (loss, gradient)`, where the gradient is the one
+differentiated parameter's own type or the struct `f::Grad`. `autodiff/types.rs` decides which, and the
+checker holds a copy to keep in step.
 Derivation runs after every function, instance and closure is lowered, since a body may call any of
 them. A generic template is derived per instance. A method's reverse joins the same `impl` as
 `__method__rev`. User names cannot contain `__`, so generated ones never clash.
@@ -321,8 +323,8 @@ exists. `callee.rs` handles calls.
 - A `&mut self` method on a local aggregate is inlined and the receiver it leaves is written back. That
   is how a prelude iterator's `next` runs, so an iterator needs no rule of its own.
 - A function value is a compile-time target (`Leaf::Function`), so pairs are specialized on it. A
-  `@grad` function with a function-typed parameter is derived only per call site
-  (`grad_specializations`); a `@grad` method's such parameter is never bound.
+  `@grad` function or method with a function-typed parameter is derived only per `grad` call
+  (`grad_specializations`).
 - `.map` / `.zip` stay one `TensorApply` forward, and their reverse is one loop with one joint call per
   element for all active inputs. `.reduce`, and a traversal with a capture no call can pass, is a tape
   loop over the flat offset (`walk`), so its function runs once.
@@ -334,7 +336,7 @@ exists. `callee.rs` handles calls.
 of its receiver, so a second pass still meets the fence. A `@no_grad` call runs as written, by-value
 arguments copied, since the reverse pass reads them again; one that cannot be copied is refused. The
 receiver of a method is a constant except for its `wrt:` paths: an entry seeds the activity set while
-staying inactive, so the sweep leaves its adjoint for the bundle.
+staying inactive, so the sweep leaves its adjoint for the gradient.
 
 **`order: 2`** applies the transform twice. Each differentiated parameter gets a Hessian-vector product,
 and `assemble_hessian` calls it once per element. The first derivative's calls are **joint**,
@@ -344,9 +346,16 @@ tuple-returning call (`Op::Part`) and has `Push` and `Pop` nodes, each the other
 adjoint stack (`tape/stacks.rs`). It reads an element
 store (`Op::Write`) but not a slice store, so a run-time slice is refused under `order: 2`.
 
-**`.backward()`** never reaches a backend. `lower_stmt_into` pairs it with the `val loss = f(...)` in the
-same block, which becomes the `__rev` call, and writes the gradients where `.backward()` stood. A
-gradient write empties the Hessian slot, so the Hessian is written after it.
+**`grad(f(..))`** (`autodiff/calls.rs`) never reaches a backend. The wrapped call is lowered as written and
+its callee is then renamed to the `__rev` function, so arguments bind and evaluate as they would without
+`grad`.
+- A closure passed to one is also handed to the derivative capture by capture. The closure owns what it
+  moved in, so the derivative borrows those; taking them would free them twice.
+- A closure bound to a `val` may outlive the names it captured (shadowing), so its captures are copied
+  beside it (`note_closure_binding`). Only a body that calls `grad` gets the copies: such a body is never
+  differentiated, and the transform would refuse them.
+- A gradient is moved to its parameter's device through a private tensor method (`__derivative_home`),
+  since a reduction's reverse builds its tensor on the host.
 
 **The rule set is closed.** Anything outside it is `NotDifferentiable` with a span, inactive code
 included; the signature rules are the checker's. Points that are easy to get wrong:
