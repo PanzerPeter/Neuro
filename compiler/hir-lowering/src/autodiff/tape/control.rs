@@ -76,6 +76,9 @@ struct Looped<'a> {
     span: Span,
 }
 
+/// The prefix of the name of a loop's records. No user name contains `__`.
+const STACK_PREFIX: &str = "__ad_s";
+
 impl<'f> Linearizer<'f> {
     pub(super) fn stmt(&mut self, stmt: &HirStmt) -> Result<(), LoweringError> {
         match stmt {
@@ -87,9 +90,6 @@ impl<'f> Linearizer<'f> {
             | HirStmt::Const {
                 name, value: init, ..
             } => {
-                if self.declares_stack(name, init) {
-                    return Ok(());
-                }
                 let leaf = self.leaf(init)?;
                 self.declare(name, leaf);
                 Ok(())
@@ -574,7 +574,8 @@ impl<'f> Linearizer<'f> {
                         Some(FrameKind::Loop { broken: false, .. })
                     ));
             let count = self.fresh();
-            let record = self.fresh_stack();
+            let record = format!("{STACK_PREFIX}{}", self.next);
+            self.next += 1;
             self.nodes.push(Node::Loop(Loop {
                 carried,
                 condition,

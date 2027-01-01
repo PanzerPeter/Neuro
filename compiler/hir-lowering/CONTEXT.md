@@ -274,8 +274,7 @@ exists. `callee.rs` handles calls.
 - An aggregate the body builds or changes is `Leaf::Built`, part by part, and an enum there holds the
   payloads of every variant the body built it as. A test for any other variant with a payload is false,
   and its arm must not be emitted, since nothing stands for its bindings.
-- Bindings only the tape reads have `hidden` names (`#N`). Under `order: 2` the body being read already
-  declares `fresh` names (`__ad_vN`), and one of those would capture a flag.
+- Bindings only the tape reads have `hidden` names (`#N`), which no source spells.
 - A payload that owns its value is never bound out of an enum behind a borrow: the backend registers the
   binding for drop, so the payload would be freed twice.
 - An array element at a run-time position is a branch per halving when the array is `Built` or reaches
@@ -290,7 +289,7 @@ exists. `callee.rs` handles calls.
 - **What a nested reverse pass sends outside its construct is summed in place**, in a binding declared
   before the outermost construct the target is outside of. A zero tensor per read would make
   `w.map(|x| x * w[0])` quadratic. A reverse function gets such a sum as a trailing `&mut` parameter,
-  and never one sum for two inputs: the parameters are `noalias`. Under `order: 2` nothing is lent.
+  and never one sum for two inputs: the parameters are `noalias`.
 - A `@checkpoint` block sums nothing itself and passes each contribution out as it is. Summing there
   would change the order of the additions, and so the last bits.
 - A loop counter (`counts`) and an element read from outside every construct at a fixed or counter
@@ -309,7 +308,6 @@ exists. `callee.rs` handles calls.
   design, meets them in the wrong order, and rerunning the inner loop instead runs it a third time.
 - States belong to one run of the block and travel in the enclosing record like any other local. Record
   stacks of such loops are declared inside the reverse block, not at the function's top.
-- Second derivatives form no such block (`Rerun::Nothing`): their tape reads a stack by push and pop only.
 - Where control flow makes a kink, the derivative is the executed path's. That is the language's
   ruling.
 
@@ -319,7 +317,7 @@ exists. `callee.rs` handles calls.
   the reverse half takes. A pair is built before its caller's passes, which need to know what it reads.
   Recursion meets its own pair unfinished, so it passes every input and holds the record in a `Vec`.
 - **Joint** (`__ad_joint<N>`, both passes in one function) where no record can travel: once per element in
-  a traversal, and for the first derivative's calls under `order: 2`.
+  a traversal.
 - **Inlined** when a pair cannot take an input (a function-valued capture, an aggregate the body built,
   one holding a `wrt:` field) or return the result. Recursion through an inlined call is refused.
 - A `&mut self` method on a local aggregate is inlined and the receiver it leaves is written back. That
@@ -338,8 +336,8 @@ exists. `callee.rs` handles calls.
 **Parts of a tensor (`regions.rs`).** Slices, gathers, sorts, extremes and diagonals are one operation,
 `Op::Taken`: a value and where its elements were read from. The adjoint is added there in place by a
 generated `__ad_region<N>` loop function.
-- It is a function so that a second derivative recognises the call by name. Written out as a loop, the
-  second pass would differentiate it element by element.
+- It is a function so that a second derivative recognises the call by name, and calls it once more on the
+  tangents.
 - A whole `.max()` finds its element by scanning for the value in the reverse pass, and along an axis it
   keeps `.argmax`'s positions. Both take the lowest index at a tie, as the language rules.
 - An element read of a device tensor copies one element, so in a program that uses `.to` these functions
@@ -354,12 +352,21 @@ constant: a body that builds one is refused. The
 receiver of a method is a constant except for its `wrt:` paths: an entry seeds the activity set while
 staying inactive, so the sweep leaves its adjoint for the gradient.
 
-**`order: 2`** applies the transform twice. Each differentiated parameter gets a Hessian-vector product,
-and `assemble_hessian` calls it once per element. The first derivative's calls are **joint**,
-so no record crosses a call and none needs an adjoint type. The tape must be able to read its
-own output back, which is why it accepts `loop { C; if !t { break }; B }`, reads one part of a
-tuple-returning call (`Op::Part`) and has `Push` and `Pop` nodes, each the other's adjoint through an
-adjoint stack (`tape/stacks.rs`).
+**`order: 2`** is forward over reverse (`tangent.rs`). Each differentiated parameter gets a Hessian-vector
+product, which `assemble_hessian` calls once per element: a first derivative with respect to that parameter
+alone, with a tangent beside every value that depends on it. Reverse over reverse was the first design. It
+needed an adjoint type per record and a tape able to read its own output, and ran a callee again per level.
+- It rewrites the statements the sweep emitted, so **every form a rule or the sweep emits needs a tangent
+  rule there**. A missing one is a `Malformed` error, not a zero, unless it is a call: a function that is not
+  generated is taken for a `@no_grad` one and has no tangent.
+- A number or a tensor has its tangent in a second binding. A tuple, a stack or a record has the tangents of
+  its parts after the parts, in one value of another type, so its name keeps one owner.
+- Activity is settled to a fixpoint before anything is emitted, because a stack is declared before what is
+  pushed on it is seen.
+- A recursive function's record holds itself, so its aggregates have a tangent for every float, and so do
+  those of all it calls. A pair shares its record, so one of the two recurring decides for both: under
+  `@checkpoint` only the reverse one does.
+- `live` drops what only the loss needed. It must keep every call, which may print or add into a sum.
 
 **`grad(f(..))`** (`autodiff/calls.rs`) never reaches a backend. The wrapped call is lowered as written and
 its callee is then renamed to the `__rev` function, so arguments bind and evaluate as they would without

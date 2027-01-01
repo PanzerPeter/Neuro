@@ -95,8 +95,6 @@ fn names_of(nodes: &[Node]) -> HashSet<String> {
             Node::Loop(looped) => {
                 names.extend(looped.carried.iter().map(|c| c.slot.name.clone()));
             }
-            Node::Push { .. } => {}
-            Node::Pop { taken, .. } => names.extend(taken.iter().map(|s| s.name.clone())),
         }
     }
     names

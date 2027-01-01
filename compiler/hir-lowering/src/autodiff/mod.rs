@@ -38,11 +38,10 @@
 //! call sites pass ([`Specialization`]), and never on its own.
 //!
 //! `@grad(order: 2)` also yields each differentiated parameter's Hessian, shaped `S ++ S`
-//! for a parameter of shape `S`, last in the returned triple. It is the same
-//! transform applied twice: the first derivative's body, extended to return
-//! `<gradient, v>` for a direction parameter `v`, is itself linearized and swept, giving
-//! `__f__hvp__<param>`, the Hessian-vector product `H v`. `__f__rev` runs it once per unit
-//! direction, one row at a time ([`hessian_vector_product`], [`assemble_hessian`]).
+//! for a parameter of shape `S`, last in the returned triple. The first derivative's body,
+//! run with how fast each value changes along a direction parameter `v` beside it
+//! ([`tangent`]), is `__f__hvp__<param>`, the Hessian-vector product `H v`. `__f__rev` runs it
+//! once per unit direction, one row at a time ([`hessian_vector_product`], [`assemble_hessian`]).
 //!
 //! Without `wrt:` every float scalar and float tensor parameter is differentiated; with it,
 //! what it lists ([`Wrt`]).
@@ -54,6 +53,7 @@ mod names;
 mod regions;
 mod rules;
 mod sweep;
+mod tangent;
 mod tape;
 mod types;
 
@@ -600,6 +600,8 @@ struct Derivative {
 /// differentiated value, and where that was named.
 struct Gradient {
     field: String,
+    /// The binding the derivative reads the differentiated value as.
+    read_as: String,
     value: Leaf,
     of: HirExpr,
     ty: HirType,
@@ -614,7 +616,6 @@ fn differentiate(
     bound: &HashMap<String, Leaf>,
     wrt: &Wrt,
     fields: &[WrtField],
-    split: bool,
     rerun: Rerun,
 ) -> Result<Derivative, LoweringError> {
     let differentiated: Vec<_> = primal
@@ -629,7 +630,7 @@ fn differentiate(
     let tape = tape::linearize(primal, &names, functions, bound, fields, rerun)?;
 
     let mut em = Emitter::new(primal.span, functions.regions());
-    let mut sweep = Sweep::new(functions, &primal.name, split, &tape.active);
+    let mut sweep = Sweep::new(functions, &primal.name, &tape.active);
     let loss_ty = primal.return_type.referent();
 
     // Each gradient as (name, the tape value it is the adjoint of, the differentiated value).
@@ -676,6 +677,7 @@ fn differentiate(
             };
             gradients.push(Gradient {
                 field: field.to_string(),
+                read_as: target.to_string(),
                 value,
                 ty,
                 of,
@@ -721,22 +723,15 @@ fn derive_reverse(
     fields: &[WrtField],
     receiver: Option<&HirExpr>,
 ) -> Result<Vec<HirItem>, LoweringError> {
-    // A second derivative linearizes the first one's body, so its calls are split: a record
-    // crossing a call is something no tape reads.
-    // ponytail: `@checkpoint` saves no memory under `order: 2`, since the second pass would have
-    // to read a stack by position; a node for that read is the upgrade.
-    let rerun = match (grad.hessian().is_some(), grad.checkpoint) {
-        (true, _) => Rerun::Nothing,
-        (false, true) => Rerun::Loops,
-        (false, false) => Rerun::Inlined,
+    let rerun = match grad.checkpoint {
+        true => Rerun::Loops,
+        false => Rerun::Inlined,
     };
-    let split = grad.hessian().is_some();
-    let mut held = primal.clone();
-    let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, split, rerun)?;
+    let mut derivative = differentiate(primal, functions, bound, &grad.wrt, fields, rerun)?;
     let span = primal.span;
+    let mut held = primal.clone();
     let mut hessians = Vec::new();
-    let mut generated = Vec::new();
-    if split {
+    if grad.hessian().is_some() {
         // A Hessian-vector product is a free function, so it takes the receiver as a
         // parameter.
         let taken = receiver.map(|receiver| HirParam {
@@ -745,22 +740,12 @@ fn derive_reverse(
             span,
         });
         held.params = taken.into_iter().chain(held.params).collect();
-        // The first derivative calls generated functions, which the second one chains like
-        // any callee, so they are built first and made callable, with those an earlier
-        // derivative built. Their bodies only call functions already built, so the functions
-        // the second pass asks for are closed.
-        generated = callee::derive_callees(functions)?;
-        let mut callable = functions.items.to_vec();
-        let built = functions.calls.borrow().built.clone();
-        callable.extend(built);
-        let second = Functions::of(&callable, functions.marks, functions.calls.take());
         for gradient in &derivative.gradients {
-            let hvp =
-                hessian_vector_product(&held, key, &second, &derivative, gradient, &extra, fields)?;
+            let hvp = hessian_vector_product(
+                &held, key, functions, bound, gradient, &extra, fields, rerun,
+            )?;
             hessians.push(hvp);
         }
-        generated.extend(callee::derive_callees(&second)?);
-        functions.calls.replace(second.calls.into_inner());
     }
 
     let gradients: Vec<_> = derivative
@@ -807,7 +792,6 @@ fn derive_reverse(
         span,
     })];
     items.extend(hessians.into_iter().map(HirItem::Function));
-    items.extend(generated);
     Ok(items)
 }
 
@@ -857,87 +841,42 @@ fn gathered(ty: &HirType, derivatives: &[(&Gradient, Leaf)], span: Span) -> HirE
 }
 
 /// `__<key>__hvp__<param>`: the product of `gradient`'s parameter's Hessian with a
-/// direction `v`, taking `primal`'s parameters (function-typed ones aside, which the
-/// derivative has already bound to their targets), `extra`, and `v` last. `functions` can
-/// also call the generated functions the derivative calls, and `gradient` may be one of
-/// `fields` rather than a parameter's.
+/// direction `v`, taking `primal`'s parameters (function-typed ones aside, which `bound` has
+/// given their targets), `extra`, and `v` last. `gradient` may be one of `fields` rather than
+/// a parameter's.
 ///
-/// It is reverse mode applied to reverse mode. `derivative`'s body, followed by
-/// `<gradient, v>`, is a function of the parameters whose gradient is `H v`, since the
-/// Hessian is symmetric; that body is linearized and swept exactly as a `@grad` body is.
+/// The Hessian is the derivative of the gradient, so this is the tangent along `v` of a first
+/// derivative taken with respect to that one parameter.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate part of what is derived"
+)]
 fn hessian_vector_product(
     primal: &HirFunction,
     key: &str,
     functions: &Functions<'_>,
-    derivative: &Derivative,
+    bound: &HashMap<String, Leaf>,
     gradient: &Gradient,
     extra: &[HirParam],
     fields: &[WrtField],
+    rerun: Rerun,
 ) -> Result<HirFunction, LoweringError> {
     let span = primal.span;
-    let direction_ty = match &gradient.ty {
-        tensor @ HirType::Tensor { .. } => HirType::Reference {
-            inner: Box::new(tensor.clone()),
-            mutable: false,
-        },
-        scalar => scalar.clone(),
-    };
-    let direction = Leaf::Var {
-        name: DIRECTION.to_string(),
-        ty: direction_ty.clone(),
-    };
-    let mut em = derivative.em.clone();
-    let product = em.binary(BinaryOp::Multiply, &gradient.value, &direction)?;
-    let projected = match &gradient.ty {
-        HirType::Tensor { .. } => em.sum_all(&product),
-        _ => product,
-    };
-    let loss_ty = emit::element_type(&gradient.ty).clone();
-    let mut body = em.stmts;
-    body.push(HirStmt::Return {
-        value: Some(emit::operand_owned(&projected, span)),
-        span,
-    });
-
-    // A parameter the Hessian's loop cannot pass by value on every call (a struct, an array,
-    // a string) is taken by shared borrow, and the body reads it through the borrow.
-    let mut bound = HashMap::new();
-    let mut params: Vec<HirParam> = primal
-        .params
-        .iter()
-        .filter(|param| !matches!(param.ty, HirType::Function { .. }))
-        .cloned()
-        .map(|mut param| {
-            if !is_repeated(&param.ty) {
-                param.ty = HirType::Reference {
-                    inner: Box::new(param.ty),
-                    mutable: false,
-                };
-                let leaf = Leaf::Var {
-                    name: param.name.clone(),
-                    ty: param.ty.clone(),
-                };
-                let _ = bound.insert(param.name.clone(), leaf);
-            }
-            param
-        })
-        .collect();
-    params.extend_from_slice(extra);
-    params.push(HirParam {
-        name: DIRECTION.to_string(),
-        ty: direction_ty,
-        span,
-    });
-    // Named as the primal, so a construct the second sweep refuses is reported against it.
-    let projection = HirFunction {
-        result_extents: Vec::new(),
-        name: primal.name.clone(),
-        params,
-        return_type: loss_ty,
-        body,
-        target: HirTarget::Host,
-        span,
-    };
+    // What the Hessian's loop cannot pass by value on every call is taken by shared borrow,
+    // and the body reads it through the borrow.
+    let mut bound = bound.clone();
+    let mut lent = primal.clone();
+    for param in &mut lent.params {
+        if is_repeated(&param.ty) || matches!(param.ty, HirType::Function { .. }) {
+            continue;
+        }
+        param.ty = shared(param.ty.clone());
+        let leaf = Leaf::Var {
+            name: param.name.clone(),
+            ty: param.ty.clone(),
+        };
+        let _ = bound.insert(param.name.clone(), leaf);
+    }
     let field: Vec<WrtField> = fields
         .iter()
         .filter(|field| field.name == gradient.field)
@@ -950,29 +889,44 @@ fn hessian_vector_product(
         },
         fields: Vec::new(),
     };
-    let second = differentiate(
-        &projection,
-        functions,
-        &bound,
-        &wrt,
-        &field,
-        false,
-        Rerun::Nothing,
-    )?;
-    let [hvp] = second.gradients.as_slice() else {
+    let first = differentiate(&lent, functions, &bound, &wrt, &field, rerun)?;
+    let [moved] = first.gradients.as_slice() else {
         return Err(LoweringError::Malformed {
             detail: format!("the Hessian of '{}' took other gradients", gradient.field),
         });
     };
-    let mut body = second.em.stmts;
-    body.push(HirStmt::Return {
-        value: Some(emit::operand_owned(&hvp.value, span)),
+    // The tangent is made from the bodies of the functions the derivative calls.
+    let ready = callee::derive_callees(functions)?;
+
+    let direction = HirParam {
+        name: DIRECTION.to_string(),
+        ty: match &gradient.ty {
+            tensor @ HirType::Tensor { .. } => shared(tensor.clone()),
+            scalar => scalar.clone(),
+        },
         span,
-    });
+    };
+    let mut params: Vec<HirParam> = lent
+        .params
+        .iter()
+        .filter(|param| !matches!(param.ty, HirType::Function { .. }))
+        .cloned()
+        .collect();
+    params.extend_from_slice(extra);
+    let wanted = tangent::Gradient {
+        stmts: &first.em.stmts,
+        seed: &moved.read_as,
+        direction: &direction,
+        params: &params,
+        value: &moved.value,
+    };
+    let body = tangent::product(functions, &wanted, span)?;
+    functions.calls.borrow_mut().hand_back(ready);
+    params.push(direction);
     Ok(HirFunction {
         result_extents: Vec::new(),
         name: format!("{REVERSE_PREFIX}{key}{HVP_INFIX}{}", gradient.field),
-        params: projection.params,
+        params,
         return_type: gradient.ty.clone(),
         body,
         target: HirTarget::Host,
@@ -980,12 +934,19 @@ fn hessian_vector_product(
     })
 }
 
+fn shared(ty: HirType) -> HirType {
+    HirType::Reference {
+        inner: Box::new(ty),
+        mutable: false,
+    }
+}
+
 /// Emit into `em` the Hessian of a parameter of type `ty`, one row per element:
 /// row `i` is `hvp` along the `i`-th unit direction. The rows are written into an `[n, n]`
 /// tensor, which is then re-described at `S ++ S`.
-// ponytail: n Hessian-vector products, each a full second sweep, so the Hessian costs n
-// times the derivative; a forward-over-reverse sweep carrying n tangents at once is the
-// upgrade if large Hessians need it.
+// shortcut: n Hessian-vector products, each running the derivative again, so the Hessian costs
+// n times the derivative; carrying several tangents at once is the upgrade if large Hessians
+// need it.
 fn assemble_hessian(
     em: &mut Emitter,
     primal: &HirFunction,
@@ -997,7 +958,7 @@ fn assemble_hessian(
     let mut args = Vec::with_capacity(hvp.params.len());
     for param in &hvp.params[..hvp.params.len().saturating_sub(1)] {
         let held = primal.params.iter().find(|held| held.name == param.name);
-        args.push(repeated_argument(held.unwrap_or(param)));
+        args.push(repeated_argument(held.unwrap_or(param), &param.ty));
     }
     let callee = HirExpr::new(
         HirExprKind::Variable(hvp.name.clone()),
@@ -1126,54 +1087,36 @@ fn assemble_hessian(
     em.reshape(&square, hessian_ty)
 }
 
-/// Whether the Hessian's loop passes a parameter of type `ty` as it is on every call: a
-/// borrow or a number, or an owned tensor, which it copies.
+/// Whether the Hessian's loop passes a parameter of type `ty` as it is on every call.
 fn is_repeated(ty: &HirType) -> bool {
-    matches!(ty, HirType::Reference { .. } | HirType::Tensor { .. })
-        || crate::is_numeric(ty)
-        || matches!(ty, HirType::Bool | HirType::Char)
+    matches!(
+        ty,
+        HirType::Reference { .. } | HirType::Bool | HirType::Char
+    ) || crate::is_numeric(ty)
 }
 
-/// What the Hessian's loop passes for `param` of `primal` on every one of its calls. A
-/// borrow or a number is passed as it is, and an owned tensor copied, since each call
-/// consumes one. Any other value is lent: the Hessian-vector product takes it by borrow.
-fn repeated_argument(param: &HirParam) -> HirExpr {
+/// What the Hessian's loop passes for `param` on every one of its calls, each taking it at
+/// type `ty`: a borrow of it, a copy of a tensor a closure captured, or the value as it is.
+fn repeated_argument(param: &HirParam, ty: &HirType) -> HirExpr {
     let span = param.span;
     let read = HirExpr::new(
         HirExprKind::Variable(param.name.clone()),
         param.ty.clone(),
         span,
     );
-    match &param.ty {
-        HirType::Tensor { .. } => {
-            let method = HirExpr::new(
-                HirExprKind::FieldAccess {
-                    object: Box::new(read),
-                    field: tape::CLONE_METHOD.to_string(),
-                },
-                param.ty.clone(),
-                span,
-            );
-            HirExpr::new(
-                HirExprKind::Call {
-                    callee: Box::new(method),
-                    args: Vec::new(),
-                },
-                param.ty.clone(),
-                span,
-            )
-        }
-        ty if is_repeated(ty) => read,
-        ty => HirExpr::new(
-            HirExprKind::Reference {
-                operand: Box::new(read),
-                mutable: false,
-            },
-            HirType::Reference {
-                inner: Box::new(ty.clone()),
-                mutable: false,
-            },
-            span,
-        ),
+    if *ty != param.ty {
+        let kind = HirExprKind::Reference {
+            operand: Box::new(read),
+            mutable: false,
+        };
+        return HirExpr::new(kind, ty.clone(), span);
+    }
+    let held = Leaf::Var {
+        name: param.name.clone(),
+        ty: ty.clone(),
+    };
+    match ty {
+        HirType::Tensor { .. } => emit::copied(&held, span),
+        _ => read,
     }
 }

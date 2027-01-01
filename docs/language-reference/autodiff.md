@@ -229,10 +229,10 @@ method reaches the minimum in about a tenth of the steps gradient descent takes.
 - **Each parameter gets the Hessian with respect to itself.** With two differentiated parameters `w`
   and `b`, the result holds `h.w` and `h.b`. The mixed derivatives between `w` and `b` are not computed.
 - **The cost grows with the parameter.** The Hessian of an `n`-element parameter is built one row at a
-  time, each row a derivative of the derivative. It costs about `n` times the derivative, and its
-  buffer holds `n²` elements.
+  time, and each row runs the derivative again with the change of every value along one element beside
+  it. It costs about `n` times the derivative, and its buffer holds `n²` elements.
 - **The body follows the same rules.** Whatever a `@grad` body may contain, it may contain under
-  `order: 2`.
+  `order: 2`. `@checkpoint` saves memory there as it does in a first derivative.
 
 ## Stopping the gradient: `.detach()` and `@no_grad`
 
@@ -534,12 +534,12 @@ a gradient tape.
 The memory a loop's records take grows with the number of iterations. It is released before the call
 returns. [`@checkpoint`](#less-memory-checkpoint) bounds it.
 
-Three things still run more than once in a function without `@checkpoint`, which changes no result but
-shows if they print:
+Three things still run more than once without `@checkpoint`, which changes no result but shows if they
+print:
 
 - the function given to `.map` or `.zip`, in the reverse pass;
 - a `@no_grad` function that returns a borrow of anything but a tensor or a string;
-- under `order: 2`, a function called from the body, once more for each level of calls it is nested in.
+- under `order: 2`, the whole body, once more for each row of each Hessian.
 
 [`examples/tensors/gradient_recurrence.nr`](../../examples/tensors/gradient_recurrence.nr) differentiates
 a recurrence of 300 steps and prints a mark from inside the loop to show that the body runs once.
@@ -575,7 +575,6 @@ func swing(p: &Tensor<f32, [2]>, verbose: bool) -> f32 {
 - **Side effects run again too.** A `@no_grad` function called in the body may print twice.
 - **It goes on a free function or a method** and takes no arguments. Beside `@no_grad`, `@gpu`, `@kernel`
   or `@test`, or on a struct, it is a compile error. Without a derivative it does nothing.
-- **Under `order: 2` it is accepted but saves no memory yet.**
 
 [`examples/tensors/gradient_checkpoint.nr`](../../examples/tensors/gradient_checkpoint.nr) is the
 program this function comes from.

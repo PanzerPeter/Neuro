@@ -243,7 +243,9 @@ impl Walk<'_> {
     fn expr(&mut self, expr: &mut HirExpr) {
         match &mut expr.kind {
             HirExprKind::Variable(name) => self.read(name, false),
-            HirExprKind::Closure { captures, .. } => {
+            HirExprKind::Closure { name, captures } => {
+                // The lifted function is read by name like one that is called.
+                self.read(name, false);
                 for capture in captures {
                     self.read(&mut capture.name, true);
                 }

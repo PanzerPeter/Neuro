@@ -22,6 +22,10 @@ use crate::{LoweringError, is_full_float, is_integer};
 /// The prefix of a reverse-pass temporary, distinct from the tape's own entries.
 pub(super) const TEMP_PREFIX: &str = "__ad_t";
 
+/// The prefix of a temporary of a function given tangents, whose body already has those of the
+/// function it was made from.
+const TANGENT_TEMP_PREFIX: &str = "__ad_u";
+
 /// The steps of a generated stack. The second is the backend's own: it tests nothing.
 pub(super) const STACK_PUSH: &str = "push";
 pub(super) const STACK_TAKE: &str = "__take_last";
@@ -417,10 +421,9 @@ fn arithmetic_type(
     }
 }
 
-/// Clonable so that a second derivative can extend a copy of the first's body.
-#[derive(Clone)]
 pub(super) struct Emitter {
     pub(super) stmts: Vec<HirStmt>,
+    prefix: &'static str,
     counter: usize,
     span: Span,
     regions: Regions,
@@ -430,9 +433,18 @@ impl Emitter {
     pub(super) fn new(span: Span, regions: Regions) -> Self {
         Self {
             stmts: Vec::new(),
+            prefix: TEMP_PREFIX,
             counter: 0,
             span,
             regions,
+        }
+    }
+
+    /// An emitter for the body of a function given tangents.
+    pub(super) fn of_tangents(span: Span, regions: Regions) -> Self {
+        Self {
+            prefix: TANGENT_TEMP_PREFIX,
+            ..Self::new(span, regions)
         }
     }
 
@@ -489,12 +501,12 @@ impl Emitter {
     }
 
     pub(super) fn fresh(&mut self) -> String {
-        let name = format!("{TEMP_PREFIX}{}", self.counter);
+        let name = format!("{}{}", self.prefix, self.counter);
         self.counter += 1;
         name
     }
 
-    fn bind(&mut self, kind: HirExprKind, ty: HirType) -> Leaf {
+    pub(super) fn bind(&mut self, kind: HirExprKind, ty: HirType) -> Leaf {
         let name = self.fresh();
         self.declare(name.clone(), HirExpr::new(kind, ty.clone(), self.span));
         Leaf::Var { name, ty }
@@ -711,7 +723,6 @@ impl Emitter {
     /// Close a function holding both passes: the forward one is what was emitted so far.
     pub(super) fn finish(&mut self, sweep: &Sweep<'_, '_>, reverse: Vec<HirStmt>) {
         self.prepend_stacks(&sweep.stacks);
-        sweep.adjoint_stacks(self);
         self.stmts.extend(reverse);
     }
 
@@ -895,6 +906,16 @@ impl Emitter {
             right: self.read(right),
         };
         Ok(self.bind(kind, ty))
+    }
+
+    /// `left op right` of the known type `ty`, for operands a tape does not take.
+    pub(super) fn apply(&mut self, op: BinaryOp, left: &Leaf, right: &Leaf, ty: &HirType) -> Leaf {
+        let kind = HirExprKind::Binary {
+            op,
+            left: self.read(left),
+            right: self.read(right),
+        };
+        self.bind(kind, ty.clone())
     }
 
     /// `-operand`. The language has no unary minus on a tensor, so a tensor is scaled by

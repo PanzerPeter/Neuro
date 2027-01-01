@@ -301,6 +301,15 @@ func main() -> i32 {
     );
 }
 
+/// The peak resident memory, in megabytes, of a program that prints its `/proc/self/status`.
+#[cfg(target_os = "linux")]
+fn megabytes(output: &str) -> u64 {
+    let peak = output.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    let kilobytes = peak.and_then(|peak| peak.split_whitespace().next());
+    let kilobytes = kilobytes.and_then(|kb| kb.parse::<u64>().ok());
+    kilobytes.expect("a peak in kB") / 1024
+}
+
 /// The peak resident memory of a program differentiating a loop of 400,000 iterations over a
 /// 64-element state, in megabytes. Its records take over 100 MB, its states and one segment's
 /// records under one.
@@ -335,13 +344,38 @@ func main() -> i32 {
     0
 }
 "#;
-    let megabytes = |output: &str| -> u64 {
-        let peak = output.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-        let kilobytes = peak.and_then(|peak| peak.split_whitespace().next());
-        let kilobytes = kilobytes.and_then(|kb| kb.parse::<u64>().ok());
-        kilobytes.expect("a peak in kB") / 1024
-    };
     let [again, once] = marked_and_not("checkpoint_memory.nr", source);
+    let (again, once) = (megabytes(&again), megabytes(&once));
+    assert!(once > 100, "the unmarked run peaks at {once} MB");
+    assert!(again < 40, "the marked run peaks at {again} MB");
+}
+
+/// The same under `order: 2`, whose second pass keeps the tangents of those states too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_derivative_holds_a_root_of_its_iterations() {
+    let source = r#"
+MARK
+func walk(x: &Tensor<f64, [64]>, n: i32) -> Tensor<f64, [64]> {
+    mut h = x * 1.0
+    for i in 0..n { h = (&h * x) * 0.5 + 0.25 }
+    h
+}
+
+@grad(wrt: [a], order: 2)
+func loss(a: f64, n: i32) -> f64 { walk(&(Tensor::<f64, [64]>::ones() * a), n).sum() }
+
+func main() -> i32 {
+    val (l, g, h) = grad(loss(0.9, 200000))
+    if h < 0.1 { return 1 }
+    match std::fs::read_to_string("/proc/self/status") {
+        Ok(status) => println("{status}"),
+        Err(e) => println("unreadable"),
+    }
+    0
+}
+"#;
+    let [again, once] = marked_and_not("checkpoint_twice_memory.nr", source);
     let (again, once) = (megabytes(&again), megabytes(&once));
     assert!(once > 100, "the unmarked run peaks at {once} MB");
     assert!(again < 40, "the marked run peaks at {again} MB");

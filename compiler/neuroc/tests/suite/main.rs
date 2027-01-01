@@ -152,6 +152,7 @@ mod return_paths;
 mod returned_reference;
 mod safetensors;
 mod second_derivative_calls;
+mod second_derivative_records;
 mod selection_derivatives;
 mod self_type;
 mod shape_generics;

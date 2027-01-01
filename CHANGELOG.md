@@ -13,6 +13,24 @@ means.
 
 ---
 
+## [6.13.0] - 2027-01-01
+
+### Added
+
+- `@checkpoint` saves memory under `@grad(order: 2)`. The second derivative of a loop of 20,000 steps over
+  512 numbers peaks at 12 MB, where it took 1 GB.
+- `@grad(order: 2)` accepts a constant tensor whose shape is known only at run time.
+- `benchmarks/programs/grad_hessian`: the Hessian of a 2000-step recurrence, beside C++ and PyTorch.
+
+### Changed
+
+- A second derivative runs a called function's forward computation once per row of the Hessian, however
+  deep the call is nested. It ran again for every level of calls, and a recursive function for every step
+  of its recursion. The new benchmark runs 1.7 times faster. Without `@checkpoint`, the 20,000-step loop
+  above peaks at 425 MB, down from 1 GB.
+
+---
+
 ## [6.12.0] - 2026-12-31
 
 ### Added

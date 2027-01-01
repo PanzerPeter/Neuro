@@ -495,7 +495,7 @@ pub(super) fn propagate(
 /// The adjoint of `x`, the operand of `op`, from the function's value `y` and the result's
 /// `adjoint`. Where the rule can be written in `y`, it is, so the reverse pass does not
 /// evaluate the function a second time.
-fn math(
+pub(super) fn math(
     em: &mut Emitter,
     op: HirMathOp,
     x: &Leaf,

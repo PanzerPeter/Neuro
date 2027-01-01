@@ -11,7 +11,7 @@ use shared_types::Span;
 
 use crate::LoweringError;
 use crate::autodiff::emit::{self, element_type, tensor_parts};
-use crate::autodiff::regions::{Part, Region, Task};
+use crate::autodiff::regions::{Part, Region};
 
 use super::leaf::{clone_call, local_root};
 use super::positions::{describe_expr, integer_leaf, is_float_valued};
@@ -352,69 +352,10 @@ impl Linearizer<'_> {
     fn integers(&mut self, op: BinaryOp, left: Leaf, right: Leaf, span: Span) -> Leaf {
         self.push(&HirType::U64, span, Op::Binary { op, left, right })
     }
-
-    /// A call of a function the first derivative generated for a part of a tensor, read back
-    /// for the second one. `None` for any other call.
-    pub(super) fn region_step(
-        &mut self,
-        callee: &HirExpr,
-        args: &[HirExpr],
-        expr: &HirExpr,
-    ) -> Result<Option<Leaf>, LoweringError> {
-        let HirExprKind::Variable(name) = &callee.kind else {
-            return Ok(None);
-        };
-        let regions = self.functions.regions();
-        let (Some(helper), Some((tensor, rest))) = (regions.helper(name), args.split_first())
-        else {
-            return Ok(None);
-        };
-        let span = expr.span;
-        // An `&mut` of the sum is what the call writes; the sum itself is what the tape holds.
-        let place = match &tensor.kind {
-            HirExprKind::Reference { operand, .. } => operand,
-            _ => tensor,
-        };
-        let object = self.leaf(place)?;
-        let mut operands = Vec::with_capacity(rest.len());
-        for arg in rest {
-            operands.push(self.leaf(arg)?);
-        }
-        let lost = || LoweringError::Malformed {
-            detail: "derivative transform: a region call without its positions".to_string(),
-        };
-        let leaf = match helper.task {
-            Task::First => {
-                let value = operands.first().ok_or_else(lost)?;
-                let first = regions.first(&object, value, span);
-                self.push(&HirType::U64, span, Op::Constant(first))
-            }
-            Task::Pick => {
-                let region = helper.region(operands, span).ok_or_else(lost)?;
-                let value = regions.pick(&object, &region, span);
-                self.taken(object, value, region.part)
-            }
-            Task::Add => {
-                let value = operands.remove(0);
-                let region = helper.region(operands, span).ok_or_else(lost)?;
-                let ty = object.ty().clone();
-                let op = Op::Write {
-                    object,
-                    at: Spot::Region(Box::new(region)),
-                    value: Box::new(value),
-                    add: true,
-                };
-                let leaf = self.push(&ty, span, op);
-                self.write(place, leaf, span)?;
-                Leaf::Unset
-            }
-        };
-        Ok(Some(leaf))
-    }
 }
 
 /// The type of the `i32` positions along an axis of a tensor picked as `ty`.
-fn positions_of(ty: &HirType) -> HirType {
+pub(in crate::autodiff) fn positions_of(ty: &HirType) -> HirType {
     match ty.referent() {
         HirType::Tensor { shape, names, .. } => HirType::Tensor {
             element: Box::new(HirType::I32),

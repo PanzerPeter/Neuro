@@ -29,8 +29,7 @@
 //!
 //! Two other functions come from the same tape. A call no adjoint reaches runs the forward
 //! pass alone. A *joint* function runs both passes in one, keeping everything in its own
-//! frame: a traversal calls one per element, and so does the first derivative under
-//! `order: 2`, whose body the second derivative has to read back.
+//! frame: a traversal calls one per element.
 
 use std::collections::HashMap;
 
@@ -47,11 +46,15 @@ use super::names::Reads;
 use super::regions::Regions;
 use super::rules::Adjoints;
 use super::sweep::{self, Sweep};
+use super::tangent::Tangents;
 use super::tape::{self, Functions, Leaf, Rerun, Tape, is_float_valued, is_place_type};
 
 /// The prefixes of the generated functions. No user name contains `__`.
 const FORWARD_PREFIX: &str = "__ad_fwd";
 const REVERSE_PREFIX: &str = "__ad_rev";
+
+/// Tells a pair's forward function from one that keeps nothing.
+const KEPT_INFIX: &str = "_kept";
 const JOINT_PREFIX: &str = "__ad_joint";
 const CLOSURE_PREFIX: &str = "__ad_lambda";
 
@@ -67,8 +70,7 @@ const RECORD: &str = "__ad_kept";
 const FIELD_PREFIX: &str = "kept";
 
 /// Starts the reverse function's last parameter, the adjoint of the callee's result. It
-/// ends in the parameter's position, so the reverse function of a reverse function, which
-/// a second derivative calls, does not shadow its callee's own seed.
+/// ends in the parameter's position, which tells the seeds of a tuple apart.
 const SEED: &str = "__ad_seed";
 
 /// Starts the parameter lending the sum an input's adjoint is added into, numbered as a seed.
@@ -76,6 +78,34 @@ const SUM: &str = "__ad_sum";
 
 /// The prefix of a parameter holding a capture of a function value argument.
 const CAPTURE_PREFIX: &str = "__ad_fncap";
+
+/// Whether `name` is a generated forward, reverse or joint function.
+pub(super) fn is_derivative(name: &str) -> bool {
+    [FORWARD_PREFIX, REVERSE_PREFIX, JOINT_PREFIX]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// The generated functions sharing a record with `name`, itself first.
+pub(super) fn pair_of(name: &str) -> Vec<String> {
+    let kept = format!("{FORWARD_PREFIX}{KEPT_INFIX}");
+    let other = match (name.strip_prefix(&kept), name.strip_prefix(REVERSE_PREFIX)) {
+        (Some(number), _) => Some(format!("{REVERSE_PREFIX}{number}")),
+        (_, Some(number)) => Some(format!("{kept}{number}")),
+        _ => None,
+    };
+    std::iter::once(name.to_string()).chain(other).collect()
+}
+
+/// Whether `name` is a generated closure.
+pub(super) fn is_closure(name: &str) -> bool {
+    name.starts_with(CLOSURE_PREFIX)
+}
+
+/// Whether `name` is the type of a callee's or a branch's record.
+pub(super) fn is_record(name: &str) -> bool {
+    name.starts_with(RECORD_PREFIX) || name.starts_with(ARMS_PREFIX)
+}
 
 /// The type a call passes an input of type `ty` at, `None` for one it cannot pass
 /// without moving or copying it: a function value, a struct the body built (its fields are
@@ -237,8 +267,6 @@ struct Request {
     active: Option<Vec<usize>>,
     /// The active inputs whose adjoint it adds into a tensor it is lent.
     lent: Vec<usize>,
-    /// Whether a second derivative reads its body back.
-    split: bool,
     /// The first call asking for it, standing for a closure's position.
     span: Span,
 }
@@ -251,15 +279,17 @@ pub(crate) struct Calls {
     pending: Vec<Request>,
     /// The function copying a value of each type, by its mangled name, `None` for one nothing copies.
     pub(super) copies: HashMap<String, Option<String>>,
-    /// Every item built so far, which a second derivative reads like any other of the
-    /// program's.
-    pub(super) built: Vec<HirItem>,
+    /// Every item built so far, which a second derivative reads.
+    built: Vec<HirItem>,
+    /// Where each item of `built` is, by name.
+    places: HashMap<String, usize>,
     /// Generated items not yet handed out.
     ready: Vec<HirItem>,
     /// How many closures and types were ever generated, which numbers the next.
     made: usize,
     /// The functions adding into a part of a tensor.
     pub(super) regions: Regions,
+    pub(super) tangents: Tangents,
 }
 
 impl Calls {
@@ -272,20 +302,19 @@ impl Calls {
 
     /// The forward pass of a call with `signature`, for a call no adjoint reaches.
     pub(super) fn forward(&mut self, root: &str, signature: &Signature, span: Span) -> String {
-        self.name(FORWARD_PREFIX, (root, span), signature, None, false)
+        self.name(FORWARD_PREFIX, (root, span), signature, None)
     }
 
     /// Both passes of a call with `signature` in one function, the inputs at `active`
-    /// active. With `split`, a second derivative reads its body back.
+    /// active.
     pub(super) fn joint(
         &mut self,
         root: &str,
         signature: &Signature,
         active: Active<'_>,
-        split: bool,
         span: Span,
     ) -> String {
-        self.name(JOINT_PREFIX, (root, span), signature, Some(active), split)
+        self.name(JOINT_PREFIX, (root, span), signature, Some(active))
     }
 
     /// The name of a new enum, a branch's record, that `declare` gives the item of.
@@ -305,7 +334,24 @@ impl Calls {
         name
     }
 
+    /// Take back items [`derive_callees`] handed out before the function asking for them was done.
+    pub(super) fn hand_back(&mut self, items: Vec<HirItem>) {
+        self.ready.extend(items);
+    }
+
+    pub(super) fn item(&self, name: &str) -> Option<&HirItem> {
+        self.built.get(*self.places.get(name)?)
+    }
+
     pub(super) fn add(&mut self, item: HirItem) {
+        let name = match &item {
+            HirItem::Function(function) => &function.name,
+            HirItem::Closure(closure) => &closure.name,
+            HirItem::Struct(record) => &record.name,
+            HirItem::Enum(record) => &record.name,
+            _ => "",
+        };
+        let _ = self.places.insert(name.to_string(), self.built.len());
         self.built.push(item.clone());
         self.ready.push(item);
     }
@@ -339,9 +385,8 @@ impl Calls {
         (root, span): (&str, Span),
         signature: &Signature,
         active: Option<Active<'_>>,
-        split: bool,
     ) -> String {
-        let key = format!("{prefix} {} {active:?} {split}", signature.key());
+        let key = format!("{prefix} {} {active:?}", signature.key());
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
@@ -353,7 +398,6 @@ impl Calls {
             signature: signature.clone(),
             active: active.map(|active| active.inputs.to_vec()),
             lent: active.map_or_else(Vec::new, |active| active.lent.to_vec()),
-            split,
             span,
         });
         name
@@ -624,14 +668,13 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
         .contains(&request.signature.target);
     let rerun = match &request.active {
         None => Rerun::Nothing,
-        Some(_) if request.split => Rerun::Nothing,
         Some(_) if marked => Rerun::Loops,
         Some(_) => Rerun::Inlined,
     };
     let tape = callee.tape(functions, active, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span, functions.regions());
-    let mut sweep = Sweep::new(functions, &request.root, request.split, &tape.active);
+    let mut sweep = Sweep::new(functions, &request.root, &tape.active);
     let mut params = callee.primal.params.clone();
     let (reverse, ty) = if request.active.is_some() {
         let seeds = callee.seeds();
@@ -680,7 +723,7 @@ pub(super) fn pair(
     let number = calls.pairs.len();
     let record = format!("{RECORD_PREFIX}{number}");
     let mut pair = Pair {
-        forward: format!("{FORWARD_PREFIX}_kept{number}"),
+        forward: format!("{FORWARD_PREFIX}{KEPT_INFIX}{number}"),
         reverse: format!("{REVERSE_PREFIX}{number}"),
         reads: vec![true; signature.inputs.len()],
         record: Some(HirType::Collection {
@@ -703,7 +746,7 @@ pub(super) fn pair(
     let tape = callee.tape(functions, active.inputs, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span, functions.regions());
-    let mut sweep = Sweep::new(functions, root, false, &tape.active);
+    let mut sweep = Sweep::new(functions, root, &tape.active);
     let seeds = callee.seeds();
     let (mut reverse, adjoint_ty) = callee.reverse(&mut sweep, &mut em, &tape, &seeds, active)?;
     sweep.forward(&mut em, &tape.nodes)?;
@@ -807,11 +850,6 @@ pub(super) fn pair(
     });
     params.extend(seeds);
     params.extend(callee.sums(active.lent));
-    let (adjoint_stacks, ()) = em.nested(|em| {
-        sweep.adjoint_stacks(em);
-        Ok(())
-    })?;
-    undone.extend(adjoint_stacks);
     undone.extend(reverse);
     em.prepend_stacks(&sweep.stacks);
     let forward = callee.function(

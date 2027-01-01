@@ -49,13 +49,13 @@ mod leaf;
 mod matching;
 mod merge;
 mod positions;
-mod stacks;
 mod tensors;
 
 use tensors::is_tensor;
 
 pub(super) use leaf::is_place_type;
 pub(super) use positions::is_float_valued;
+pub(super) use tensors::positions_of;
 
 /// The prefix of every name the tape generates. User names may not contain `__`, so no
 /// generated name can shadow a binding the body declared.
@@ -378,24 +378,12 @@ pub(super) enum Node {
     Entry(Entry),
     Branch(Branch),
     Loop(Loop),
-    /// A record pushed onto a stack of the derivative being read, part by part. `active`
-    /// says which parts have an adjoint.
-    Push {
-        stack: String,
-        values: Vec<Leaf>,
-        active: Vec<bool>,
-    },
-    /// The last record of `stack` taken off it, each part bound to one of `taken`.
-    Pop {
-        stack: String,
-        taken: Vec<Slot>,
-    },
 }
 
 /// What of a tape the reverse pass runs again.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Rerun {
-    /// Nothing: no reverse pass is emitted, or a second derivative reads it back.
+    /// Nothing: no reverse pass is emitted.
     Nothing,
     /// The `@checkpoint` callees inlined into it.
     Inlined,
@@ -434,8 +422,6 @@ pub(super) struct Functions<'f> {
     /// The `@no_grad` functions, which a call runs as written, and the `@checkpoint` ones,
     /// whose body the reverse pass runs again.
     pub(super) marks: &'f Marks,
-    /// What `of` was built from, so a second derivative can add the generated functions.
-    pub(super) items: &'f [HirItem],
     /// The callee derivatives the tapes asked for, generated once each.
     pub(super) calls: RefCell<Calls>,
 }
@@ -450,7 +436,6 @@ impl<'f> Functions<'f> {
             enums: HashMap::new(),
             dropped: HashSet::new(),
             marks,
-            items,
             calls: RefCell::new(calls),
         };
         for item in items {
@@ -662,7 +647,6 @@ pub(super) fn linearize<'f>(
         frames: Vec::new(),
         guards: Vec::new(),
         active: differentiated.iter().map(|name| name.to_string()).collect(),
-        stacks: HashMap::new(),
         rerun,
         wrt: Vec::with_capacity(fields.len()),
         // A generated closure's parameters are tape names of the body it was written in,
@@ -778,8 +762,6 @@ struct Linearizer<'f> {
     /// The branches still open, outermost first.
     guards: Vec<Guard>,
     active: HashSet<String>,
-    /// The stacks of the derivative being read, by the name of each on this tape.
-    stacks: HashMap<String, stacks::Stack>,
     rerun: Rerun,
     /// The borrow each `wrt:` field path is read through.
     wrt: Vec<(FieldPath, Leaf)>,
@@ -1352,7 +1334,7 @@ impl<'f> Linearizer<'f> {
             }
             // The value is the receiver's, but the entry is a constant, so no adjoint reaches
             // the receiver through it. The replay detaches a copy: the reverse pass reads the
-            // receiver again, and a second pass over this derivative must meet the fence too.
+            // receiver again, and a second derivative must meet the fence too.
             HirExprKind::TensorDetach { receiver } => {
                 let receiver = self.leaf(receiver)?;
                 let copy = clone_call(emit::operand_owned(&receiver, expr.span), &expr.ty);
@@ -1362,15 +1344,7 @@ impl<'f> Linearizer<'f> {
                 let detached = HirExpr::new(kind, expr.ty.clone(), expr.span);
                 Ok(self.push(&expr.ty, expr.span, Op::Constant(detached)))
             }
-            HirExprKind::Call { callee, args } => {
-                if let Some(value) = self.stack_step(callee, args, expr.span)? {
-                    return Ok(value);
-                }
-                match self.region_step(callee, args, expr)? {
-                    Some(value) => Ok(value),
-                    None => self.call(callee, args, expr),
-                }
-            }
+            HirExprKind::Call { callee, args } => self.call(callee, args, expr),
             _ => self.tensor(expr),
         }
     }
