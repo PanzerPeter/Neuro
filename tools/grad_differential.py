@@ -1750,6 +1750,29 @@ func written_in_place(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         lambda a, b: (2.0 * a * b + 2.0 * a * b * b, a * a + 2.0 * a * a * b),
     ),
     TensorCase(
+        # Parts of an array the body built, one chosen by a branch and shortened by a loop, and
+        # the same array backwards. The slice ends as [b^2, a b], so the sum is
+        # b^2 + 2 a b, plus (a b + b^2) a from the reversed walk, which stops before a.
+        "parts_of_an_array",
+        """
+@grad
+func parts_of_an_array(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    val xs = [w[0], w[1] * w[1], w[0] * w[1]]
+    mut left = if xs.len() > 2 { xs.slice(0..3) } else { xs.slice(0..1) }
+    while left.len() > 2 { left = left.slice(1..left.len()) }
+    mut t = left[0] + left[1] * 2.0
+    for (i, x) in xs.iter().rev().enumerate() {
+        if i == 2 { break }
+        t += *x * w[0]
+    }
+    return Tensor::scalar(t)
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: (2.0 * b + 2.0 * a * b + b * b, 2.0 * b + 2.0 * a + a * a + 2.0 * a * b),
+    ),
+    TensorCase(
         # A `match` over an enum the loop walks, and one whose payload carries the tensor
         # from an iteration to the next: ((2 w)^2 + 1) * w.
         "matched_layers",

@@ -84,6 +84,7 @@ mod gpu_fallback;
 mod grad_method_forms;
 mod gradient_control;
 mod gradient_control_flow;
+mod gradient_outside_values;
 mod gradient_writes;
 mod half_precision;
 mod held_borrows;

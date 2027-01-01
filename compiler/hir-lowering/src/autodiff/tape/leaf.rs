@@ -3,7 +3,9 @@
 //! part of a local aggregate, which versions the whole binding.
 
 use ast_types::BinaryOp;
-use neuro_hir::{HirExpr, HirExprKind, HirMatchArm, HirMatchBinding, HirMatchTest, HirType};
+use neuro_hir::{
+    HirExpr, HirExprKind, HirMatchArm, HirMatchBinding, HirMatchTest, HirPatternStep, HirType,
+};
 use shared_types::{Literal, Span};
 
 use crate::autodiff::{FieldPath, PathStep, RECEIVER};
@@ -13,10 +15,11 @@ use crate::{LoweringError, is_numeric};
 use super::borrows::lent_place;
 use super::positions::{describe_expr, integer_leaf, is_scalar, literal_index, literal_position};
 use super::sequences::values_of;
+use super::views::slice_parts;
 use super::{CLONE_METHOD, Leaf, Linearizer, Op, Slot};
 
 /// The most elements of an array the body may change: each is a tape value of its own.
-const MAX_ARRAY_PARTS: usize = 1024;
+pub(super) const MAX_ARRAY_PARTS: usize = 1024;
 
 /// The part of a built enum value holding its variant's tag.
 pub(super) const TAG_PART: &str = "tag";
@@ -26,7 +29,7 @@ const PAYLOAD_BINDING: &str = "__ad_payload";
 
 /// What a payload read of another variant panics with. A tag test comes first, so it is
 /// never reached.
-const WRONG_VARIANT: &str = "a payload read of another variant";
+pub(super) const WRONG_VARIANT: &str = "a payload read of another variant";
 
 /// The part of a built enum value holding payload `slot` of the variant tagged `tag`.
 pub(super) fn payload_part(tag: u32, slot: usize) -> String {
@@ -200,6 +203,10 @@ impl<'f> Linearizer<'f> {
         ty: &HirType,
         span: Span,
     ) -> Result<Leaf, LoweringError> {
+        let base = &self.settled(base, span)?;
+        if let (Step::Element(index), Some(_)) = (&step, slice_parts(base)) {
+            return self.slice_element(base, index, ty, span);
+        }
         if let (Step::Element(index), Some(values)) = (&step, values_of(base)) {
             return Ok(self.element_of(&values.clone(), index, ty, span));
         }
@@ -225,7 +232,7 @@ impl<'f> Linearizer<'f> {
                 },
             };
             return match parts.iter().find(|(name, _)| *name == key) {
-                Some((_, value)) => Ok(value.clone()),
+                Some((_, value)) => self.settled(value, span),
                 None => Err(self.malformed("a read of a part the value does not have")),
             };
         }
@@ -400,12 +407,6 @@ impl<'f> Linearizer<'f> {
                 let Some(place) = place_of(leaf, span) else {
                     return Err(self.malformed("an enum value with no place"));
                 };
-                if declared.variants.iter().any(|v| !v.fields.is_empty()) {
-                    return Err(self.refuse(
-                        "an enum with a payload, read from outside the body, carried out of a branch or a loop",
-                        span,
-                    ));
-                }
                 let arms = (0..declared.variants.len() as u32)
                     .map(|tag| HirMatchArm {
                         tests: vec![HirMatchTest::Tag { tag }],
@@ -424,7 +425,25 @@ impl<'f> Linearizer<'f> {
                 };
                 let tag = HirExpr::new(kind, HirType::U32, span);
                 let tag = self.push(&HirType::U32, span, Op::Constant(tag));
-                parts.push((TAG_PART.to_string(), tag));
+                parts.push((TAG_PART.to_string(), tag.clone()));
+                // A payload is read only where the value is of its variant.
+                for (variant, tagged) in declared.variants.iter().zip(0u32..) {
+                    if variant.fields.is_empty() {
+                        continue;
+                    }
+                    let held = self.is_at(&tag, tagged as usize, span);
+                    let values = self.only_if(held, span, |this| {
+                        let fields = variant.fields.iter().enumerate();
+                        fields
+                            .map(|(slot, field)| {
+                                this.payload(leaf, (tagged, slot), &field.ty, span)
+                            })
+                            .collect()
+                    })?;
+                    for (slot, value) in values.into_iter().enumerate() {
+                        parts.push((payload_part(tagged, slot), value));
+                    }
+                }
             }
             _ => return Ok(leaf.clone()),
         }
@@ -443,13 +462,10 @@ impl<'f> Linearizer<'f> {
             let key = payload_part(tag, slot);
             // A variant the body never builds has no payload, and no path reads it.
             let part = parts.iter().find(|(name, _)| *name == key);
-            return Ok(part.map_or(Leaf::Unset, |(_, value)| value.clone()));
-        }
-        if self.functions.owns(ty) {
-            return Err(self.refuse(
-                "a payload that owns its value, matched out of an enum the body did not build",
-                span,
-            ));
+            return match part {
+                Some((_, value)) => self.settled(&value.clone(), span),
+                None => Ok(Leaf::Unset),
+            };
         }
         let Some(place) = place_of(base, span) else {
             return Err(self.malformed("a payload read of a value with no place"));
@@ -462,12 +478,34 @@ impl<'f> Linearizer<'f> {
         };
         let name = PAYLOAD_BINDING.to_string();
         let mut binding = HirMatchBinding::of_payload_slot(name.clone(), ty.clone(), slot);
-        binding.ty = ty.clone();
+        let mut scrutinee = through_borrow(place);
+        let mut test = HirMatchTest::Tag { tag };
+        // A payload that owns its value is borrowed where it lives.
+        if self.functions.owns(ty)
+            && let HirExprKind::Deref { operand } = scrutinee.kind
+        {
+            let step = HirPatternStep::Deref {
+                ty: scrutinee.ty.clone(),
+            };
+            binding.ty = HirType::Reference {
+                inner: Box::new(ty.clone()),
+                mutable: false,
+            };
+            for path in &mut binding.paths {
+                path.insert(0, step.clone());
+            }
+            test = HirMatchTest::Part {
+                step,
+                test: Box::new(test),
+            };
+            scrutinee = *operand;
+        }
+        let ty = &binding.ty.clone();
         let read = HirExpr::new(HirExprKind::Variable(name), ty.clone(), span);
         let kind = HirExprKind::Match {
-            scrutinee: Box::new(through_borrow(place)),
+            scrutinee: Box::new(scrutinee),
             arms: vec![
-                arm(vec![HirMatchTest::Tag { tag }], vec![binding], read),
+                arm(vec![test], vec![binding], read),
                 arm(
                     vec![HirMatchTest::Wildcard],
                     Vec::new(),

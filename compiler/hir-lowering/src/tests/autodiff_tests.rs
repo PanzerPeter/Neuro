@@ -759,20 +759,18 @@ fn grad_of_a_method_call_runs_the_derivative_method() {
     assert!(calls.contains(&"__loss__rev"), "{calls:?}");
 }
 
-/// A slot holds a value it owns, and a collection has none the derivative could start from.
+/// A borrow is taken again in the reverse pass, where a collection an arm made is gone.
 #[test]
-fn a_collection_carried_out_of_a_branch_is_refused() {
+fn a_collection_made_in_a_branch_is_refused_outside_it() {
     let error = lowering_error(
         r#"
-struct Named { a: Vec<f32>, b: Vec<f32>, label: string }
+@no_grad
+func made(first: f32) -> Vec<f32> { Vec::new() }
 
-impl Named {
-    @grad
-    func loss(&self, w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
-        val label = &self.label
-        val held = if label.len() > 2 { &self.a } else { &self.b }
-        return Tensor::scalar(w.sum() * held[0])
-    }
+@grad(wrt: [w])
+func loss(w: &Tensor<f32, [2]>, n: i32) -> Tensor<f32, []> {
+    val held = if n > 2 { made(1.0) } else { made(2.0) }
+    return Tensor::scalar(w.sum() * held[0])
 }
 "#,
     );
@@ -1002,36 +1000,6 @@ func loss(w: &Tensor<f32, [2]>, first: bool) -> Tensor<f32, []> {
 }
 "#,
         "if first { &mut a }",
-    );
-}
-
-#[test]
-fn the_rest_of_a_slice_pattern_is_refused() {
-    refusal_at(
-        r#"
-@grad
-func loss(w: &Tensor<f32, [2]>, xs: &[f32]) -> Tensor<f32, []> {
-    return Tensor::scalar(match xs { [first, ..rest] => w[0] * first * rest[0], _ => w[1] })
-}
-"#,
-        "match xs",
-    );
-}
-
-#[test]
-fn an_outside_enum_with_a_payload_is_refused_when_a_branch_carries_it() {
-    refusal_at(
-        r#"
-enum Step { Scale(f32), Stop }
-
-@grad
-func loss(w: &Tensor<f32, [2]>, first: Step) -> Tensor<f32, []> {
-    mut step = first
-    if w[0] > 0.0 { step = Step::Stop }
-    return Tensor::scalar(match step { Step::Scale(k) => w[0] * k, Step::Stop => w[1] })
-}
-"#,
-        "if w[0]",
     );
 }
 

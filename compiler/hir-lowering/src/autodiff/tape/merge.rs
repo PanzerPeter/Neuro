@@ -12,6 +12,7 @@ use crate::autodiff::emit;
 use super::leaf::is_aggregate;
 use super::positions::{bool_leaf, integer_value, is_slot_type, known_bool};
 use super::sequences::values_of;
+use super::views::is_root;
 use super::{Arm, Branch, Carried, Leaf, Linearizer, Node, RUN_TIME_TARGET, Scoped, Slot};
 
 /// The arms of a branch being joined: their tapes, and the slots their values leave through.
@@ -244,6 +245,48 @@ impl<'f> Linearizer<'f> {
         Ok(value)
     }
 
+    /// The values `work` gives where `condition` holds, each [`Leaf::Unset`] where it does not.
+    pub(super) fn only_if(
+        &mut self,
+        condition: Leaf,
+        span: Span,
+        work: impl FnOnce(&mut Self) -> Result<Vec<Leaf>, LoweringError>,
+    ) -> Result<Vec<Leaf>, LoweringError> {
+        let outer = std::mem::take(&mut self.nodes);
+        let values = work(self);
+        let nodes = std::mem::replace(&mut self.nodes, outer);
+        let mut merge = Merge {
+            condition,
+            local: [names_of(&nodes), HashSet::new()],
+            arms: [nodes, Vec::new()],
+            merges: Vec::new(),
+            outs: [Vec::new(), Vec::new()],
+            span,
+        };
+        let mut left = values?;
+        for value in &mut left {
+            *value = self.merge(&mut merge, value.clone(), Leaf::Unset)?;
+        }
+        let [nodes, otherwise] = merge.arms;
+        let [outs, unset] = merge.outs;
+        let record = self.fresh();
+        self.nodes.push(Node::Branch(Branch {
+            condition: merge.condition,
+            merges: merge.merges,
+            arms: [
+                Arm { nodes, outs },
+                Arm {
+                    nodes: otherwise,
+                    outs: unset,
+                },
+            ],
+            record,
+            checkpoint: false,
+            span,
+        }));
+        Ok(left)
+    }
+
     /// Append `nodes`, code of a `@checkpoint` function, as one block the reverse pass runs
     /// again, and give `values` as read outside it. Code no derivative reaches, or whose
     /// values no slot holds, is appended as it is.
@@ -292,6 +335,21 @@ impl<'f> Linearizer<'f> {
         if matches!(a, Leaf::Function { .. }) || matches!(b, Leaf::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, merge.span));
         }
+        if let Some(sliced) = self.joined_as(&a, &b) {
+            let a = self.within(&mut merge.arms[0], &mut merge.local[0], |this| {
+                this.viewed(&a, sliced, merge.span)
+            })?;
+            let b = self.within(&mut merge.arms[1], &mut merge.local[1], |this| {
+                this.viewed(&b, sliced, merge.span)
+            })?;
+            let left = self.within(&mut merge.arms[0], &mut merge.local[0], |this| {
+                this.sourced_alike(&a, &b, merge.span)
+            })?;
+            let right = self.within(&mut merge.arms[1], &mut merge.local[1], |this| {
+                this.sourced_alike(&b, &a, merge.span)
+            })?;
+            return self.merge_parts(merge, left, right);
+        }
         if values_of(&a).is_some() || values_of(&b).is_some() {
             let held = [
                 self.within(&mut merge.arms[0], &mut merge.local[0], |this| {
@@ -323,8 +381,15 @@ impl<'f> Linearizer<'f> {
             return Err(self.malformed("two arms giving values of different kinds"));
         };
         let mut parts = Vec::with_capacity(pairs.len());
+        let borrowed = matches!(ty, HirType::Reference { .. });
         for (name, a, b) in pairs {
-            parts.push((name, self.merge(merge, a, b)?));
+            let joined = if borrowed && is_root(&name) {
+                let sides = [(&a, &merge.local[0]), (&b, &merge.local[1])];
+                self.joined_root(sides, merge.span)?
+            } else {
+                self.merge(merge, a, b)?
+            };
+            parts.push((name, joined));
         }
         Ok(Leaf::Built { parts, ty })
     }
@@ -388,9 +453,28 @@ impl<'f> Linearizer<'f> {
         if matches!(state, Leaf::Function { .. }) || matches!(out, Leaf::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, span));
         }
+        let viewed = self.joined_as(state, out);
         let gathers = values_of(state).is_some() || values_of(out).is_some();
-        if gathers || is_aggregate(state.value_ty()) || is_aggregate(out.value_ty()) {
-            let (was_built, before, after) = if gathers {
+        if viewed.is_some()
+            || gathers
+            || is_aggregate(state.value_ty())
+            || is_aggregate(out.value_ty())
+        {
+            let (was_built, before, after) = if let Some(sliced) = viewed {
+                let entered = entering(state, carried);
+                let before = match sliced {
+                    true if *state != Leaf::Unset => self.carried_slice(state, &entered, span)?,
+                    _ => self.viewed(state, sliced, span)?,
+                };
+                let after = self.within(body, &mut HashSet::new(), |this| {
+                    this.viewed(out, sliced, span)
+                })?;
+                let started = self.sourced_alike(&before, &after, span)?;
+                let after = self.within(body, &mut HashSet::new(), |this| {
+                    this.sourced_alike(&after, &before, span)
+                })?;
+                (started == *state, started, after)
+            } else if gathers {
                 let before = match values_of(state) {
                     Some(_) => state.clone(),
                     None => self.held_alike(&entering(state, carried), out, span)?,
@@ -410,7 +494,16 @@ impl<'f> Linearizer<'f> {
             };
             let mut changed = !was_built;
             let mut parts = Vec::with_capacity(pairs.len());
+            let roots = matches!(ty, HirType::Reference { .. });
+            let local = names_of(body);
             for (name, mut state, out) in pairs {
+                if roots && is_root(&name) {
+                    // A place seen for the first time: the values it reads may need no slot.
+                    changed |= state == Leaf::Unset && out != Leaf::Unset;
+                    let root = self.joined_root([(&state, &local), (&out, &local)], span)?;
+                    parts.push((name, root));
+                    continue;
+                }
                 changed |= self.carry(&mut state, &out, body, carried, outs, span)?;
                 parts.push((name, state));
             }

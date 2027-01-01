@@ -139,6 +139,7 @@ the full description.
 - [`training/td_value_fit.nr`](integration/training/td_value_fit.nr): Temporal-difference learning, with the bootstrapped target fenced by `.detach()` or `@no_grad` and compared with the unfenced residual gradient.
 - [`training/word_pooling.nr`](integration/training/word_pooling.nr): A sentence classifier trained end to end: an embedding table read with `.gather`, a mask with `.select`, max-pooling and `Tensor::concat` inside one `@grad` loss, with dropout drawn from an `Rng` and the cross-entropy summed in `f64`.
 - [`training/heat_control.nr`](integration/training/heat_control.nr): Fitting the heaters of a rod through a simulation that updates it in place: stores at run-time positions, a `&mut self` method on a struct, a `match` on the boundary condition and `@checkpoint` over 60 steps.
+- [`training/staged_fit.nr`](integration/training/staged_fit.nr): A polynomial fitted in two stages by one `@grad` loss that borrows the data set and the regularizer of the stage it is in, with the coefficients read backwards and a recursive check over slices.
 
 ### GPU and kernels
 

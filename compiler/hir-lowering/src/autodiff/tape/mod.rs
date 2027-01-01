@@ -52,8 +52,10 @@ mod merge;
 mod positions;
 mod sequences;
 mod tensors;
+mod views;
 
 use tensors::is_tensor;
+use views::Views;
 
 pub(super) use leaf::is_place_type;
 pub(super) use positions::is_float_valued;
@@ -656,6 +658,7 @@ pub(super) fn linearize<'f>(
         rerun,
         wrt: Vec::with_capacity(fields.len()),
         stores: false,
+        views: Views::default(),
         // A generated closure's parameters are tape names of the body it was written in,
         // so the entries here are numbered past them.
         next: primal
@@ -775,6 +778,7 @@ struct Linearizer<'f> {
     /// The borrow each `wrt:` field path is read through.
     wrt: Vec<(FieldPath, Leaf)>,
     stores: bool,
+    views: Views,
     next: usize,
 }
 
@@ -837,6 +841,9 @@ impl<'f> Linearizer<'f> {
         let name = self.fresh();
         if active {
             let _ = self.active.insert(name.clone());
+        }
+        if let (Op::Constant(made), HirType::Reference { .. }) = (&op, ty) {
+            self.note_borrow(&name, made);
         }
         self.nodes.push(Node::Entry(Entry {
             name: name.clone(),
@@ -1044,7 +1051,7 @@ impl<'f> Linearizer<'f> {
                             self.in_sight(place)?;
                             self.leaf(place)
                         }
-                        None => Ok(leaf),
+                        None => self.settled(&leaf, expr.span),
                     };
                 }
                 if matches!(expr.ty, HirType::Function { .. })

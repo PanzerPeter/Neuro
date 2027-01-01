@@ -16,6 +16,7 @@ use crate::autodiff::{RECEIVER, is_reverse_name};
 use super::leaf::{clone_call, is_copied_field, is_place_type, place_of, receiver_path};
 use super::positions::{integer_leaf, is_float_valued, is_scalar};
 use super::sequences::values_of;
+use super::views::slice_parts;
 use super::{
     CLONE_METHOD, ChainedCall, GPU_CALL, Lambda, Leaf, Linearizer, METHOD_SEPARATOR, Op,
     RUN_TIME_TARGET, Rerun, Traversal,
@@ -35,7 +36,7 @@ const FAILURES: [&str; 3] = ["panic", "unreachable", ASSERT];
 const ASSERT: &str = "assert";
 
 /// The method borrowing part of a sequence or a string, whose argument is a range.
-const SLICE_METHOD: &str = "slice";
+pub(super) const SLICE_METHOD: &str = "slice";
 
 /// The prelude-private steps of a walk over a map: how many slots there are, whether a
 /// hashed one holds an entry, and a borrow of its key or value.
@@ -216,6 +217,10 @@ impl<'f> Linearizer<'f> {
 
     /// The number of elements of the sequence, or bytes of the string, `value` stands for.
     pub(super) fn length(&mut self, value: &Leaf, span: Span) -> Result<Leaf, LoweringError> {
+        if let Some((_, _, length)) = slice_parts(value) {
+            return Ok(length.clone());
+        }
+        let value = &self.settled(value, span)?;
         if let HirType::Array { size, .. } = value.value_ty() {
             return Ok(integer_leaf(*size as i128, &HirType::U64, span));
         }
@@ -273,8 +278,27 @@ impl<'f> Linearizer<'f> {
             return Err(self.refuse("a call to a builtin method", span));
         }
         let counted = matches!(receiver.value_ty(), HirType::Array { .. });
-        if (counted || values_of(&receiver).is_some()) && method == "len" {
+        let sliced = slice_parts(&receiver).is_some();
+        if (counted || sliced || values_of(&receiver).is_some()) && method == "len" {
             return self.length(&receiver, span);
+        }
+        // The elements of a part of an array the derivative reaches are the array's own.
+        if method == SLICE_METHOD
+            && (sliced || self.holds_active(&receiver) || self.reaches_wrt(&receiver))
+            && let [
+                HirExpr {
+                    kind:
+                        HirExprKind::Range {
+                            start,
+                            end,
+                            inclusive,
+                        },
+                    ..
+                },
+            ] = args
+        {
+            let (start, end) = (self.leaf(start)?, self.leaf(end)?);
+            return self.sliced_checked(&receiver, (&start, &end), *inclusive, span);
         }
         receiver = self.solid(&receiver, span)?;
         // A sequence the body built lives nowhere until something borrows it.
@@ -283,7 +307,9 @@ impl<'f> Linearizer<'f> {
             && !self.holds_active(&receiver)
         {
             let whole = Op::Constant(emit::operand(&receiver, span));
-            receiver = self.push(&ty.clone(), span, whole);
+            let held = self.push(&ty.clone(), span, whole);
+            self.note_whole(&held, receiver);
+            receiver = held;
         }
         let mut operands = Vec::with_capacity(args.len());
         for arg in args {
@@ -832,7 +858,7 @@ pub(super) fn builtin_call(
 }
 
 /// The array or `Vec` at `read` as the slice borrow `ty`.
-fn slice_view(read: HirExpr, ty: &HirType) -> HirExpr {
+pub(super) fn slice_view(read: HirExpr, ty: &HirType) -> HirExpr {
     let span = read.span;
     let borrow = match read.ty {
         HirType::Reference { .. } => read,

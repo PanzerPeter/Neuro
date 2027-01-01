@@ -338,8 +338,7 @@ The statements may be:
   the body declared, to a field of one, or to an element of an array, a tensor or a `Vec` of numbers it
   holds, at any position;
 - `&mut` of such a binding or a part of one, passed to a call, walked by a `for` or bound to a name;
-- `if` and `match`, as a statement or as an expression. A `match` takes every pattern the language has,
-  except that the rest of a borrowed slice (`[first, ..rest]`) cannot be bound;
+- `if` and `match`, as a statement or as an expression. A `match` takes every pattern the language has;
 - `val PATTERN = value else { ... }`, `if val`, `while val`, `??` and `?`;
 - `while` and `loop`, including loops whose trip count depends on the differentiated parameters, and a
   `loop` that gives a value with `break value`;
@@ -515,9 +514,44 @@ A value the loss depends on cannot be cast to `f16`, `bf16` or FP8. A constant c
 Any other construct in a `@grad` body is a compile error that points at it: an assignment to a
 parameter, a `&mut` that a branch chooses or that is pointed at something else later, a recursive
 function taking a `&mut`, a walk over the `&mut` of a map, or a store into a `Vec` whose elements are not
-numbers. A branch or a loop may change numbers,
-strings, tensors with literal extents, and structs, tuples, arrays and enums of them. It cannot pick
-between two borrowed collections, or replace an enum with a payload that came from outside the body.
+numbers. A branch or a loop may change numbers, strings, tensors with literal extents, and structs,
+tuples, arrays and enums of them. It may also choose what to borrow, as the next section shows.
+
+### Choosing between values from outside
+
+A branch or a loop may pick which collection, slice, struct or enum the rest of the body reads. The
+choice carries no gradient. What the body computes from the value it chose does.
+
+```neuro
+// The most trusted station's readings, against a line with slope `w[0]` and offset `w[1]`.
+@grad(wrt: [w])
+func misfit(w: &Tensor<f64, [2]>, stations: &[Station]) -> f64 {
+    mut best = &stations[0]
+    for station in stations { if station.trust > best.trust { best = station } }
+    mut total = 0.0
+    for (hour, reading) in best.readings.iter().enumerate() {
+        val error = w[0] * hour as f64 + w[1] - *reading
+        total += error * error
+    }
+    total
+}
+```
+
+A collection or a slice is not copied: the reverse pass borrows the chosen one again. A tensor is copied
+where the paths meet, so read a large one inside each arm instead. A loop may shorten a slice as it goes (`xs = rest`, `xs = xs.slice(1..xs.len())`), and an enum that came from outside may be replaced by
+one the body builds. A slice of an array the body built, and `.iter().rev()` over one, send each
+element's gradient to the value it came from.
+[`examples/tensors/gradient_outside_values.nr`](../../examples/tensors/gradient_outside_values.nr) shows
+each of these.
+
+Three choices are refused:
+
+- a collection made inside the branch or the loop, by a `@no_grad` call for example, and read after it.
+  Make it before the branch;
+- a slice that is part of an array the body built on one path and of a collection on the other. Read the
+  elements inside each arm;
+- a borrow that moves one level deeper on every iteration, as a walk down a tree does
+  (`node = &node.children[0]`). A recursive function can take the walk.
 
 ### Writing in place
 

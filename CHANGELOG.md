@@ -13,6 +13,21 @@ means.
 
 ---
 
+## [6.15.0] - 2027-01-01
+
+### Added
+
+- A branch or a loop in a `@grad` body may choose which collection, slice or struct the rest of the body
+  reads: `val xs = if small { &a } else { &b }`, or `best = row` in a loop. A collection is
+  borrowed again and not copied.
+- An enum with a payload that came from outside the body can be carried through a loop or a branch and
+  replaced there. A payload that owns its value (a tensor, a `Vec`, a string) can be matched out of it.
+- `[first, ..rest]` binds the rest of a borrowed slice in a `@grad` body, and a loop may shorten a slice.
+- `.slice(..)` and `.iter().rev()` work on an array whose elements the derivative depends on, a struct's
+  array with tensors listed in `wrt:` included.
+
+---
+
 ## [6.14.0] - 2027-01-01
 
 ### Added

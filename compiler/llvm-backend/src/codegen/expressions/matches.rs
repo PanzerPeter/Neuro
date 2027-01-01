@@ -892,7 +892,19 @@ impl<'ctx> CodegenContext<'ctx> {
             for step in path {
                 (place, sem) = self.pattern_part(place, &sem, step)?;
             }
-            let value = self.builder.build_load(slot.llvm_ty, place, "match.bind")?;
+            // A derivative borrows a payload it may not take.
+            let lent = match &slot.sem {
+                Type::Reference { inner, .. } if **inner == sem => Some(&**inner),
+                _ => None,
+            };
+            let value = match lent {
+                Some(Type::String) => {
+                    let fat = self.builder.build_load(slot.llvm_ty, place, "match.bind")?;
+                    self.string_view(fat.into_struct_value())?.into()
+                }
+                Some(_) => place.into(),
+                None => self.builder.build_load(slot.llvm_ty, place, "match.bind")?,
+            };
             self.builder.build_store(slot.alloca, value)?;
         }
         Ok(())

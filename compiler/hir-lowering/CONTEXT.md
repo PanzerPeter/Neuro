@@ -265,7 +265,19 @@ exists. `callee.rs` handles calls.
   adjoint handed to two owners is copied first (`Adjoints::owners`).
 - A reassigned binding is versioned. One that leaves an arm or a loop goes through a `Slot`, which owns
   its value: a borrow of a number or a tensor is copied in. A slot refuses a function value
-  (`RUN_TIME_TARGET`) and a borrow of anything else.
+  (`RUN_TIME_TARGET`).
+- A borrow a path chose is a view (`tape/views.rs`): which of the known places it borrows, and every
+  run-time scalar those places read, held as the parts of a `Leaf::Built` so that `merge` and `carry` need
+  no rule for it. Storing the pointer was ruled out: a callee's record would point at a local its caller
+  then moves into a record of its own.
+  - Only the chosen place may be evaluated. Another one's positions are placeholders, and may be past
+    the end of an empty sequence.
+  - Scalars are always parts, literal positions included. A place that kept one would differ on every
+    pass and the loop would never settle.
+  - A view is written out as a borrow where the tape reads it (`settled`), so code outside `views.rs`
+    meets one only inside an aggregate. Code that walks parts has to settle what it takes out.
+- A part of a sequence is what it is part of, a start and a length. Only one of an array the body built
+  stays in that form when read, since a borrow of its storage would lose the gradient.
 - A `&mut` of a local is the place it borrows (`tape/borrows.rs`): reading the binding reads the place as it
   is then, and a write versions the borrowed binding. Any path that hands out a `&mut` as a plain value
   would lose the writes without an error, so `leaf` refuses one.
@@ -284,8 +296,9 @@ exists. `callee.rs` handles calls.
   payloads of every variant the body built it as. A test for any other variant with a payload is false,
   and its arm must not be emitted, since nothing stands for its bindings.
 - Bindings only the tape reads have `hidden` names (`#N`), which no source spells.
-- A payload that owns its value is never bound out of an enum behind a borrow: the backend registers the
-  binding for drop, so the payload would be freed twice.
+- A payload that owns its value is bound out of an enum as a borrow of it, by a binding whose type is
+  `&T` where the payload is `T`. Bound by value it would be registered for drop and freed twice. It is read
+  only under a test of its tag: an outside enum is taken apart with `only_if`, one variant at a time.
 - An array element at a run-time position is a branch per halving when the array is `Built` or reaches
   `wrt:`. A plain place read would lose the gradient without an error.
 - **What is stored is never listed by a rule.** `names.rs` collects the names the reverse statements read,

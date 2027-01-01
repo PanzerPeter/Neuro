@@ -18,6 +18,7 @@ use crate::{LoweringError, is_full_float, is_integer};
 use super::calls::builtin_call;
 use super::leaf::{Step, place_of};
 use super::positions::{integer_leaf, literal_index};
+use super::views::{is_view, slice_parts};
 use super::{Functions, Leaf, Linearizer, Op, Spot};
 
 /// The part of a built sequence holding all its numbers.
@@ -224,13 +225,24 @@ impl<'f> Linearizer<'f> {
     /// `leaf` with every sequence in it held as numbers written out again, so that the whole
     /// can be given as a value: an array as its elements, a `Vec` as a new one.
     pub(super) fn solid(&mut self, leaf: &Leaf, span: Span) -> Result<Leaf, LoweringError> {
+        if let Some((of, start, length)) = slice_parts(leaf)
+            && !is_view(of)
+        {
+            return self.solid_slice(leaf, [of, start, length], span);
+        }
+        let leaf = &self.settled(leaf, span)?;
         let Leaf::Built { parts, ty } = leaf else {
             return Ok(leaf.clone());
         };
         let Some(values) = values_of(leaf).cloned() else {
             let mut solid = Vec::with_capacity(parts.len());
             for (name, part) in parts {
-                solid.push((name.clone(), self.solid(part, span)?));
+                let viewed = is_view(part);
+                let mut part = self.solid(part, span)?;
+                if viewed {
+                    part = self.as_held(ty, name, part, span);
+                }
+                solid.push((name.clone(), part));
             }
             let (parts, ty) = (solid, ty.clone());
             return Ok(Leaf::Built { parts, ty });

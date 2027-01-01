@@ -232,6 +232,8 @@ A tensor value is a pointer to a `DLManagedTensorVersioned`, so an FFI boundary 
 ## Control flow
 - **`match`** evaluates the scrutinee once. A failing test branches at once instead of folding into an
   `i1`: a payload of the wrong variant is undefined, and `and false, poison` is poison.
+- **A binding typed `&T` over a part of type `T`** holds the part's address and owns nothing. Only a
+  derivative emits one, to read a payload it may not take.
 - **Payload ownership crosses at the arm.** The match disowns the scrutinee as soon as any arm binds. An
   arm that binds nothing restores the flags. One that binds releases what its pattern left
   (`release_arm_remainder`), after its guard, so a failed guard leaves the value whole. A `match`

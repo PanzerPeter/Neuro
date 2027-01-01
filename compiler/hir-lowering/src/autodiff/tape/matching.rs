@@ -425,7 +425,11 @@ impl<'f> Linearizer<'f> {
             }
             HirPatternStep::Rest { start, ty } => {
                 let HirType::Array { .. } = ty else {
-                    return Err(self.refuse("the rest of a slice pattern", span));
+                    let whole = self.as_slice(value, span)?;
+                    let end = self.length(&whole, span)?;
+                    let start = integer_leaf((*start).into(), &HirType::U64, span);
+                    let rest = self.sliced(&whole, &start, &end, span)?;
+                    return self.settled(&rest, span);
                 };
                 let start = *start as usize;
                 let value = self.solid(value, span)?;
