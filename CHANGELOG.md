@@ -13,6 +13,20 @@ means.
 
 ---
 
+## [6.14.0] - 2027-01-01
+
+### Added
+
+- A `@grad` body, and every function it calls, may change its values through `&mut`: `f(&mut t)`,
+  `for x in &mut xs`, `for x in &mut it` and `val r = &mut xs[i]`.
+- It may store an element at a position known only at run time, into an array, a tensor or a `Vec` of
+  numbers. The derivative writes in place, so filling a tensor in a loop takes linear time.
+- `val [a, b] = xs` works in a `@grad` body when `xs` is a name.
+- `benchmarks/programs/grad_store`: gradients through a filter that fills its output element by element,
+  beside C++.
+
+---
+
 ## [6.13.0] - 2027-01-01
 
 ### Added

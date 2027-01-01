@@ -365,16 +365,28 @@ pub(super) fn propagate(
             }
             Ok(())
         }
-        // What was in the element is a sum so far, or a zero no derivative reaches, so the
-        // adjoint of the tensor before the write is that of the tensor after it.
+        // Unless the write `replaces` what was in the element, that is a sum so far, or a zero no
+        // derivative reaches, and the adjoint of the tensor before the write is that of the
+        // tensor after it. One that is replaced reaches the result no more.
         Op::Write {
-            object, at, value, ..
+            object,
+            at,
+            value,
+            replaces,
+            ..
         } => {
             if is_active(value) {
                 let contribution = em.read_element(adjoint, at);
                 adjoints.add(value, contribution);
             }
-            if is_active(object) {
+            if is_active(object) && *replaces {
+                let name = em.fresh();
+                em.declare_mut(name.clone(), emit::copied(adjoint, em.span()));
+                let zero = em.float(0.0, element_type(&entry.ty));
+                em.write_element(&name, &entry.ty, at, &zero, false);
+                let ty = entry.ty.clone();
+                adjoints.add(object, Leaf::Var { name, ty });
+            } else if is_active(object) {
                 adjoints.add(object, adjoint.clone());
             }
             Ok(())

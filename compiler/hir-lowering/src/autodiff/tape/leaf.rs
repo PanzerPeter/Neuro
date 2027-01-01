@@ -10,7 +10,9 @@ use crate::autodiff::{FieldPath, PathStep, RECEIVER};
 use crate::extents::panic_text;
 use crate::{LoweringError, is_numeric};
 
+use super::borrows::lent_place;
 use super::positions::{describe_expr, integer_leaf, is_scalar, literal_index, literal_position};
+use super::sequences::values_of;
 use super::{CLONE_METHOD, Leaf, Linearizer, Op, Slot};
 
 /// The most elements of an array the body may change: each is a tape value of its own.
@@ -173,7 +175,8 @@ pub(super) fn local_root(place: &HirExpr) -> Option<&str> {
         HirExprKind::Variable(name) => Some(name),
         HirExprKind::FieldAccess { object, .. }
         | HirExprKind::TupleIndex { object, .. }
-        | HirExprKind::Index { object, .. } => local_root(object),
+        | HirExprKind::Index { object, .. }
+        | HirExprKind::TensorIndex { object, .. } => local_root(object),
         HirExprKind::Deref { operand } => local_root(operand),
         _ => None,
     }
@@ -197,6 +200,9 @@ impl<'f> Linearizer<'f> {
         ty: &HirType,
         span: Span,
     ) -> Result<Leaf, LoweringError> {
+        if let (Step::Element(index), Some(values)) = (&step, values_of(base)) {
+            return Ok(self.element_of(&values.clone(), index, ty, span));
+        }
         if let (Step::Element(index), HirType::Array { size, .. }) = (&step, base.value_ty()) {
             let position = literal_index(index).flatten();
             // A generated body is read at a position known only at run time; a part held on
@@ -249,7 +255,7 @@ impl<'f> Linearizer<'f> {
 
     /// Panic as an array read does when `index` is outside an array of `size`. [`Self::pick`]
     /// compares positions and would settle on the last element.
-    fn check_position(&mut self, index: &Leaf, size: usize, span: Span) {
+    pub(super) fn check_position(&mut self, index: &Leaf, size: usize, span: Span) {
         let marks = (0..size)
             .map(|_| {
                 HirExpr::new(
@@ -483,22 +489,31 @@ impl<'f> Linearizer<'f> {
     ) -> Result<(), LoweringError> {
         let (object, key) = match &target.kind {
             HirExprKind::Variable(name) => {
+                if let Some(place) = self.aliases.get(name).and_then(lent_place).cloned() {
+                    self.in_sight(&place)?;
+                    return self.write(&place, value, span);
+                }
                 let _ = self.aliases.insert(name.clone(), value);
                 return Ok(());
             }
             HirExprKind::Deref { operand } => return self.write(operand, value, span),
             HirExprKind::FieldAccess { object, field } => (object, field.clone()),
             HirExprKind::TupleIndex { object, index } => (object, index.to_string()),
-            HirExprKind::Index { object, index }
-                if matches!(object.ty.referent(), HirType::Array { .. }) =>
-            {
-                let Some(position) = literal_position(index) else {
-                    return Err(self.refuse(
-                        "an assignment to an array element at a computed position",
-                        span,
-                    ));
-                };
+            HirExprKind::Index { object, index } => {
+                let base = self.leaf(object)?;
+                let index = self.leaf(index)?;
+                if !self.is_part_store(&base, &index) {
+                    let stored = self.with_element(&base, &index, value, span)?;
+                    return self.write(object, stored, span);
+                }
+                let position = literal_index(&index).flatten().unwrap_or_default();
                 (object, position.to_string())
+            }
+            HirExprKind::TensorIndex { object, axes } => {
+                let base = self.leaf(object)?;
+                let at = self.spot(axes)?;
+                let stored = self.stored(&base, at, value, span);
+                return self.write(object, stored, span);
             }
             _ => return Err(self.refuse("an assignment to anything but a local binding", span)),
         };

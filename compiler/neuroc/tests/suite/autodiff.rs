@@ -116,14 +116,14 @@ func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     mut acc = w * 1.0
     while acc.sum() < 10.0 {
         acc = &acc * w
-        acc[0] = 1.0
+        println("step")
     }
     return Tensor::scalar(acc.sum())
 }
 "#;
     let diagnostics = test
-        .check("grad_loop_store.nr", source)
-        .expect_err("an element store in a `@grad` body has no derivative rule");
+        .check("grad_loop_print.nr", source)
+        .expect_err("a `@grad` body cannot print");
     assert!(
         diagnostics.contains("cannot differentiate"),
         "{diagnostics}"

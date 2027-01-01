@@ -452,6 +452,11 @@ impl Emitter {
         self.span
     }
 
+    /// Emit what follows at `span`, which a panic it raises names. Gives the span until now.
+    pub(super) fn at(&mut self, span: Span) -> Span {
+        std::mem::replace(&mut self.span, span)
+    }
+
     pub(super) fn push(&mut self, stmt: HirStmt) {
         self.stmts.push(stmt);
     }

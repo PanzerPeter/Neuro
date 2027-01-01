@@ -51,6 +51,7 @@ mod calls;
 mod emit;
 mod names;
 mod regions;
+mod reuse;
 mod rules;
 mod sweep;
 mod tangent;
@@ -695,6 +696,10 @@ fn differentiate(
         loss => em.snapshot(loss)?,
     };
     em.finish(&sweep, reverse);
+    if tape.stores {
+        let values = gradients.iter().map(|gradient| &gradient.value);
+        reuse::move_last_uses(&mut em.stmts, values.chain([&loss]));
+    }
     Ok(Derivative {
         em,
         loss,

@@ -989,17 +989,19 @@ impl Net {
 }
 
 #[test]
-fn a_write_to_an_array_element_at_a_computed_position_is_refused() {
+fn a_mutable_borrow_a_branch_chooses_is_refused() {
     refusal_at(
         r#"
-@grad
-func loss(w: &Tensor<f32, [2]>, at: i32) -> Tensor<f32, []> {
-    mut xs = [w[0], w[1]]
-    xs[at] = 1.0
-    return Tensor::scalar(xs[0])
+@grad(wrt: [w])
+func loss(w: &Tensor<f32, [2]>, first: bool) -> Tensor<f32, []> {
+    mut a = w[0]
+    mut b = w[1]
+    val chosen = if first { &mut a } else { &mut b }
+    *chosen = 1.0
+    return Tensor::scalar(w[0])
 }
 "#,
-        "xs[at] = 1.0",
+        "if first { &mut a }",
     );
 }
 

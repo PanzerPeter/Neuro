@@ -8,13 +8,6 @@
 use crate::compile_harness::{CompileTest, stdout_of, stdout_text};
 use std::process::Command;
 
-fn refused(name: &str, source: &str) -> String {
-    let test = CompileTest::new();
-    let path = test.write_source(name, source);
-    test.compile(&path)
-        .expect_err("the program compiled, but it must be refused")
-}
-
 /// A `main` that prints each named loss at `w = [1, 2, 3]` with its gradient.
 fn report(losses: &[&str]) -> String {
     let mut main = String::from("func main() -> i32 {\n");
@@ -605,43 +598,5 @@ func main() -> i32 {{
         assert!(!output.status.success(), "{name}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(message), "{name}: {stderr}");
-    }
-}
-
-#[test]
-fn what_a_body_cannot_do_yet_is_refused_by_name() {
-    let program = |body: &str| {
-        format!(
-            r#"
-@grad
-func loss(w: &Tensor<f32, [2]>, stride: i32) -> Tensor<f32, []> {{
-    mut xs = [w[0], w[1]]
-    mut t = w[0]
-    {body}
-    Tensor::scalar(t)
-}}
-
-func main() -> i32 {{
-    mut w: Tensor<f32, [2]> = [1.0, 2.0]
-    val l = loss(&w, 2)
-    return 0
-}}
-"#
-        )
-    };
-    for (name, body, construct) in [
-        (
-            "borrowed_loop.nr",
-            "for x in &mut xs { t += *x }",
-            "a borrow of anything but a binding",
-        ),
-        (
-            "element_write.nr",
-            "xs[stride] = t",
-            "an assignment to an array element at a computed position",
-        ),
-    ] {
-        let error = refused(name, &program(body));
-        assert!(error.contains(construct), "{name}: {error}");
     }
 }

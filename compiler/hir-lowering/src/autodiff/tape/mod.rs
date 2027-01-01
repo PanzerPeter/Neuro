@@ -41,6 +41,7 @@ use positions::{
     bool_leaf, describe_expr, integer_leaf, is_scalar, is_slot_type, known_bool, literal_index,
 };
 
+mod borrows;
 mod calls;
 mod control;
 mod copies;
@@ -49,6 +50,7 @@ mod leaf;
 mod matching;
 mod merge;
 mod positions;
+mod sequences;
 mod tensors;
 
 use tensors::is_tensor;
@@ -187,15 +189,17 @@ pub(super) enum Op {
         object: Leaf,
         at: Spot,
     },
-    /// `object` with `value` stored at `at`, or added to the element there. Only a loop over
-    /// every element writes one, into a tensor nothing reads until the loop is done, so the
-    /// replay moves `object` and writes its buffer in place. A store is into an element
-    /// still holding the zero the tensor was filled with.
+    /// `object` with `value` stored at `at`, or added to the element there. One that
+    /// `replaces` is a store the body wrote, and starts from a copy of `object`, which a last
+    /// use turns into a move. Any other is of a loop over every element, into a tensor nothing
+    /// reads until the loop is done, so the replay moves `object` and writes its buffer in
+    /// place; it stores into an element still holding the zero the tensor was filled with.
     Write {
         object: Leaf,
         at: Spot,
         value: Box<Leaf>,
         add: bool,
+        replaces: bool,
     },
     /// Elements picked out of `object`: a slice, a gather, an extreme, a sort. `value` reads
     /// them, and `at` is where they were.
@@ -403,6 +407,8 @@ pub(super) struct Tape {
     pub(super) fields: Vec<Leaf>,
     /// The value read from each differentiated parameter that borrows a number.
     pub(super) numbers: HashMap<String, String>,
+    /// Whether the body stores into a tensor.
+    pub(super) stores: bool,
 }
 
 /// Every lowered function, method and lifted closure of the program by name: what a call
@@ -649,6 +655,7 @@ pub(super) fn linearize<'f>(
         active: differentiated.iter().map(|name| name.to_string()).collect(),
         rerun,
         wrt: Vec::with_capacity(fields.len()),
+        stores: false,
         // A generated closure's parameters are tape names of the body it was written in,
         // so the entries here are numbered past them.
         next: primal
@@ -698,7 +705,8 @@ pub(super) fn linearize<'f>(
         Rerun::Loops => merge::checkpoint_loops(&mut linearizer.nodes),
         Rerun::Body => {
             let nodes = std::mem::take(&mut linearizer.nodes);
-            [loss] = linearizer.checkpointed(nodes, [loss], primal.span)?;
+            let mut left = linearizer.checkpointed(nodes, vec![loss], primal.span)?;
+            loss = left.pop().unwrap_or(Leaf::Unset);
         }
     }
     Ok(Tape {
@@ -707,6 +715,7 @@ pub(super) fn linearize<'f>(
         loss,
         fields: linearizer.wrt.into_iter().map(|(_, copy)| copy).collect(),
         numbers,
+        stores: linearizer.stores,
     })
 }
 
@@ -765,6 +774,7 @@ struct Linearizer<'f> {
     rerun: Rerun,
     /// The borrow each `wrt:` field path is read through.
     wrt: Vec<(FieldPath, Leaf)>,
+    stores: bool,
     next: usize,
 }
 
@@ -875,6 +885,9 @@ impl<'f> Linearizer<'f> {
     /// Bind a declared name, remembering what it shadows so the enclosing scope gets the
     /// outer binding back.
     fn declare(&mut self, name: &str, leaf: Leaf) {
+        if self.aliases.contains_key(name) {
+            self.hide(name);
+        }
         if let Some(scope) = self.scopes.last_mut()
             && scope.declared.insert(name.to_string())
             && let Some(outer) = self.aliases.get(name)
@@ -888,6 +901,9 @@ impl<'f> Linearizer<'f> {
     /// owns its tensor, so one standing for a borrow (a copied parameter or field, which the
     /// tape reads in place) holds a copy of what the borrow names.
     fn slot(&mut self, ty: &HirType, values: &[&Leaf], span: Span) -> Result<Slot, LoweringError> {
+        if borrows::is_mutable_borrow(ty) {
+            return Err(self.refuse(borrows::UNKNOWN_BORROW, span));
+        }
         // A function value leaving a branch or a loop is one whose target the path decides.
         if matches!(ty, HirType::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, span));
@@ -1022,7 +1038,14 @@ impl<'f> Linearizer<'f> {
             }
             HirExprKind::Variable(name) => {
                 if let Some(leaf) = self.aliases.get(name).or_else(|| self.params.get(name)) {
-                    return Ok(leaf.clone());
+                    let leaf = leaf.clone();
+                    return match borrows::lent_place(&leaf) {
+                        Some(place) => {
+                            self.in_sight(place)?;
+                            self.leaf(place)
+                        }
+                        None => Ok(leaf),
+                    };
                 }
                 if matches!(expr.ty, HirType::Function { .. })
                     && self.functions.callee(name).is_some()

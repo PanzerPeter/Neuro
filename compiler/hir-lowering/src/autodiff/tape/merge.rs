@@ -11,6 +11,7 @@ use crate::autodiff::emit;
 
 use super::leaf::is_aggregate;
 use super::positions::{bool_leaf, integer_value, is_slot_type, known_bool};
+use super::sequences::values_of;
 use super::{Arm, Branch, Carried, Leaf, Linearizer, Node, RUN_TIME_TARGET, Scoped, Slot};
 
 /// The arms of a branch being joined: their tapes, and the slots their values leave through.
@@ -153,6 +154,24 @@ pub(super) fn checkpoint_loops(nodes: &mut Vec<Node>) {
     nodes.extend(marked);
 }
 
+/// What `leaf`, a value of a loop's body, is before the loop: each slot of `carried` in it is
+/// what the slot starts from.
+fn entering(leaf: &Leaf, carried: &[Carried]) -> Leaf {
+    match leaf {
+        Leaf::Built { parts, ty } => Leaf::Built {
+            parts: parts
+                .iter()
+                .map(|(name, part)| (name.clone(), entering(part, carried)))
+                .collect(),
+            ty: ty.clone(),
+        },
+        _ => carried
+            .iter()
+            .find(|c| leaf.var_name() == Some(c.slot.name.as_str()))
+            .map_or_else(|| leaf.clone(), |c| c.entry.clone()),
+    }
+}
+
 /// Whether slots can hold `leaf` part by part.
 fn is_held(leaf: &Leaf) -> bool {
     match leaf {
@@ -228,12 +247,12 @@ impl<'f> Linearizer<'f> {
     /// Append `nodes`, code of a `@checkpoint` function, as one block the reverse pass runs
     /// again, and give `values` as read outside it. Code no derivative reaches, or whose
     /// values no slot holds, is appended as it is.
-    pub(super) fn checkpointed<const N: usize>(
+    pub(super) fn checkpointed(
         &mut self,
         nodes: Vec<Node>,
-        values: [Leaf; N],
+        values: Vec<Leaf>,
         span: Span,
-    ) -> Result<[Leaf; N], LoweringError> {
+    ) -> Result<Vec<Leaf>, LoweringError> {
         if !values.iter().any(|value| self.holds_active(value)) || !values.iter().all(is_held) {
             self.nodes.extend(nodes);
             return Ok(values);
@@ -273,17 +292,22 @@ impl<'f> Linearizer<'f> {
         if matches!(a, Leaf::Function { .. }) || matches!(b, Leaf::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, merge.span));
         }
+        if values_of(&a).is_some() || values_of(&b).is_some() {
+            let held = [
+                self.within(&mut merge.arms[0], &mut merge.local[0], |this| {
+                    this.held_alike(&a, &b, merge.span)
+                })?,
+                self.within(&mut merge.arms[1], &mut merge.local[1], |this| {
+                    this.held_alike(&b, &a, merge.span)
+                })?,
+            ];
+            let [a, b] = held;
+            return self.merge_parts(merge, a, b);
+        }
         if is_aggregate(a.value_ty()) || is_aggregate(b.value_ty()) {
             let a = self.expand_in(&mut merge.arms[0], &mut merge.local[0], &a, merge.span)?;
             let b = self.expand_in(&mut merge.arms[1], &mut merge.local[1], &b, merge.span)?;
-            let Some((ty, pairs)) = paired(a, b) else {
-                return Err(self.malformed("two arms giving values of different kinds"));
-            };
-            let mut parts = Vec::with_capacity(pairs.len());
-            for (name, a, b) in pairs {
-                parts.push((name, self.merge(merge, a, b)?));
-            }
-            return Ok(Leaf::Built { parts, ty });
+            return self.merge_parts(merge, a, b);
         }
         let ty = if a == Leaf::Unset { b.ty() } else { a.ty() }.clone();
         let slot = self.slot(&ty, &[&a, &b], merge.span)?;
@@ -294,6 +318,17 @@ impl<'f> Linearizer<'f> {
         Ok(leaf)
     }
 
+    fn merge_parts(&mut self, merge: &mut Merge, a: Leaf, b: Leaf) -> Result<Leaf, LoweringError> {
+        let Some((ty, pairs)) = paired(a, b) else {
+            return Err(self.malformed("two arms giving values of different kinds"));
+        };
+        let mut parts = Vec::with_capacity(pairs.len());
+        for (name, a, b) in pairs {
+            parts.push((name, self.merge(merge, a, b)?));
+        }
+        Ok(Leaf::Built { parts, ty })
+    }
+
     /// [`Self::expand`] with the reads it makes appended to `nodes`.
     fn expand_in(
         &mut self,
@@ -302,8 +337,18 @@ impl<'f> Linearizer<'f> {
         leaf: &Leaf,
         span: Span,
     ) -> Result<Leaf, LoweringError> {
+        self.within(nodes, local, |this| this.expand(leaf, span))
+    }
+
+    /// Run `work` with the entries it makes appended to `nodes`.
+    fn within(
+        &mut self,
+        nodes: &mut Vec<Node>,
+        local: &mut HashSet<String>,
+        work: impl FnOnce(&mut Self) -> Result<Leaf, LoweringError>,
+    ) -> Result<Leaf, LoweringError> {
         let outer = std::mem::take(&mut self.nodes);
-        let expanded = self.expand(leaf, span);
+        let expanded = work(self);
         let reads = std::mem::replace(&mut self.nodes, outer);
         local.extend(names_of(&reads));
         nodes.extend(reads);
@@ -343,10 +388,23 @@ impl<'f> Linearizer<'f> {
         if matches!(state, Leaf::Function { .. }) || matches!(out, Leaf::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, span));
         }
-        if is_aggregate(state.value_ty()) || is_aggregate(out.value_ty()) {
-            let was_built = matches!(state, Leaf::Built { .. });
-            let before = self.expand(state, span)?;
-            let after = self.expand_in(body, &mut HashSet::new(), out, span)?;
+        let gathers = values_of(state).is_some() || values_of(out).is_some();
+        if gathers || is_aggregate(state.value_ty()) || is_aggregate(out.value_ty()) {
+            let (was_built, before, after) = if gathers {
+                let before = match values_of(state) {
+                    Some(_) => state.clone(),
+                    None => self.held_alike(&entering(state, carried), out, span)?,
+                };
+                let after = self.within(body, &mut HashSet::new(), |this| {
+                    this.held_alike(out, state, span)
+                })?;
+                (values_of(state).is_some(), before, after)
+            } else {
+                let was_built = matches!(state, Leaf::Built { .. });
+                let before = self.expand(state, span)?;
+                let after = self.expand_in(body, &mut HashSet::new(), out, span)?;
+                (was_built, before, after)
+            };
             let Some((ty, pairs)) = paired(before, after) else {
                 return Err(self.malformed("a loop leaving a value of another kind"));
             };

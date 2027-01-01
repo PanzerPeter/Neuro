@@ -1727,6 +1727,29 @@ func loop_exits(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         lambda a, b: (2.0 * a * b**4, 4.0 * a * a * b**3),
     ),
     TensorCase(
+        # Writes in place: a `&mut` argument, a walk over `&mut` elements, and stores at
+        # run-time positions into an array and a tensor. m = (a^2 b, a^2 b^2), so the sum is
+        # a^2 b + a^2 b^2.
+        "written_in_place",
+        """
+func scaled(x: &mut f32, k: f32) { *x *= k }
+
+@grad
+func written_in_place(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut xs = [w[0], 9.0]
+    for x in &mut xs { *x = *x * *x }
+    for i in 0..2 { if i == 1 { xs[i] = xs[i - 1] * w[1] } }
+    scaled(&mut xs[0], w[1])
+    mut m: Tensor<f32, [2]> = Tensor::ones()
+    for i in 0..2 { m[i] = xs[i] * (if i == 1 { w[i] } else { 1.0 }) }
+    return Tensor::scalar(m.sum())
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: (2.0 * a * b + 2.0 * a * b * b, a * a + 2.0 * a * a * b),
+    ),
+    TensorCase(
         # A `match` over an enum the loop walks, and one whose payload carries the tensor
         # from an iteration to the next: ((2 w)^2 + 1) * w.
         "matched_layers",

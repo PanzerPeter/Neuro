@@ -5,6 +5,41 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-194: a part of a `&mut` borrow can be lent while the whole is
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (the borrow checks of method calls)
+- **Severity**: minor. A program the rules refuse is accepted, and its two exclusive borrows overlap
+
+**Minimal repro**
+
+```neuro
+struct P { a: f64, b: f64 }
+
+impl P {
+    func mix(&mut self, other: &mut f64) {
+        self.a = self.a * 2.0
+        *other = *other + 1.0
+    }
+}
+
+func via(p: &mut P) { p.mix(&mut p.a) }
+
+func main() -> i32 {
+    mut p = P { a: 3.0, b: 1.0 }
+    via(&mut p)
+    p.a as i32
+}
+```
+
+Expected: `p.mix(&mut p.a)` is refused, as it is when `p` is the struct itself: `cannot borrow 'p' as
+mutable: it is already borrowed`. Observed: the program compiles and `self.a` and `other` name one number.
+
+**Workaround**: copy the field to a local, pass `&mut` of the local and store it back.
+
+**Fix sketch**: borrowing through a name that is a `&mut` has to record a borrow of that name, as
+borrowing a local records one of the local.
+
 ## BUG-193: a static tensor read as a dynamic one fails to compile in a `@grad` body
 
 - **Status**: open, confirmed

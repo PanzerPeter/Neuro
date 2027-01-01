@@ -44,6 +44,7 @@ use crate::{LoweringError, is_numeric};
 use super::emit::{self, Emitter};
 use super::names::Reads;
 use super::regions::Regions;
+use super::reuse::move_last_uses;
 use super::rules::Adjoints;
 use super::sweep::{self, Sweep};
 use super::tangent::Tangents;
@@ -331,6 +332,13 @@ impl Calls {
         let _ = self
             .copies
             .insert(crate::mangle_type(ty), copies.then(|| name.clone()));
+        name
+    }
+
+    /// Name the function converting a value, `key` saying from what to what.
+    pub(super) fn conversion(&mut self, key: String) -> String {
+        let name = format!("{COPY_PREFIX}{}", self.copies.len());
+        let _ = self.copies.insert(key, Some(name.clone()));
         name
     }
 
@@ -698,6 +706,9 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
         });
     }
     em.finish(&sweep, reverse);
+    if tape.stores {
+        move_last_uses(&mut em.stmts, []);
+    }
     Ok(callee.function(request.name.clone(), params, ty, em.stmts))
 }
 
@@ -852,6 +863,10 @@ pub(super) fn pair(
     params.extend(callee.sums(active.lent));
     undone.extend(reverse);
     em.prepend_stacks(&sweep.stacks);
+    if tape.stores {
+        move_last_uses(&mut em.stmts, []);
+        move_last_uses(&mut undone, []);
+    }
     let forward = callee.function(
         pair.forward.clone(),
         callee.primal.params.clone(),

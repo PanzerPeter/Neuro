@@ -335,7 +335,9 @@ uses them together, in a classifier with an embedding table and dropout.
 The statements may be:
 
 - `val` and `mut` bindings, assignment (`x = ...`), and compound assignment (`x += ...`) to a binding
-  the body declared, to a field of one, or to an array element of one at a literal position;
+  the body declared, to a field of one, or to an element of an array, a tensor or a `Vec` of numbers it
+  holds, at any position;
+- `&mut` of such a binding or a part of one, passed to a call, walked by a `for` or bound to a name;
 - `if` and `match`, as a statement or as an expression. A `match` takes every pattern the language has,
   except that the rest of a borrowed slice (`[first, ..rest]`) cannot be bound;
 - `val PATTERN = value else { ... }`, `if val`, `while val`, `??` and `?`;
@@ -511,10 +513,33 @@ operator or a `.select` joining it to another tensor, `Tensor::concat`, `Tensor:
 A value the loss depends on cannot be cast to `f16`, `bf16` or FP8. A constant can.
 
 Any other construct in a `@grad` body is a compile error that points at it: an assignment to a
-parameter, `&mut` of a local passed to a call or walked by a `for`, a store into a tensor element, a
-`Vec` or an array element at a position computed at run time. A branch or a loop may change numbers,
+parameter, a `&mut` that a branch chooses or that is pointed at something else later, a recursive
+function taking a `&mut`, a walk over the `&mut` of a map, or a store into a `Vec` whose elements are not
+numbers. A branch or a loop may change numbers,
 strings, tensors with literal extents, and structs, tuples, arrays and enums of them. It cannot pick
 between two borrowed collections, or replace an enum with a payload that came from outside the body.
+
+### Writing in place
+
+A store replaces a value, and the gradient of what was there before ends at the store. What was stored
+gets the gradient the element has from then on.
+
+```neuro
+// A cumulative sum, each element made from the one before it.
+@grad
+func running_total(x: &Tensor<f64, [4]>) -> f64 {
+    mut total: Tensor<f64, [4]> = Tensor::zeros()
+    total[0] = x[0]
+    for i in 1..4 { total[i] = total[i - 1] + x[i] }
+    (&total * &total).sum()
+}
+```
+
+The derivative writes in place too, so filling a tensor element by element takes time in proportion to
+its size. The tensor is copied only when the reverse pass still needs its old contents, as in
+`(&m * &m).sum()` followed by a store into `m`. A store inside an `if` or a `match` arm copies it once
+per iteration. [`examples/tensors/gradient_writes.nr`](../../examples/tensors/gradient_writes.nr) also
+shows a `&mut` argument and a `for` over `&mut` elements.
 
 ### Control flow in the derivative
 

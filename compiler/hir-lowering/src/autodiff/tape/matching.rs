@@ -428,7 +428,8 @@ impl<'f> Linearizer<'f> {
                     return Err(self.refuse("the rest of a slice pattern", span));
                 };
                 let start = *start as usize;
-                let Leaf::Built { parts, .. } = self.expand(value, span)? else {
+                let value = self.solid(value, span)?;
+                let Leaf::Built { parts, .. } = self.expand(&value, span)? else {
                     return Err(self.malformed("the rest of a value that is not an array"));
                 };
                 let parts = parts

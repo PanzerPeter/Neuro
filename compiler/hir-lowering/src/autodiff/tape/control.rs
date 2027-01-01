@@ -15,6 +15,7 @@ use crate::autodiff::emit;
 use crate::extents::{guard, panic_text};
 use crate::iterator_adapters::STEP_NOT_POSITIVE;
 
+use super::borrows::{UNKNOWN_BORROW, is_mutable_borrow, lent};
 use super::calls::{KEY_AT, SLOT_COUNT, SLOT_LIVE, VALUE_AT, builtin_call};
 use super::exits::{Frame, FrameKind};
 use super::leaf::{is_arithmetic, local_root};
@@ -90,7 +91,13 @@ impl<'f> Linearizer<'f> {
             | HirStmt::Const {
                 name, value: init, ..
             } => {
-                let leaf = self.leaf(init)?;
+                let leaf = match is_mutable_borrow(&init.ty) {
+                    true => match self.lend(init)? {
+                        Some(place) => Leaf::Const(lent(place)),
+                        None => return Err(self.refuse(UNKNOWN_BORROW, init.span)),
+                    },
+                    false => self.leaf(init)?,
+                };
                 self.declare(name, leaf);
                 Ok(())
             }
@@ -100,12 +107,15 @@ impl<'f> Linearizer<'f> {
                 self.declare(name, Leaf::Unset);
                 Ok(())
             }
-            HirStmt::Assign { place, value, span } if self.is_local(place, *span) => {
-                let leaf = self.leaf(value)?;
-                self.write(&place.to_expr(*span), leaf, *span)
+            HirStmt::Assign { value, span, .. } if is_mutable_borrow(&value.ty) => {
+                Err(self.refuse(UNKNOWN_BORROW, *span))
             }
             HirStmt::Assign { place, value, span } if self.filled(place).is_some() => {
                 self.fill_element(place, value, *span)
+            }
+            HirStmt::Assign { place, value, span } if self.is_local(place, *span) => {
+                let leaf = self.leaf(value)?;
+                self.write(&place.to_expr(*span), leaf, *span)
             }
             HirStmt::TensorCompoundAssign {
                 place,
@@ -216,8 +226,7 @@ impl<'f> Linearizer<'f> {
     /// Whether `place` is a local binding of the body or a part of one, which is what an
     /// assignment may write: a parameter's value belongs to the caller.
     fn is_local(&self, place: &HirPlace, span: Span) -> bool {
-        !matches!(place, HirPlace::TensorIndex { .. })
-            && local_root(&place.to_expr(span)).is_some_and(|name| self.aliases.contains_key(name))
+        local_root(&place.to_expr(span)).is_some_and(|name| self.aliases.contains_key(name))
     }
 
     /// The tensor a generated loop fills whose element `place` is: a tape's own, or one of the
@@ -274,6 +283,7 @@ impl<'f> Linearizer<'f> {
             at,
             value: Box::new(value),
             add,
+            replaces: false,
         };
         let leaf = self.push(&ty, span, op);
         self.write(written, leaf, span)
@@ -306,6 +316,8 @@ impl<'f> Linearizer<'f> {
             }
             _ if self.calls_a_kernel(expr) => Err(self.refuse(KERNEL_CALL, expr.span)),
             HirExprKind::Call { .. } => self.leaf(expr).map(drop),
+            // The arity check an array pattern leaves behind, which has been made.
+            HirExprKind::ArrayRest { .. } => Ok(()),
             _ => Err(self.refuse(describe_stmt(&HirStmt::Expr(expr.clone())), expr.span)),
         }
     }
@@ -652,7 +664,26 @@ impl<'f> Linearizer<'f> {
             return Err(self.malformed("a loop over a sequence that is not one"));
         };
         let span = *span;
-        let items = self.leaf(iterable)?;
+        let walked = match is_mutable_borrow(&iterable.ty) {
+            true => match self.lend(iterable)? {
+                Some(place) => Some(place),
+                None => return Err(self.refuse(UNKNOWN_BORROW, iterable.span)),
+            },
+            false => None,
+        };
+        let items = self.leaf(walked.as_ref().unwrap_or(iterable))?;
+        let elements = match items.value_ty() {
+            HirType::Array { .. } => true,
+            HirType::Tensor { shape, .. } => shape.len() == 1,
+            HirType::Collection { kind, .. } => *kind == HirCollectionKind::Vec,
+            _ => false,
+        };
+        if walked.is_some() && !elements {
+            return Err(self.refuse(
+                "a `for` loop over the `&mut` of a map or of a tensor's rows",
+                span,
+            ));
+        }
         let (name, position) = (self.hidden(), self.hidden());
         let variable = |name: &str, ty: &HirType| {
             HirExpr::new(HirExprKind::Variable(name.to_string()), ty.clone(), span)
@@ -662,9 +693,12 @@ impl<'f> Linearizer<'f> {
         let mut index = index.as_deref();
         let (mut looped, count) = match items.value_ty() {
             HirType::Tensor { .. } => {
-                let Some((row, count)) = tensor_row(&held, &at) else {
+                let Some((mut row, count)) = tensor_row(&held, &at) else {
                     return Err(self.refuse("a `for` loop over a tensor of dynamic shape", span));
                 };
+                if let Some(place) = &walked {
+                    row = walked_element(row, place);
+                }
                 (vec![bind(iterator, row)], extent(count, span))
             }
             HirType::Collection {
@@ -757,7 +791,10 @@ impl<'f> Linearizer<'f> {
                     object: Box::new(held.clone()),
                     index: Box::new(at),
                 };
-                let read = HirExpr::new(kind, element.clone(), span);
+                let mut read = HirExpr::new(kind, element.clone(), span);
+                if let Some(place) = &walked {
+                    read = walked_element(read, place);
+                }
                 let count = builtin_call(held.clone(), "len", Vec::new(), &HirType::U64, span);
                 (vec![bind(iterator, read)], count)
             }
@@ -1064,6 +1101,16 @@ impl<'f> Linearizer<'f> {
         })
         .map(drop)
     }
+}
+
+/// A `&mut` of `element`, read in the binding at `place` itself, so that a write reaches it.
+fn walked_element(mut element: HirExpr, place: &HirExpr) -> HirExpr {
+    if let HirExprKind::Index { object, .. } | HirExprKind::TensorIndex { object, .. } =
+        &mut element.kind
+    {
+        **object = place.clone();
+    }
+    lent(element)
 }
 
 /// `val name = init`.

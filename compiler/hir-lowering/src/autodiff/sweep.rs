@@ -359,10 +359,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
                         at,
                         value,
                         add,
+                        replaces,
                     } => {
-                        let moved = emit::operand_owned(object, em.span());
-                        em.declare_mut(entry.name.clone(), moved);
+                        let start = match replaces {
+                            true => emit::copied(object, em.span()),
+                            false => emit::operand_owned(object, em.span()),
+                        };
+                        em.declare_mut(entry.name.clone(), start);
+                        let outer = em.at(entry.span);
                         em.write_element(&entry.name, &entry.ty, at, value, *add);
+                        let _ = em.at(outer);
                     }
                     _ => {
                         let init = replay(em, entry)?;

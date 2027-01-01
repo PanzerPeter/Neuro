@@ -138,6 +138,7 @@ the full description.
 - [`training/smoothing_fit.nr`](integration/training/smoothing_fit.nr): A forecaster fitted through recursion: a recursive smoothing helper and a mutually recursive weight pair inside a `@grad` loss, a closure borrowing a tensor of the loss, and `grad(...)` in a `pool` on every step.
 - [`training/td_value_fit.nr`](integration/training/td_value_fit.nr): Temporal-difference learning, with the bootstrapped target fenced by `.detach()` or `@no_grad` and compared with the unfenced residual gradient.
 - [`training/word_pooling.nr`](integration/training/word_pooling.nr): A sentence classifier trained end to end: an embedding table read with `.gather`, a mask with `.select`, max-pooling and `Tensor::concat` inside one `@grad` loss, with dropout drawn from an `Rng` and the cross-entropy summed in `f64`.
+- [`training/heat_control.nr`](integration/training/heat_control.nr): Fitting the heaters of a rod through a simulation that updates it in place: stores at run-time positions, a `&mut self` method on a struct, a `match` on the boundary condition and `@checkpoint` over 60 steps.
 
 ### GPU and kernels
 

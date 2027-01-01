@@ -266,6 +266,15 @@ exists. `callee.rs` handles calls.
 - A reassigned binding is versioned. One that leaves an arm or a loop goes through a `Slot`, which owns
   its value: a borrow of a number or a tensor is copied in. A slot refuses a function value
   (`RUN_TIME_TARGET`) and a borrow of anything else.
+- A `&mut` of a local is the place it borrows (`tape/borrows.rs`): reading the binding reads the place as it
+  is then, and a write versions the borrowed binding. Any path that hands out a `&mut` as a plain value
+  would lose the writes without an error, so `leaf` refuses one.
+- Numbers stored at a run-time position are held as one tensor, the only part of a `Leaf::Built` array or
+  `Vec` (`values_of` in `tape/sequences.rs`). Code reading parts by position must ask for that form first.
+  `merge` and `carry` bring both sides to it.
+- An element store starts from a copy, and its rule zeroes the element's adjoint. `reuse.rs` makes the copy a
+  move where nothing reads the tensor again, which is what keeps a filling loop linear. It works on
+  finished statements, so it must run last and be told what is returned after them.
 - An exit is a flag (`tape/exits.rs`), carried by slots like a user binding, never a jump: the reverse
   sweep would need a rule for one. When one arm of a branch always leaves, the rest of the statement
   list goes in the other arm, which keeps an early `return` free of slots.
@@ -320,7 +329,7 @@ exists. `callee.rs` handles calls.
   a traversal.
 - **Inlined** when a pair cannot take an input (a function-valued capture, an aggregate the body built,
   one holding a `wrt:` field) or return the result. Recursion through an inlined call is refused.
-- A `&mut self` method on a local aggregate is inlined and the receiver it leaves is written back. That
+- A call taking a `&mut` of a local is inlined, and what it leaves in each such parameter is written back. That
   is how a prelude iterator's `next` runs, so an iterator needs no rule of its own.
 - A function value is a compile-time target (`Leaf::Function`), so pairs are specialized on it. A
   `@grad` function or method with a function-typed parameter is derived only per `grad` call
@@ -328,9 +337,9 @@ exists. `callee.rs` handles calls.
 - `.map` / `.zip` stay one `TensorApply` forward, and their reverse is one loop with one joint call per
   element for all active inputs. `.reduce`, and a traversal with a capture no call can pass, is a tape
   loop over the flat offset (`walk`), so its function runs once.
-- Only those loops and the region functions below write a tensor (`Op::Write`), into one nothing reads
-  until the writing ends. The replay moves the tensor and writes in place, which is wrong for any tensor
-  still read.
+- Those loops and the region functions below write a tensor (`Op::Write` without `replaces`) that nothing
+  reads until the writing ends. The replay moves it and writes in place, which is wrong for any tensor still
+  read: a store of the body sets `replaces`.
 - A call to a `@gpu` or `@kernel` function is refused: its derivative would run on the host.
 
 **Parts of a tensor (`regions.rs`).** Slices, gathers, sorts, extremes and diagonals are one operation,
