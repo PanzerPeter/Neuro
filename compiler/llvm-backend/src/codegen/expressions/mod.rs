@@ -317,12 +317,13 @@ impl<'ctx> CodegenContext<'ctx> {
                 let value = self.codegen_expr(object)?;
                 // Through a borrow (`m.0` on `m: &Meters`) the operand is the newtype's
                 // address, so the inner value is loaded from it. An inner type that is
-                // itself a pointer (a tensor handle) is the value already.
+                // a tensor handle is the value already.
                 let inner_ty = self.get_any_llvm_type(&Type::from_hir(&expr.ty))?;
+                let handle = inner_ty.is_pointer_type()
+                    && !matches!(expr.ty, neuro_hir::HirType::Reference { .. });
                 match value {
                     BasicValueEnum::PointerValue(ptr)
-                        if matches!(object.ty, neuro_hir::HirType::Reference { .. })
-                            && !inner_ty.is_pointer_type() =>
+                        if matches!(object.ty, neuro_hir::HirType::Reference { .. }) && !handle =>
                     {
                         Ok(self.builder.build_load(inner_ty, ptr, "newtype.inner")?)
                     }

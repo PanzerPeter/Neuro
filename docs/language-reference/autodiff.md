@@ -597,8 +597,9 @@ func evened(a: f64, b: f64, share: f64) -> f64 {
 }
 ```
 
-Two uses are refused. A `&mut` cannot move one level deeper on every iteration
-(`node = &mut node.children[0]`), and a `@no_grad` call takes no value that holds one.
+Three uses are refused. A `&mut` cannot move one level deeper on every iteration
+(`node = &mut node.children[0]`), a `@no_grad` call takes no value that holds one, and a closure cannot
+write a variable it captured. Pass the closure a `&mut` instead.
 [`examples/tensors/gradient_borrows.nr`](../../examples/tensors/gradient_borrows.nr) also shows a struct that
 writes into a tensor it borrows.
 

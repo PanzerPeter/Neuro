@@ -61,7 +61,12 @@ impl Cursor {
 /// Each `(name, body)` as a loss, differentiated twice where it is written and once more
 /// through a `@checkpoint` function.
 fn forms(name: &str, bodies: &[(&str, &str)]) {
-    let mut functions = SHARED.to_string();
+    forms_over(SHARED, name, bodies);
+}
+
+/// [`forms`] with the program's own declarations.
+pub(crate) fn forms_over(shared: &str, name: &str, bodies: &[(&str, &str)]) {
+    let mut functions = shared.to_string();
     let mut losses = Vec::new();
     for (form, body) in bodies {
         functions.push_str(&format!(

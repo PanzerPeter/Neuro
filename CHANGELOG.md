@@ -13,6 +13,35 @@ means.
 
 ---
 
+## [6.17.2] - 2027-01-02
+
+### Changed
+
+- Some programs that compiled before are refused, because a borrow in them outlived its value or overlapped a
+  `&mut`. The entries below name each form.
+
+### Fixed
+
+- A borrow of an element of a local (`&a[0]`, `&p.items[0]`, `&t.0`) could be returned, or stored through a `&mut`
+  parameter. The caller then read freed memory. It is refused, as a borrow of a field already was.
+- `r = r.next()`, `r = f(r)` and `h = H { r: h.r }` forgot what `r` borrowed, so the value could be moved or
+  returned from under it.
+- A reference returned by a closure that borrows a local (`val g = || &k.items[0]`, then `g()`) could leave the
+  function.
+- A name bound by `match`, `if val`, `while val` or `val ... else` out of a method's result did not hold the
+  receiver's borrow: after `val Option::Some(x) = m.get(k) else { ... }`, `m.insert(..)` was accepted while `x` lived.
+- Reading a collection or a string through a borrow that a temporary holds, such as `pair(&d).0.items.len()`, freed
+  it twice.
+- A newtype over a reference (`newtype R = &Node`) crashed when a field was read through `.0`, and a `&mut self`
+  method of a newtype crashed when the newtype was reached through a borrow in a struct field.
+- Chained calls of `&mut self` methods compile: `list.push(a).push(b)` where each returns `&mut` its receiver.
+- A borrow of a part reached through a reference may be returned through a local name: `val m = node`, then
+  `&m.left`, `m.items.slice(0..2)`, or `cur = &cur.children[0]` in a loop.
+- `p.mix(&mut p.a)` with `p: &mut P` is refused, as it is when `p` is the struct itself (BUG-194).
+- A borrow of a type named like a type parameter, such as `struct T`, fits an `Option` (BUG-195).
+
+---
+
 ## [6.17.1] - 2027-01-02
 
 ### Changed

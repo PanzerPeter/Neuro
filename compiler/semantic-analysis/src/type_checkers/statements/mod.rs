@@ -14,8 +14,7 @@ mod places;
 mod returns;
 mod scope_borrows;
 pub(crate) use borrow_targets::{
-    borrow_target_of, borrow_target_path, function_value_position, peel_parens,
-    temporary_borrow_position,
+    borrow_target_of, function_value_position, peel_parens, temporary_borrow_position,
 };
 pub(crate) use returns::tail_expr;
 
@@ -172,9 +171,7 @@ impl TypeChecker {
                     // binding hold a persistent borrow of that place, live until
                     // the binding leaves scope.
                     if let Some((place, exclusive)) = borrow_target_of(init_expr) {
-                        let path = borrow_target_path(init_expr);
-                        self.symbols
-                            .attach_borrow_at(&holder, &place, &path, exclusive);
+                        self.hold_place_borrow(&holder, init_expr, &place, exclusive);
                         // A `mut` reference may be pointed elsewhere later.
                         if exclusive && !*mutable {
                             self.note_block_referent(&holder, &place);

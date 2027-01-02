@@ -373,8 +373,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 | HirExprKind::NewtypeAccess { .. }
         );
         let ty = Type::from_hir(&holder.ty);
+        // A newtype over a reference is that slot's own value: its `.0` is the borrow.
         if !in_a_slot
-            || !matches!(ty, Type::Reference { .. })
+            || !matches!(holder.ty, HirType::Reference { .. })
             || !self.type_mapper.map_type(&ty)?.is_pointer_type()
         {
             return Ok(slot);
@@ -407,8 +408,10 @@ impl<'ctx> CodegenContext<'ctx> {
                 // (its slot holds the fat pointer by value), which is why the LLVM
                 // representation, not the semantic type alone, decides.
                 let ty = Type::from_hir(&expr.ty);
-                let indirect_shape = matches!(ty, Type::Reference { .. })
-                    || matches!(ty.referent(), Type::Struct(_));
+                // A newtype over a reference is not indirect: its slot is its own storage.
+                let indirect_shape = !matches!(expr.ty, HirType::Newtype { .. })
+                    && (matches!(ty, Type::Reference { .. })
+                        || matches!(ty.referent(), Type::Struct(_)));
                 let is_indirect = self
                     .variable_types
                     .get(name)
@@ -520,9 +523,12 @@ impl<'ctx> CodegenContext<'ctx> {
 
     /// The storage of the value a part of `object` is read from or written to: `object`'s own
     /// place, or what it points at when it is a borrow. A borrow an expression computes
-    /// (`view(&d).items`) is that address itself. Copying the part out instead would give it
-    /// a second owner.
-    fn holder_place_ptr(&mut self, object: &HirExpr) -> CodegenResult<Option<PointerValue<'ctx>>> {
+    /// (`view(&d).items`), or one a temporary holds (`pair(&d).0.items`), is that address
+    /// itself. Copying the part out instead would give it a second owner.
+    pub(crate) fn holder_place_ptr(
+        &mut self,
+        object: &HirExpr,
+    ) -> CodegenResult<Option<PointerValue<'ctx>>> {
         let names_place = matches!(
             object.kind,
             HirExprKind::Variable(_)
@@ -532,18 +538,19 @@ impl<'ctx> CodegenContext<'ctx> {
                 | HirExprKind::Index { .. }
                 | HirExprKind::Deref { .. }
         );
-        if !names_place && matches!(object.ty, HirType::Reference { .. }) {
-            let ty = Type::from_hir(&object.ty);
-            // A fat borrow (`&string`, `&[T]`) is the value, with no storage to name.
-            if !self.type_mapper.map_type(&ty)?.is_pointer_type() {
-                return Ok(None);
-            }
+        if names_place && let Some(slot) = self.held_place_ptr(object)? {
+            return Ok(Some(self.through_held_borrow(object, slot)?));
+        }
+        // A fat borrow (`&string`, `&[T]`) is the value, with no storage to name.
+        if matches!(object.ty, HirType::Reference { .. })
+            && self
+                .type_mapper
+                .map_type(&Type::from_hir(&object.ty))?
+                .is_pointer_type()
+        {
             return Ok(Some(self.codegen_expr(object)?.into_pointer_value()));
         }
-        let Some(slot) = self.held_place_ptr(object)? else {
-            return Ok(None);
-        };
-        Ok(Some(self.through_held_borrow(object, slot)?))
+        Ok(None)
     }
 
     /// Get the storage pointer and LLVM struct type for a struct or enum object expression.
@@ -603,13 +610,11 @@ impl<'ctx> CodegenContext<'ctx> {
                 let place = self.through_held_borrow(object, field_ptr)?;
                 Ok((place, self.nominal_llvm_type(struct_name)?))
             }
-            // An array or `Vec` element, a tuple element or a `*r`: the checker accepted
-            // it as a place, so `arr[i].advance()` writes through to the element.
-            other => match self.held_place_ptr(object)? {
-                Some(slot) => {
-                    let ptr = self.through_held_borrow(object, slot)?;
-                    Ok((ptr, self.nominal_llvm_type(struct_name)?))
-                }
+            // An array or `Vec` element, a tuple element, a `*r` or a borrow an expression
+            // computes: the checker accepted it as a place, so `arr[i].advance()` writes
+            // through to the element and `b.push(x).push(y)` to what the first call lent.
+            other => match self.holder_place_ptr(object)? {
+                Some(ptr) => Ok((ptr, self.nominal_llvm_type(struct_name)?)),
                 None => Err(CodegenError::UnsupportedType(format!(
                     "a method receiver must be a place, not {:?}",
                     other

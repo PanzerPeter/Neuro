@@ -166,7 +166,7 @@ impl TypeChecker {
                 });
                 continue;
             }
-            self.hold_carried_borrows(name, scrutinee, ty);
+            self.hold_part_borrows(name, scrutinee, ty);
         }
 
         if let Some(guard) = &arm.guard {

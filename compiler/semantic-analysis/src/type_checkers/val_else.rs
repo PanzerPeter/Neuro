@@ -102,7 +102,7 @@ impl TypeChecker {
             // A `val` like any other: it may shadow a name of this block, the scrutinee's
             // included, so its borrows are taken while the name still means the old binding.
             self.symbols.define_pending(&name, ty.clone(), false);
-            self.hold_carried_borrows(&pending_key(&name), value, &ty);
+            self.hold_part_borrows(&pending_key(&name), value, &ty);
             self.symbols.commit_pending(&name);
         }
         Some(())

@@ -20,6 +20,7 @@ mod basic_features;
 mod bitwise_operators;
 mod block_scoped_bindings;
 mod borrow_exclusivity;
+mod borrow_provenance;
 mod borrowed_shape_casts;
 mod borrowing_iterator_values;
 mod bounds_and_trait_objects;

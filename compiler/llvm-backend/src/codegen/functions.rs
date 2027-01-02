@@ -197,7 +197,7 @@ impl<'ctx> CodegenContext<'ctx> {
             // A newtype has no LLVM type of its own to name, so its storage is reached as
             // any other place's is.
             let self_ptr = if matches!(receiver.ty.referent(), HirType::Newtype { .. }) {
-                self.held_place_ptr(receiver)?.ok_or_else(|| {
+                self.holder_place_ptr(receiver)?.ok_or_else(|| {
                     CodegenError::UnsupportedType(format!(
                         "a method receiver must be a place, not {:?}",
                         receiver.kind

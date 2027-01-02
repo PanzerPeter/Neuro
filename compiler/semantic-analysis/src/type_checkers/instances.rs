@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::types::Type;
 
+use super::declarations::mangle_struct_instance;
 use super::{EnumVariantInfo, TypeChecker};
 
 impl TypeChecker {
@@ -65,6 +66,20 @@ impl TypeChecker {
             .map(|g| Type::Generic(g.name.name.clone()))
             .collect();
         Some((name.to_string(), own))
+    }
+
+    /// The name the instance of `base` with `args` is registered under. A type parameter and
+    /// a struct may be spelled alike (`Option<&T>` in the library beside a program's
+    /// `struct T`), so a readable name that other arguments already took gets a mark.
+    pub(super) fn instance_name(&self, base: &str, args: &[Type]) -> String {
+        let mut name = mangle_struct_instance(base, args);
+        while self
+            .instance_parts(&name)
+            .is_some_and(|(_, own)| own != args)
+        {
+            name.push('\'');
+        }
+        name
     }
 
     /// Instantiate the generic struct or enum `base` with `args`, which may name the type

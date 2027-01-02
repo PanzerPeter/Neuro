@@ -185,6 +185,8 @@ it. There is no NUL contract: interior NULs are content. Constants go through `t
 
 ## Reads, writes and places
 `held_place_ptr` resolves the **holder** of a place and returns `None` for a temporary.
+`holder_place_ptr` is the one to call for the base of a part: it also answers for a borrow an expression
+computes or a temporary holds. A newtype over a reference is its own slot, so only its `.0` is followed.
 `codegen_place_store` then has one arm per `HirPlace` form, because the indexable types address
 differently.
 

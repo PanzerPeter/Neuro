@@ -315,30 +315,36 @@ impl TypeChecker {
         args: &[ast_types::Expr],
         params: &[Type],
     ) {
-        let mut seen: Vec<(String, bool)> = receiver
+        // Each reference lent, whether exclusively, and whether whole: `p` beside `&mut p.a`.
+        // Two parts meet at the borrow site, which knows whether they overlap.
+        let mut seen: Vec<(String, bool, bool)> = receiver
             .and_then(|(expr, exclusive)| {
-                self.reborrowed_binding(expr).map(|name| (name, exclusive))
+                self.reborrowed_binding(expr)
+                    .map(|name| (name, exclusive, true))
             })
             .into_iter()
             .collect();
         for (arg, param) in args.iter().zip(params) {
-            let Some(name) = self.reborrowed_binding(arg) else {
-                continue;
-            };
             let exclusive = matches!(param, Type::Reference { mutable: true, .. });
-            if exclusive {
+            let (name, whole) = match self.reborrowed_binding(arg) {
+                Some(name) => (name, true),
+                None => match borrow_target_of(arg) {
+                    Some((name, _)) => (name, false),
+                    None => continue,
+                },
+            };
+            if exclusive && whole {
                 self.refuse_frozen_reborrow(&name, "", arg.span());
             }
-            if seen
-                .iter()
-                .any(|(prior, prior_exclusive)| *prior == name && (*prior_exclusive || exclusive))
-            {
+            if seen.iter().any(|(prior, prior_exclusive, prior_whole)| {
+                *prior == name && (*prior_exclusive || exclusive) && (*prior_whole || whole)
+            }) {
                 self.record_error(TypeError::CannotMutablyBorrowWhileBorrowed {
                     name: name.clone(),
                     span: arg.span(),
                 });
             }
-            seen.push((name, exclusive));
+            seen.push((name, exclusive, whole));
         }
     }
 

@@ -10,7 +10,8 @@ use crate::type_checkers::TypeChecker;
 use crate::type_checkers::operator_traits::{OperatorForm, binary_operator_trait};
 use crate::types::Type;
 
-use super::{borrow_target_of, borrow_target_path};
+use super::borrow_target_of;
+use super::borrow_targets::value_derives_from;
 
 impl TypeChecker {
     /// Check `place = value` and `place OP= value`.
@@ -434,6 +435,26 @@ impl TypeChecker {
         self.nearest_reference(object, &object_ty)
     }
 
+    /// The expression whose borrow a part of `place` is reached through: `r` in `r.field`
+    /// with `r: &T`, `t.0` in `t.0.field`, `view(&p)` in `view(&p).field`. `None` when every
+    /// link is stored in the root binding, so a borrow of the part points into that binding.
+    pub(crate) fn reborrowed_base<'e>(&self, place: &'e Expr) -> Option<&'e Expr> {
+        let object = match place {
+            Expr::Paren(inner, _) => return self.reborrowed_base(inner),
+            Expr::Deref { operand, .. } => return Some(operand),
+            Expr::FieldAccess { object, .. }
+            | Expr::Index { object, .. }
+            | Expr::TupleIndex { object, .. } => object.as_ref(),
+            _ => return None,
+        };
+        let through_reference =
+            matches!(self.projection_type(object), Some(Type::Reference { .. }));
+        if through_reference || Self::place_root_name(object).is_none() {
+            return Some(object);
+        }
+        self.reborrowed_base(object)
+    }
+
     /// The type of one link of a place's object chain, read from the symbol table and
     /// the declarations alone. `check_expr` would type it too, but it records moves and
     /// borrows, and the chain has already been checked once as the place's object.
@@ -620,11 +641,7 @@ impl TypeChecker {
     ) {
         let before = self.symbols.borrow_count(holder);
         match borrow_target_of(value) {
-            Some((place, exclusive)) => {
-                let path = borrow_target_path(value);
-                self.symbols
-                    .attach_borrow_at(holder, &place, &path, exclusive)
-            }
+            Some((place, exclusive)) => self.hold_place_borrow(holder, value, &place, exclusive),
             None => self.hold_carried_borrows(holder, value, value_ty),
         }
         self.refuse_outliving_borrows(holder, before, span);
@@ -767,7 +784,7 @@ impl TypeChecker {
         // here: release it before the new value is checked so that
         // re-borrowing the same place (`r = &mut x`) is not a false
         // conflict against the borrow being overwritten.
-        self.symbols.release_borrow_of(&target.name);
+        let held = self.symbols.release_borrow_of(&target.name);
 
         let value_ty = self
             .check_expr(value, expected_ty.as_ref())
@@ -780,12 +797,15 @@ impl TypeChecker {
 
         self.check_pool_store(&target.name, &value_ty, value, span, false);
 
+        // `r = r.next()` or `r = &r.part` still points into what `r` borrowed.
+        if !held.is_empty() && value_derives_from(self, value, &target.name) {
+            self.symbols.hold_all(&target.name, held);
+        }
+
         // A direct `&place` / `&mut place` RHS makes the target hold a new
         // persistent borrow of that place.
         if let Some((place, exclusive)) = borrow_target_of(value) {
-            let path = borrow_target_path(value);
-            self.symbols
-                .attach_borrow_at(&target.name, &place, &path, exclusive);
+            self.hold_place_borrow(&target.name, value, &place, exclusive);
         } else {
             self.hold_carried_borrows(&target.name, value, &value_ty);
         }

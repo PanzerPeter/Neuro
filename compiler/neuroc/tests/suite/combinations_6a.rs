@@ -8,6 +8,16 @@
 // the `-O 0` binary runs again under AddressSanitizer.
 
 use crate::combinations_5d::{Row, check};
+use crate::compile_harness::{CompileTest, stdout_of};
+use crate::gradient_borrows::forms_over;
+
+/// A program whose equivalent forms print one value each, at `-O 0` and under AddressSanitizer.
+fn prints(name: &str, source: &str, expected: &str) {
+    assert_eq!(stdout_of(name, source), expected);
+    if cfg!(target_os = "linux") {
+        CompileTest::new().run_leak_checked(&format!("asan_{name}"), source);
+    }
+}
 
 #[test]
 fn no_grad_functions_through_map_helper_and_closure() {
@@ -1466,6 +1476,1186 @@ func main() -> i32 {
 "##,
         )],
         exit: 201,
+        device: false,
+    });
+}
+
+/// `&mut` borrows picked by generic functions, a trait bound, a nested tail and a held slot, each then written (C2, C9, C13).
+#[test]
+fn mutable_borrows_chosen_by_generic_code() {
+    forms_over(
+        r#"
+struct Cell { held: f64, other: f64 }
+enum Side { Left, Right }
+trait Slot { func slot(&mut self, first: bool) -> &mut f64
+  func mul(&mut self, k: f64) { val s = self.slot(true)
+    *s = *s * k } }
+impl Slot for Cell { func slot(&mut self, first: bool) -> &mut f64 { if first { &mut self.held } else { &mut self.other } } }
+func pick<T>(a: &mut T, b: &mut T, first: bool) -> &mut T { if first { a } else { b } }
+func times(t: &mut f64, k: f64) { *t = *t * k }
+func grow<S: Slot>(s: &mut S, k: f64) { s.mul(k) }
+func deep(a: &mut f64, b: &mut f64, n: i32) -> &mut f64 {
+    if n > 0 { match n { 1 => { if n == 1 { b } else { a } }, _ => a } } else { a }
+}
+struct Box2<T> { at: T, k: i32 }
+"#,
+        "mutable_borrows_chosen_by_generic_code.nr",
+        &[
+            (
+                "generic",
+                r#"  mut a = w[0]
+  mut b = w[1]
+  if true { val r = pick(&mut a, &mut b, n > 1)
+    *r = *r * w[2] }
+  a * b"#,
+            ),
+            (
+                "generic_struct",
+                r#"  mut a = Cell { held: w[0], other: 1.0 }
+  mut b = Cell { held: 1.0, other: w[1] }
+  if true { val r = pick(&mut a, &mut b, n > 1)
+    r.other = r.other * w[2]
+    r.held *= 1.0 }
+  a.held * b.other * a.other * b.held"#,
+            ),
+            (
+                "generic_array",
+                r#"  mut a = [w[0], 1.0]
+  mut b = [1.0, w[1]]
+  if true { val r = pick(&mut a, &mut b, n > 1)
+    r[n] = r[n] * w[2] }
+  a[0] * b[1] * a[1] * b[0]"#,
+            ),
+            (
+                "bound",
+                r#"  mut c = Cell { held: w[0], other: w[1] }
+  grow(&mut c, w[2])
+  c.held * c.other"#,
+            ),
+            (
+                "nested_tail",
+                r#"  mut a = w[0]
+  mut b = w[1]
+  if true { val r = deep(&mut a, &mut b, n)
+    times(r, w[2]) }
+  a * b"#,
+            ),
+            (
+                "twice",
+                r#"  mut a = w[0]
+  mut b = w[1]
+  for i in 1..3 { times(pick(&mut a, &mut b, i == 1), if i == 1 { w[2] } else { 1.0 }) }
+  a * b"#,
+            ),
+            (
+                "swap",
+                r#"  mut a = w[0]
+  mut b = w[1]
+  if true {
+    val x = &mut a
+    val y = &mut b
+    val t = *x
+    *x = *y
+    *y = t * w[2]
+  }
+  a * b"#,
+            ),
+            (
+                "self_slot",
+                r#"  mut c = Cell { held: w[0], other: w[1] }
+  if true { val s = c.slot(n > 3)
+    *s *= w[2] }
+  c.held * c.other"#,
+            ),
+            (
+                "boxed",
+                r#"  mut a = w[0]
+  mut b = w[1]
+  if true { mut h = Box2 { at: &mut a, k: 0 }
+    for i in 0..2 { if i == n { h.at = &mut b } }
+    *h.at = *h.at * w[2] }
+  a * b"#,
+            ),
+        ],
+    );
+}
+
+/// bindings that shadow what a borrow or a pattern still names, in every binding form (C5, C6).
+#[test]
+fn shadows_of_what_is_still_borrowed() {
+    forms_over(
+        r#"
+struct Cell { held: f64, other: f64 }
+enum Side { Left, Right }
+trait Slot { func slot(&mut self, first: bool) -> &mut f64
+  func mul(&mut self, k: f64) { val s = self.slot(true)
+    *s = *s * k } }
+impl Slot for Cell { func slot(&mut self, first: bool) -> &mut f64 { if first { &mut self.held } else { &mut self.other } } }
+func pick<T>(a: &mut T, b: &mut T, first: bool) -> &mut T { if first { a } else { b } }
+func times(t: &mut f64, k: f64) { *t = *t * k }
+func grow<S: Slot>(s: &mut S, k: f64) { s.mul(k) }
+func deep(a: &mut f64, b: &mut f64, n: i32) -> &mut f64 {
+    if n > 0 { match n { 1 => { if n == 1 { b } else { a } }, _ => a } } else { a }
+}
+struct Box2<T> { at: T, k: i32 }
+"#,
+        "shadows_of_what_is_still_borrowed.nr",
+        &[
+            (
+                "param",
+                r#"  val w0 = w[0]
+  val w = [w0, w[1], w[2]]
+  val w0 = w0 * w[1]
+  w0 * w[2]"#,
+            ),
+            (
+                "mutshadow",
+                r#"  mut a = w[0]
+  if true { val r = &mut a
+    val a = w[1]
+    *r = *r * a
+    { val a = w[2]
+      *r *= a } }
+  a"#,
+            ),
+            (
+                "armshadow",
+                r#"  val a = Option::Some(w[0])
+  val b = match a { Option::Some(a) => { val a = a * w[1]
+      a }, Option::None => 0.0 }
+  b * w[2]"#,
+            ),
+            (
+                "loopshadow",
+                r#"  mut t = 1.0
+  for i in 0..3 { val t2 = t
+    val t = w[i]
+    val u = t2 * t
+    if i > 9 { return u } }
+  for w in w { t = t * w }
+  t"#,
+            ),
+            (
+                "letelse",
+                r#"  val a = Option::Some(w[0])
+  val Option::Some(a) = a else { return 0.0 }
+  val b = Option::Some((w[1], w[2]))
+  val Option::Some((b, c)) = b else { return 0.0 }
+  a * b * c"#,
+            ),
+            (
+                "tuples",
+                r#"  val (a, b) = (w[0], w[1])
+  val (b, a) = (a, b)
+  val (a, b) = (b * a, w[2])
+  a * b"#,
+            ),
+        ],
+    );
+}
+
+/// element stores read back, swapped and carried through loops and an early return (C3, C6).
+#[test]
+fn element_stores_read_back() {
+    forms_over(
+        r#"
+struct Cell { held: f64, other: f64 }
+enum Side { Left, Right }
+trait Slot { func slot(&mut self, first: bool) -> &mut f64
+  func mul(&mut self, k: f64) { val s = self.slot(true)
+    *s = *s * k } }
+impl Slot for Cell { func slot(&mut self, first: bool) -> &mut f64 { if first { &mut self.held } else { &mut self.other } } }
+func pick<T>(a: &mut T, b: &mut T, first: bool) -> &mut T { if first { a } else { b } }
+func times(t: &mut f64, k: f64) { *t = *t * k }
+func grow<S: Slot>(s: &mut S, k: f64) { s.mul(k) }
+func deep(a: &mut f64, b: &mut f64, n: i32) -> &mut f64 {
+    if n > 0 { match n { 1 => { if n == 1 { b } else { a } }, _ => a } } else { a }
+}
+struct Box2<T> { at: T, k: i32 }
+"#,
+        "element_stores_read_back.nr",
+        &[
+            (
+                "swapel",
+                r#"  mut xs = [w[0], w[1], w[2]]
+  for i in 0..2 { val t = xs[i]
+    xs[i] = xs[i + 1]
+    xs[i + 1] = t }
+  xs[2] * xs[0] * xs[1]"#,
+            ),
+            (
+                "swapt",
+                r#"  mut m = w * 1.0
+  for i in 0..2 { val t = m[i]
+    m[i] = m[i + 1]
+    m[i + 1] = t }
+  m[2] * m[0] * m[1]"#,
+            ),
+            (
+                "field",
+                r#"  mut c = (w * 1.0, 1.0)
+  for i in 0..3 { c.1 = c.1 * c.0[i]
+    c.0[i] = 1.0 }
+  c.1 * c.0[0] * c.0[1]"#,
+            ),
+            (
+                "nested",
+                r#"  mut m: Tensor<f64, [3, 3]> = Tensor::ones()
+  for i in 0..3 { for j in 0..3 { if j < i { continue }
+      m[i, j] = if i == j { w[i] } else { m[i, j - 1] } } }
+  m[0, 2] * m[1, 2] * m[2, 2]"#,
+            ),
+            (
+                "whilew",
+                r#"  mut m: Tensor<f64, [4]> = Tensor::ones()
+  mut i = 0
+  while i < 3 { m[i + 1] = m[i] * w[i]
+    i += 1 }
+  m[3]"#,
+            ),
+            (
+                "double",
+                r#"  mut xs = [1.0, 1.0]
+  for i in 0..3 { xs[i % 2] *= w[i]
+    xs[n] = xs[n] * 1.0 }
+  xs[0] * xs[1]"#,
+            ),
+            (
+                "copied",
+                r#"  mut m = w * 1.0
+  val old = m.clone()
+  m[n] = 7.0
+  old[0] * old[1] * m[2]"#,
+            ),
+            (
+                "whole",
+                r#"  mut m = w * 1.0
+  m[0] = m[0] * m[1]
+  m = m * 1.0
+  m[1] = 1.0
+  m[0] * m[1] * m[2]"#,
+            ),
+            (
+                "early",
+                r#"  mut m = w * 1.0
+  for i in 1..3 { m[0] = m[0] * m[i]
+    if i == 2 { return m[0] } }
+  m[1]"#,
+            ),
+        ],
+    );
+}
+
+/// selections inside loops, joins, folds and captures (C6, C7).
+#[test]
+fn selections_in_loops_and_captures() {
+    forms_over(
+        r#"
+struct Cell { held: f64, other: f64 }
+enum Side { Left, Right }
+trait Slot { func slot(&mut self, first: bool) -> &mut f64
+  func mul(&mut self, k: f64) { val s = self.slot(true)
+    *s = *s * k } }
+impl Slot for Cell { func slot(&mut self, first: bool) -> &mut f64 { if first { &mut self.held } else { &mut self.other } } }
+func pick<T>(a: &mut T, b: &mut T, first: bool) -> &mut T { if first { a } else { b } }
+func times(t: &mut f64, k: f64) { *t = *t * k }
+func grow<S: Slot>(s: &mut S, k: f64) { s.mul(k) }
+func deep(a: &mut f64, b: &mut f64, n: i32) -> &mut f64 {
+    if n > 0 { match n { 1 => { if n == 1 { b } else { a } }, _ => a } } else { a }
+}
+struct Box2<T> { at: T, k: i32 }
+"#,
+        "selections_in_loops_and_captures.nr",
+        &[
+            (
+                "sortp",
+                r#"  val s = (w * 1.0).sort(descending: true)
+  s[0] * s[1] * s[2]"#,
+            ),
+            (
+                "maxs",
+                r#"  mut m = w * 1.0
+  mut t = 1.0
+  for i in 0..3 { t = t * m.max()
+    m[m.argmax(axis: 0).item()] = 1.0 }
+  t"#,
+            ),
+            (
+                "joined",
+                r#"  mut t = 1.0
+  val j = Tensor::concat([&(w * 1.0), &(w * 2.0)], axis: 0)
+  for i in 0..3 { t *= j[i] }
+  t"#,
+            ),
+            (
+                "stacked",
+                r#"  val j = Tensor::stack([&(w * 1.0), &(w * 2.0)], axis: 0)
+  j[0, 0] * j[0, 1] * j[0, 2]"#,
+            ),
+            (
+                "detach",
+                r#"  val d = (w * 1.0).detach()
+  val k = d[0] - d[0] + 1.0
+  w[0] * w[1] * w[2] * k"#,
+            ),
+            ("reduce", r#"  (w * 1.0).reduce(1.0, |a, b| a * b)"#),
+            (
+                "mapcap",
+                r#"  val k = w[0]
+  val m = w.map(|x| x * k)
+  m[1] * w[2]"#,
+            ),
+        ],
+    );
+}
+
+/// a closure writing through its `&mut` parameter (C7).
+#[test]
+fn a_closure_writing_through_its_parameter() {
+    forms_over(
+        r#"
+struct Cell { held: f64, other: f64 }
+enum Side { Left, Right }
+trait Slot { func slot(&mut self, first: bool) -> &mut f64
+  func mul(&mut self, k: f64) { val s = self.slot(true)
+    *s = *s * k } }
+impl Slot for Cell { func slot(&mut self, first: bool) -> &mut f64 { if first { &mut self.held } else { &mut self.other } } }
+func pick<T>(a: &mut T, b: &mut T, first: bool) -> &mut T { if first { a } else { b } }
+func times(t: &mut f64, k: f64) { *t = *t * k }
+func grow<S: Slot>(s: &mut S, k: f64) { s.mul(k) }
+func deep(a: &mut f64, b: &mut f64, n: i32) -> &mut f64 {
+    if n > 0 { match n { 1 => { if n == 1 { b } else { a } }, _ => a } } else { a }
+}
+struct Box2<T> { at: T, k: i32 }
+"#,
+        "a_closure_writing_through_its_parameter.nr",
+        &[(
+            "through_param",
+            r#"  mut a = w[0]
+  val f = |t: &mut f64, x: f64| { *t = *t * x }
+  f(&mut a, w[1])
+  f(&mut a, w[2])
+  a"#,
+        )],
+    );
+}
+
+#[test]
+fn outside_values_reached_through_borrows() {
+    prints(
+        "outside_values_reached_through_borrows.nr",
+        r##"// borrows of outside values reached through bounds, generics, `@no_grad` methods, aliases and an `Option` (C5, C9, C13).
+enum Layer { Dense(Tensor<f64, [3]>), Scale(f64), Names(Vec<f64>), Nil }
+struct Row { k: f64, items: Vec<f64> }
+struct Net { a: Tensor<f64, [3]>, b: Tensor<f64, [3]>, rows: Vec<Row>, layers: Vec<Layer> }
+trait Pickable { func best(&self, n: i32) -> &Tensor<f64, [3]> }
+impl Pickable for Net { func best(&self, n: i32) -> &Tensor<f64, [3]> { val me = self
+    if n > 1 { &me.a } else { me.second() } } }
+impl Net { func second(&self) -> &Tensor<f64, [3]> { &self.b }
+  func me(&self) -> &Net { self }
+  @no_grad
+  func row(&self, i: i32) -> &Row { val s = self
+     &s.rows[i] }
+  @no_grad
+  func part(&self, n: i32) -> &[f64] { self.rows[n].items.slice(0..2) } }
+func choose<P: Pickable>(p: &P, n: i32) -> &Tensor<f64, [3]> { p.best(n) }
+func either<T>(a: &T, b: &T, first: bool) -> &T { if first { a } else { b } }
+@no_grad
+func lend(n: &Net, i: i32) -> &Layer { &n.layers[i] }
+@no_grad
+func largest(rows: &Vec<Row>) -> &Row { mut b = &rows[0]
+  for r in rows { if r.k > b.k { b = r } }
+  b }
+func net() -> Net {
+  mut rows: Vec<Row> = Vec::new()
+  mut i0: Vec<f64> = Vec::new()
+  i0.push(7.0)
+  i0.push(8.0)
+  mut i1: Vec<f64> = Vec::new()
+  i1.push(2.0)
+  i1.push(0.5)
+  rows.push(Row { k: 1.0, items: i0 })
+  rows.push(Row { k: 9.0, items: i1 })
+  mut ls: Vec<Layer> = Vec::new()
+  ls.push(Layer::Scale(2.0))
+  ls.push(Layer::Dense([1.0, 1.0, 0.5]))
+  mut v: Vec<f64> = Vec::new()
+  v.push(1.0)
+  ls.push(Layer::Names(v))
+  Net { a: [9.0, 9.0, 9.0], b: [1.0, 1.0, 1.0], rows: rows, layers: ls }
+}
+
+@grad(wrt: [w])
+func bound(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val t = choose(d, n)
+  w[0] * w[1] * w[2] * t[0]
+}
+@checkpoint
+func bound_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val t = choose(d, n)
+  w[0] * w[1] * w[2] * t[0]
+}
+@grad(order: 2, wrt: [w])
+func bound_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { bound_b(w, d, n) }
+
+@grad(wrt: [w])
+func gen(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val t = either(&d.a, &d.b, n > 1)
+  (w * t)[0] * w[1] * w[2]
+}
+@checkpoint
+func gen_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val t = either(&d.a, &d.b, n > 1)
+  (w * t)[0] * w[1] * w[2]
+}
+@grad(order: 2, wrt: [w])
+func gen_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { gen_b(w, d, n) }
+
+@grad(wrt: [w])
+func looped(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut t = &d.a
+  for i in 0..3 { if i == n { t = &d.b } }
+  mut p = 1.0
+  for i in 0..3 { p *= w[i] * t[i] }
+  p
+}
+@checkpoint
+func looped_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut t = &d.a
+  for i in 0..3 { if i == n { t = &d.b } }
+  mut p = 1.0
+  for i in 0..3 { p *= w[i] * t[i] }
+  p
+}
+@grad(order: 2, wrt: [w])
+func looped_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { looped_b(w, d, n) }
+
+@grad(wrt: [w])
+func through_me(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val m = d.me()
+  val t = if n > 1 { &m.a } else { m.me().second() }
+  (t * w)[0] * w[1] * w[2]
+}
+@checkpoint
+func through_me_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val m = d.me()
+  val t = if n > 1 { &m.a } else { m.me().second() }
+  (t * w)[0] * w[1] * w[2]
+}
+@grad(order: 2, wrt: [w])
+func through_me_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { through_me_b(w, d, n) }
+
+@grad(wrt: [w])
+func rowed(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val r = d.row(n)
+  w[0] * w[1] * w[2] * r.items[0] * r.items[1]
+}
+@checkpoint
+func rowed_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val r = d.row(n)
+  w[0] * w[1] * w[2] * r.items[0] * r.items[1]
+}
+@grad(order: 2, wrt: [w])
+func rowed_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { rowed_b(w, d, n) }
+
+@grad(wrt: [w])
+func sliced(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut p = w[0] * w[1] * w[2]
+  for x in d.part(n) { p *= *x }
+  p
+}
+@checkpoint
+func sliced_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut p = w[0] * w[1] * w[2]
+  for x in d.part(n) { p *= *x }
+  p
+}
+@grad(order: 2, wrt: [w])
+func sliced_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { sliced_b(w, d, n) }
+
+@grad(wrt: [w])
+func large(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val r = largest(&d.rows)
+  match r.items.slice(0..2) { [a, ..rest] => w[0] * a * w[1] * rest[0] * w[2], _ => 0.0 }
+}
+@checkpoint
+func large_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  val r = largest(&d.rows)
+  match r.items.slice(0..2) { [a, ..rest] => w[0] * a * w[1] * rest[0] * w[2], _ => 0.0 }
+}
+@grad(order: 2, wrt: [w])
+func large_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { large_b(w, d, n) }
+
+@grad(wrt: [w])
+func lent(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut p = w[0]
+  for i in 0..3 { match lend(d, i) {
+      Layer::Scale(k) => { p = p * k * w[1] },
+      Layer::Dense(_) => { p = p * w[2] * 0.5 },
+      _ => {} } }
+  p
+}
+@checkpoint
+func lent_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut p = w[0]
+  for i in 0..3 { match lend(d, i) {
+      Layer::Scale(k) => { p = p * k * w[1] },
+      Layer::Dense(_) => { p = p * w[2] * 0.5 },
+      _ => {} } }
+  p
+}
+@grad(order: 2, wrt: [w])
+func lent_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { lent_b(w, d, n) }
+
+@grad(wrt: [w])
+func walked(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut p = w[0]
+  for l in &d.layers { p = match l { Layer::Scale(k) => p * k * w[1], Layer::Dense(_) => { val q = w[2] * 0.5
+      p * q }, _ => p } }
+  p
+}
+@checkpoint
+func walked_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut p = w[0]
+  for l in &d.layers { p = match l { Layer::Scale(k) => p * k * w[1], Layer::Dense(_) => { val q = w[2] * 0.5
+      p * q }, _ => p } }
+  p
+}
+@grad(order: 2, wrt: [w])
+func walked_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { walked_b(w, d, n) }
+
+@grad(wrt: [w])
+func optional(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut held: Option<&Tensor<f64, [3]>> = Option::None
+  for i in 0..3 { if i == n { held = Option::Some(&d.b) } }
+  match held { Option::Some(t) => w[0] * w[1] * w[2] * t[2], Option::None => w[0] }
+}
+@checkpoint
+func optional_b(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 {
+  mut held: Option<&Tensor<f64, [3]>> = Option::None
+  for i in 0..3 { if i == n { held = Option::Some(&d.b) } }
+  match held { Option::Some(t) => w[0] * w[1] * w[2] * t[2], Option::None => w[0] }
+}
+@grad(order: 2, wrt: [w])
+func optional_2(w: &Tensor<f64, [3]>, d: &Net, n: i32) -> f64 { optional_b(w, d, n) }
+func main() -> i32 {
+ val d = net()
+ for r in 0..3 {
+ val w: Tensor<f64, [3]> = [2.0, 3.0, 5.0]
+  val p0 = bound(&w, &d, 1)
+  val (l0, g0) = grad(bound(&w, &d, 1))
+  val (m0, k0, h0) = grad(bound_2(&w, &d, 1))
+  if r == 2 { println("bound {p0} {l0}: {g0[0]} {g0[1]} {g0[2]} | {m0}: {k0[0]} {k0[1]} {k0[2]} {h0[0, 1]} {h0[1, 2]} {h0[2, 2]}") }
+  val p1 = gen(&w, &d, 1)
+  val (l1, g1) = grad(gen(&w, &d, 1))
+  val (m1, k1, h1) = grad(gen_2(&w, &d, 1))
+  if r == 2 { println("gen {p1} {l1}: {g1[0]} {g1[1]} {g1[2]} | {m1}: {k1[0]} {k1[1]} {k1[2]} {h1[0, 1]} {h1[1, 2]} {h1[2, 2]}") }
+  val p2 = looped(&w, &d, 1)
+  val (l2, g2) = grad(looped(&w, &d, 1))
+  val (m2, k2, h2) = grad(looped_2(&w, &d, 1))
+  if r == 2 { println("looped {p2} {l2}: {g2[0]} {g2[1]} {g2[2]} | {m2}: {k2[0]} {k2[1]} {k2[2]} {h2[0, 1]} {h2[1, 2]} {h2[2, 2]}") }
+  val p3 = through_me(&w, &d, 1)
+  val (l3, g3) = grad(through_me(&w, &d, 1))
+  val (m3, k3, h3) = grad(through_me_2(&w, &d, 1))
+  if r == 2 { println("through_me {p3} {l3}: {g3[0]} {g3[1]} {g3[2]} | {m3}: {k3[0]} {k3[1]} {k3[2]} {h3[0, 1]} {h3[1, 2]} {h3[2, 2]}") }
+  val p4 = rowed(&w, &d, 1)
+  val (l4, g4) = grad(rowed(&w, &d, 1))
+  val (m4, k4, h4) = grad(rowed_2(&w, &d, 1))
+  if r == 2 { println("rowed {p4} {l4}: {g4[0]} {g4[1]} {g4[2]} | {m4}: {k4[0]} {k4[1]} {k4[2]} {h4[0, 1]} {h4[1, 2]} {h4[2, 2]}") }
+  val p5 = sliced(&w, &d, 1)
+  val (l5, g5) = grad(sliced(&w, &d, 1))
+  val (m5, k5, h5) = grad(sliced_2(&w, &d, 1))
+  if r == 2 { println("sliced {p5} {l5}: {g5[0]} {g5[1]} {g5[2]} | {m5}: {k5[0]} {k5[1]} {k5[2]} {h5[0, 1]} {h5[1, 2]} {h5[2, 2]}") }
+  val p6 = large(&w, &d, 1)
+  val (l6, g6) = grad(large(&w, &d, 1))
+  val (m6, k6, h6) = grad(large_2(&w, &d, 1))
+  if r == 2 { println("large {p6} {l6}: {g6[0]} {g6[1]} {g6[2]} | {m6}: {k6[0]} {k6[1]} {k6[2]} {h6[0, 1]} {h6[1, 2]} {h6[2, 2]}") }
+  val p7 = lent(&w, &d, 1)
+  val (l7, g7) = grad(lent(&w, &d, 1))
+  val (m7, k7, h7) = grad(lent_2(&w, &d, 1))
+  if r == 2 { println("lent {p7} {l7}: {g7[0]} {g7[1]} {g7[2]} | {m7}: {k7[0]} {k7[1]} {k7[2]} {h7[0, 1]} {h7[1, 2]} {h7[2, 2]}") }
+  val p8 = walked(&w, &d, 1)
+  val (l8, g8) = grad(walked(&w, &d, 1))
+  val (m8, k8, h8) = grad(walked_2(&w, &d, 1))
+  if r == 2 { println("walked {p8} {l8}: {g8[0]} {g8[1]} {g8[2]} | {m8}: {k8[0]} {k8[1]} {k8[2]} {h8[0, 1]} {h8[1, 2]} {h8[2, 2]}") }
+  val p9 = optional(&w, &d, 1)
+  val (l9, g9) = grad(optional(&w, &d, 1))
+  val (m9, k9, h9) = grad(optional_2(&w, &d, 1))
+  if r == 2 { println("optional {p9} {l9}: {g9[0]} {g9[1]} {g9[2]} | {m9}: {k9[0]} {k9[1]} {k9[2]} {h9[0, 1]} {h9[1, 2]} {h9[2, 2]}") }
+ }
+ 0
+}
+"##,
+        r##"bound 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+gen 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+looped 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+through_me 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+rowed 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+sliced 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+large 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+lent 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+walked 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+optional 30.0 30.0: 15.0 10.0 6.0 | 30.0: 15.0 10.0 6.0 5.0 2.0 0.0
+"##,
+    );
+}
+
+/// `@checkpoint` on mutual recursion, value loops, a `&mut` argument and a chained `&mut self` method (C3, C6).
+#[test]
+fn checkpoints_over_every_exit() {
+    forms_over(
+        r#"
+@checkpoint
+func even(n: i32, t: f64, w: &Tensor<f64, [3]>) -> f64 { if n == 3 { return t }
+  odd(n + 1, t * w[n], w) }
+func odd(n: i32, t: f64, w: &Tensor<f64, [3]>) -> f64 { if n == 3 { return t }
+  even(n + 1, t * w[n], w) }
+@checkpoint
+func search(w: &Tensor<f64, [3]>, lim: f64) -> f64 { mut t = 1.0
+  mut i = 0
+  val r = loop { t = t * w[i]
+    i += 1
+    if t > lim { break t } }
+  r }
+@checkpoint
+func store(w: &Tensor<f64, [3]>) -> Tensor<f64, [4]> { mut m: Tensor<f64, [4]> = Tensor::ones()
+  for i in 0..3 { m[i + 1] = m[i] * w[i] }
+  m }
+@checkpoint
+func bump(t: &mut f64, w: &Tensor<f64, [3]>) { for x in w { *t = *t * x } }
+struct Acc { t: f64, n: i32 }
+impl Acc { @checkpoint
+  func feed(&mut self, x: f64) { self.t *= x
+    self.n += 1 }
+  func feed2(&mut self, x: f64) -> &mut Acc { self.t *= x
+    self } }
+"#,
+        "checkpoints_over_every_exit.nr",
+        &[
+            ("mutual", r#"  even(0, 1.0, w)"#),
+            ("breaks", r#"  search(w, 20.0)"#),
+            ("stored", r#"  store(w)[3]"#),
+            (
+                "muts",
+                r#"  mut t = 1.0
+  bump(&mut t, w)
+  t"#,
+            ),
+            (
+                "meth",
+                r#"  mut a = Acc { t: 1.0, n: 0 }
+  for x in w { a.feed(*x) }
+  a.t * (a.n as f64) / 3.0"#,
+            ),
+            (
+                "chain",
+                r#"  mut a = Acc { t: 1.0, n: 0 }
+  a.feed2(w[0]).feed2(w[1]).feed2(w[2])
+  a.t"#,
+            ),
+            (
+                "nestedloops",
+                r#"  mut t = 1.0
+  for i in 0..3 { for j in 0..3 { if j != i { continue }
+      t *= w[j]
+      break } }
+  t"#,
+            ),
+            (
+                "pooled",
+                r#"  mut t = 1.0
+  for i in 0..3 { val m = w * 1.0
+    t = t * m[i] }
+  t"#,
+            ),
+            (
+                "chain2",
+                r#"  mut a = Acc { t: 1.0, n: 0 }
+  for i in 0..3 { a.feed2(w[i]).feed2(1.0) }
+  a.t"#,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn grad_in_every_position() {
+    prints(
+        "grad_in_every_position.nr",
+        r##"// `grad` in a tail, a nested tail, a `return`, a closure, a `break`, a collection, a trait object and generic code (C1 to C9, C13).
+struct Fit<T> { l: f64, g: T }
+trait Loss { func run(&self, w: &Tensor<f64, [3]>) -> (f64, Tensor<f64, [3]>) }
+struct Plain { k: f64 }
+impl Loss for Plain { func run(&self, w: &Tensor<f64, [3]>) -> (f64, Tensor<f64, [3]>) { grad(loss(w, self.k)) } }
+func tail(w: &Tensor<f64, [3]>) -> (f64, Tensor<f64, [3]>) { grad(loss(w, 1.0)) }
+func early(w: &Tensor<f64, [3]>, n: i32) -> (f64, Tensor<f64, [3]>) { if n > 0 { return grad(loss(w, 1.0)) }
+  grad(loss(w, 2.0)) }
+func nest(w: &Tensor<f64, [3]>, n: i32) -> (f64, Tensor<f64, [3]>) { if n > 0 { match n { 1 => grad(loss(w, 1.0)), _ => grad(loss(w, 3.0)) } } else { grad(loss(w, 2.0)) } }
+func gen<L: Loss>(l: &L, w: &Tensor<f64, [3]>) -> (f64, Tensor<f64, [3]>) { l.run(w) }
+func dy(l: &dyn Loss, w: &Tensor<f64, [3]>) -> (f64, Tensor<f64, [3]>) { l.run(w) }
+func wide<N>(w: &Tensor<f64, [N]>) -> (f64, Tensor<f64, [N]>) { grad(prod(w)) }
+func show(r: (f64, Tensor<f64, [3]>), on: bool) { val (l, g) = r
+  if on { println("{l as i32} {g[0] as i32} {g[1] as i32} {g[2] as i32}") } }
+@grad(wrt: [w])
+func prod<N>(w: &Tensor<f64, [N]>) -> f64 { mut p = 1.0
+  for x in w { p *= x }
+  p }
+func main() -> i32 {
+  for r in 0..4 { val on = r == 3
+    val w: Tensor<f64, [3]> = [2.0, 3.0, 5.0]
+    show(tail(&w), on)
+    show(early(&w, 1), on)
+    show(nest(&w, 1), on)
+    show(gen(&Plain { k: 1.0 }, &w), on)
+    show(dy(&Plain { k: 1.0 }, &w), on)
+    show(wide(&w), on)
+    val f = || grad(loss(&w, 1.0))
+    show(f(), on)
+    mut i = 0
+    val b = loop { i += 1
+      if i == 3 { break grad(loss(&w, 1.0)) } }
+    show(b, on)
+    mut v: Vec<(f64, Tensor<f64, [3]>)> = Vec::new()
+    v.push(grad(loss(&w, 7.0)))
+    v[0] = grad(loss(&w, 1.0))
+    val fit = Fit { l: v[0].0, g: v[0].1.clone() }
+    show((fit.l, fit.g), on)
+    val o: Option<(f64, Tensor<f64, [3]>)> = if r > 9 { Option::None } else { Option::Some(grad(loss(&w, 1.0))) }
+    match o { Option::Some(p) => show(p, on), Option::None => {} }
+  }
+  0
+}
+@grad(wrt: [w])
+func loss(w: &Tensor<f64, [3]>, k: f64) -> f64 { w[0] * w[1] * w[2] * k }
+"##,
+        r##"30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+30 15 10 6
+"##,
+    );
+}
+
+#[test]
+fn a_bare_self_in_every_position() {
+    prints(
+        "a_bare_self_in_every_position.nr",
+        r##"// a bare `self` in a closure, a holder, a collection, a `break`, a default trait method and chains (C6, C7, C8, C13).
+struct D { v: Vec<string>, n: i32 }
+struct H<'a> { r: &'a D, k: i32 }
+enum E { A(string), B(i32) }
+trait Look {
+  func num(&self) -> i32
+  func me(&self) -> &Self { self }
+  func via(&self) -> i32 { val s = self
+    s.me().num() }
+}
+impl Look for D { func num(&self) -> i32 { self.n + self.v.len() as i32 } }
+func ask<T: Look>(t: &T) -> i32 { t.me().num() }
+trait Num { func nn(&self) -> i32 }
+impl Num for D { func nn(&self) -> i32 { val s = self
+  ask(s) } }
+func dy(t: &dyn Num) -> i32 { t.nn() }
+func first(d: &D) -> &string { &d.v[0] }
+impl D {
+  func tail(&self) -> i32 { val h = H { r: self, k: 0 }
+    h.r.num() + h.k }
+  func clos(&self) -> i32 { val f = || self
+    val g = |d: &D| d.num()
+    g(f()) }
+  func coll(&self) -> i32 { mut v: Vec<&D> = Vec::new()
+    v.push(self)
+    v.push(self)
+    val o = Option::Some(self)
+    val Option::Some(x) = o else { return 0 }
+    (v[0].num() + v[1].num() + x.num()) / 3 }
+  func brk(&self) -> i32 { mut i = 0
+    val r = loop { i += 1
+      if i == 3 { break self } }
+    r.num() }
+  func asdyn(&self) -> i32 { dy(self) }
+  func gen(&self) -> i32 { ask(self) }
+  func name(&self) -> &string { val d = self
+    if d.n > 3 { first(d) } else { first(self) } }
+  func add(&mut self, k: i32) -> &mut D { self.n += k
+    self }
+  func add2(&mut self, k: i32) -> &mut D { val m = self
+    m.n += k
+    m }
+  func push(&mut self, s: string) -> &mut D { self.v.push(s)
+    return self }
+  func addloop(&mut self) { for i in 0..2 { bump(self) } }
+  func inner(&mut self) { { val s = self
+       s.n += 1 }
+    self.n += 1 }
+  func swapv(&mut self) { val s = self
+    s.v[0] = s.v[1].clone()
+    s.v = { mut w: Vec<string> = Vec::new()
+      w.push(s.v[0] + "!")
+      w.push("b" + "")
+      w } }
+}
+func bump(d: &mut D) { d.n = d.n + 1 }
+impl E {
+  func size(&self) -> i32 { match self { E::A(_) => 4, E::B(n) => n + 0 } }
+  func size2(&self) -> i32 { val e = self
+    match e { E::A(_) => { val t = e
+        t.size() }, E::B(n) => n + 0 } }
+  func size3(&self) -> i32 { if val E::B(n) = self { n + 0 } else { self.size() } }
+  func me(&self) -> &E { match self { E::A(_) => self, _ => { self } } }
+}
+func mk() -> D { mut v: Vec<string> = Vec::new()
+  v.push("ab" + "c")
+  v.push("de" + "f")
+  D { v: v, n: 9 } }
+func main() -> i32 {
+  for r in 0..10 {
+    val d = mk()
+    if r == 9 { println("{d.tail()} {d.clos()} {d.coll()} {d.brk()} {d.asdyn()} {d.gen()} {d.via()}") }
+    mut a = mk()
+    a.n = 0
+    a.add(1).add(6)
+    mut b = mk()
+    b.n = 0
+    b.add2(1).add2(6)
+    mut c = mk()
+    c.n = 3
+    c.addloop()
+    c.inner()
+    mut e = mk()
+    e.n = 5
+    e.push("z" + "").push("y" + "")
+    mut f = mk()
+    f.n = 3
+    f.add(1).add2(1).push("q" + "").add(2)
+    if r == 9 { println("{a.n} {b.n} {c.n} {e.n + e.v.len() as i32 - 2} {f.n}") }
+    a.swapv()
+    b.swapv()
+    b.me().me()
+    if r == 9 { println("{a.v[0].len() + a.v.len() * 4} {b.v[0].len() + b.v.len() * 4} {a.name().len() + 8}") }
+    val x = E::A("qw" + "er")
+    if r == 9 { println("{x.size()} {x.size2()} {x.size3()} {x.me().me().size()}") }
+  }
+  0
+}
+"##,
+        r##"11 11 11 11 11 11 11
+7 7 7 7 7
+12 12 12
+4 4 4 4
+"##,
+    );
+}
+
+#[test]
+fn a_bare_self_in_gradient_methods() {
+    prints(
+        "a_bare_self_in_gradient_methods.nr",
+        r##"// a bare `self` in `@grad` methods, generic and newtype impls and comparisons (C9, C12).
+@derive(PartialEq, Clone)
+struct Nm { s: string, n: i32 }
+impl Nm { func eq2(&self, o: &Nm) -> bool { self == o }
+  func eq3(&self, o: &Nm) -> bool { val a = self
+    a == o }
+  func ne2(&self, o: &Nm) -> bool { !(self == o) }
+  func eq4(&self, o: &Nm) -> bool { o == self && *self == *o } }
+newtype Meters = Vec<i32>
+impl Meters { func sum(&self) -> i32 { mut t = 0
+    val m = self
+    for x in &m.0 { t += *x }
+    t }
+  func me(&self) -> &Meters { self }
+  func add(&mut self, x: i32) -> &mut Meters { self.0.push(x)
+    self } }
+struct G<T, N> { xs: [T; N], k: T }
+impl<T: Numeric, N> G<T, N> { func me(&self) -> &G<T, N> { self }
+  func total(&self) -> T { val s = self.me()
+    mut t = s.k
+    for x in &s.xs { t = t + *x }
+    t } }
+struct Net { export w: Tensor<f64, [3]>, c: f64 }
+func prod(n: &Net) -> f64 { n.w[0] * n.w[1] * n.w[2] * n.c }
+impl Net {
+  @grad(wrt: [self.w])
+  func a(&self, k: f64) -> f64 { val s = self
+    s.w[0] * self.w[1] * s.w[2] * k }
+  @grad(wrt: [self.w])
+  func b(&self, k: f64) -> f64 { prod(self) * k }
+  @grad(wrt: [self.w])
+  func c2(&self, k: f64) -> f64 { self.me().inner(k) }
+  @grad(wrt: [self.w])
+  func d(&self, k: f64) -> f64 { mut t = k
+    mut s = self
+    for i in 0..3 { s = s.me()
+      t = t * s.w[i] }
+    t }
+  func me(&self) -> &Net { self }
+  func inner(&self, k: f64) -> f64 { val f = |i: i32| self.w[i]
+    f(0) * f(1) * f(2) * k }
+}
+func main() -> i32 {
+  for r in 0..10 {
+    val a = Nm { s: "a" + "b", n: 1 }
+    val b = a.clone()
+    val c = [a.eq2(&b), a.eq3(&b), a.ne2(&b), a.eq4(&b)]
+    if r == 9 { println("{c[0]} {c[1]} {c[2]} {c[3]}") }
+    mut m = Meters(Vec::new())
+    m.add(4).add(5).add(6)
+    val g = G { xs: [4, 5], k: 6 }
+    if r == 9 { println("{m.sum()} {m.me().me().sum()} {g.total()} {g.me().total()}") }
+    val n = Net { w: [2.0, 3.0, 5.0], c: 1.0 }
+    val (l, h) = grad(n.a(1.0))
+    val (l2, h2) = grad(n.b(1.0))
+    val (l3, h3) = grad(n.c2(1.0))
+    val (l4, h4) = grad(n.d(1.0))
+    if r == 9 { println("{l}: {h[0]} {h[1]} {h[2]}")
+      println("{l2}: {h2[0]} {h2[1]} {h2[2]}")
+      println("{l3}: {h3[0]} {h3[1]} {h3[2]}")
+      println("{l4}: {h4[0]} {h4[1]} {h4[2]}") }
+  }
+  0
+}
+"##,
+        r##"true true false true
+15 15 15 15
+30.0: 15.0 10.0 6.0
+30.0: 15.0 10.0 6.0
+30.0: 15.0 10.0 6.0
+30.0: 15.0 10.0 6.0
+"##,
+    );
+}
+
+#[test]
+fn owners_through_shadows_and_chains() {
+    prints(
+        "owners_through_shadows_and_chains.nr",
+        r##"// owners moved through shadows, patterns, maps and chained methods (C4, C5, C8, C12).
+newtype Names = Vec<string>
+struct Rec { name: string, tags: Vec<string>, at: (string, i32) }
+enum Ev { Add(Rec), Two(string, string), Nil }
+impl Names { func put(&mut self, s: string) -> &mut Names { self.0.push(s)
+    self }
+  func total(&self) -> u64 { mut t: u64 = 0
+    for s in &self.0 { t += s.len() }
+    t }
+  func join(&self) -> string { mut o = ""
+    for (i, s) in (&self.0).enumerate() { o = if i == 0 { s.clone() } else { o + "|" + s } }
+    o } }
+impl Rec { func rename(&mut self, s: string) -> &mut Rec { self.name = s
+    self }
+  func tag(&mut self, s: string) -> &mut Rec { self.tags.push(s)
+    self }
+  func len(&self) -> u64 { val m = self
+    mut t = m.name.len() + m.at.0.len()
+    for s in &m.tags { t += s.len() }
+    t } }
+func mk(a: string) -> Rec { mut v: Vec<string> = Vec::new()
+  v.push(a + "1")
+  Rec { name: a + "xyz", tags: v, at: (a + "q", 1) } }
+func size(e: Ev) -> u64 { match e { Ev::Add(r) => r.len(), Ev::Two(a, b) => { val a = a + b
+      a.len() }, Ev::Nil => 0 } }
+func main() -> i32 {
+  for r in 0..6 { val on = r == 5
+    mut n = Names(Vec::new())
+    n.put("ab" + "").put("cd" + "").put("e" + "f")
+    mut recs: Vec<Rec> = Vec::new()
+    recs.push(mk("k"))
+    recs[0].rename("n" + "m").tag("lm" + "no").tag("p" + "q")
+    mut a = [mk("k"), mk("j")]
+    a[1].rename("n" + "m").tag("lmn" + "opq")
+    mut t = (mk("k"), 1)
+    t.0.tag("t" + "u").tag("vw" + "x").rename("")
+    val nn = t.0
+    mut h: HashMap<string, Rec> = HashMap::new()
+    h.insert("a" + "", nn)
+    if val Option::Some(z) = h.get_mut("a") { z.tag("w" + "").rename("ab" + "cd") }
+    val hl = match h.get("a") { Option::Some(z) => z.len(), Option::None => 0 }
+    val x = { val x = mk("k")
+      val y = x
+      val x = y.at.0
+      x }
+    if on { println("{recs[0].len()} {a[1].len()} {hl - 2} {n.total() * 2}") }
+    val e = Ev::Two("abcd" + "", "efghi" + "")
+    val e2 = Ev::Add(mk("kk"))
+    val s = size(e)
+    val s2 = size(e2) - 2
+    mut acc = "x" + ""
+    for i in 0..8 { val acc2 = acc + "y"
+      acc = acc2 }
+    val f = { val pre = "abc" + "def"
+      move |k: string| pre.len() + k.len() }
+    if on { println("{s} {s2} {acc.len()} {f("ghi" + "")}") }
+    val o = Option::Some("he" + "llo")
+    val p = o ?? "zz" + ""
+    val q = match Option::Some(("hel" + "lo", 1)) { Option::Some((w, _)) => w, Option::None => "" }
+    val (c, d) = ("hell" + "o", "no" + "")
+    val c = { val d = c
+      d }
+    val Option::Some(ww) = Option::Some("wo" + "rld") else { return 1 }
+    if on { println("{p.len()} {q.len()} {c.len()} {ww.len()}") }
+    val j = n.join()
+    val g = || n.join()
+    val u = n.0[0].clone() + "|" + n.0[1] + "|" + n.0[2].clone()
+    if on { println("{j} {g()} {u}") }
+  }
+  0
+}
+"##,
+        r##"12 12 12 12
+9 9 9 9
+5 5 5 5
+ab|cd|ef ab|cd|ef ab|cd|ef
+"##,
+    );
+}
+
+#[test]
+fn dynamic_extents_held_and_lent() {
+    prints(
+        "dynamic_extents_held_and_lent.nr",
+        r##"// dynamic extents held in a generic struct and read through borrows (C9, C12).
+struct Bat<T, N> { xs: Tensor<T, [?, N]>, k: T }
+impl<T: Float, N> Bat<T, N> {
+  func total(&self) -> T { val s = self
+    s.rowsum().sum() * s.k }
+  func rowsum(&self) -> Tensor<T, [?]> { self.xs.sum(axis: 1) }
+  func again(&self) -> T { val f = || self.xs.sum()
+    f() }
+  func first(&self) -> &Tensor<T, [?, N]> { val me = self
+    &me.xs }
+}
+func tot<T: Float, S>(x: &Tensor<T, [..S]>) -> T { x.sum() }
+func half(x: &Tensor<f64, [?B, 3]>) -> Tensor<f64, [?B]> { val (a, b) = x.split_at(1, 1)
+  a.sum(axis: 1) + b.sum(axis: 1) }
+func main() -> i32 {
+  for r in 0..5 { val on = r == 4
+    val t: Tensor<f64, [2, 3]> = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    val d: Tensor<f64, [?, 3]> = t.clone()
+    val b = Bat { xs: d.clone(), k: 1.0 }
+    mut lp = 0.0
+    for row in &t { for x in row { lp += x } }
+    if on { println("{b.total() as i32} {tot(&t) as i32} {half(&d).sum() as i32} {lp as i32}") }
+    val m = (&t > 3.0).select(&(&t * 0.0), &t)
+    val s = t.sort(axis: 1, descending: true)
+    if on { println("{m.sum() as i32} {t[0..1, 0..3].sum() as i32} {s[1, 0] as i32} {d[0, ..].sum() as i32}") }
+    val c = { val z = Tensor::concat([&t, &t], axis: 0)
+      if z[2, 0] > 0.5 { z[0, 0] + z[1, 2] + z[2, 2] } else { 0.0 } }
+    val q = match r { 9 => 0.0, _ => t[1, 0] + t[1, 2] }
+    if on { println("{q as i32} {c as i32} {(t[0, 0] + t[1, 1] + t[1, 0]) as i32} {(t[1, ..].max() + t[1, ..].min()) as i32}") }
+    val f = Bat { xs: Tensor::concat([&d, &d], axis: 0), k: 1.0 }
+    val x = f.first()
+    if on { println("{f.total() as i32} {f.again() as i32} {x.sum() as i32} {f.first().sum() as i32}") }
+  }
+  0
+}
+"##,
+        r##"21 21 21 21
+6 6 6 6
+10 10 10 10
+42 42 42 42
+"##,
+    );
+}
+
+#[test]
+fn chosen_borrows_from_an_imported_module() {
+    check(&Row {
+        name: "chosen_borrows_from_an_imported_module",
+        files: &[
+            (
+                "main.nr",
+                r##"// borrows chosen by functions of another module (C11, C10), generic and `@no_grad` ones.
+// oracle, four losses of w0 w1 w2 at [2, 3, 5]: 30 and gradient 15 10 6 each, so 4 agree.
+import parts::{Cell, pick, either, widest, cell}
+
+func main() -> i32 {
+    mut agreed = 0
+    for r in 0..3 {
+        mut cells: Vec<Cell> = Vec::new()
+        cells.push(cell(1, 9.0))
+        cells.push(cell(3, 1.0))
+        val w: Tensor<f64, [3]> = [2.0, 3.0, 5.0]
+        val ones: Tensor<f64, [3]> = [1.0, 1.0, 1.0]
+        val nines: Tensor<f64, [3]> = [9.0, 9.0, 9.0]
+        agreed = same(grad(written(&w, 1))) + same(grad(lent(&w, &cells)))
+        agreed += same(grad(shared(&w, &ones, &nines, 1))) + same(grad(chained(&w)))
+    }
+    agreed
+}
+
+func same(r: (f64, Tensor<f64, [3]>)) -> i32 {
+    if r.0 == 30.0 && r.1[0] == 15.0 && r.1[1] == 10.0 && r.1[2] == 6.0 { 1 } else { 0 }
+}
+
+@grad(wrt: [w])
+func written(w: &Tensor<f64, [3]>, n: i32) -> f64 {
+    mut a = w[0]
+    mut b = w[1]
+    if n > 0 {
+        val r = pick(&mut a, &mut b, n > 5)
+        *r = *r * w[2]
+    }
+    a * b
+}
+
+@grad(wrt: [w])
+func lent(w: &Tensor<f64, [3]>, cells: &Vec<Cell>) -> f64 {
+    val c = widest(cells)
+    mut t = c.held
+    for (i, x) in (&c.rows).enumerate() { t *= w[i] * x }
+    t
+}
+
+@grad(wrt: [w])
+func shared(w: &Tensor<f64, [3]>, a: &Tensor<f64, [3]>, b: &Tensor<f64, [3]>, n: i32) -> f64 {
+    val t = either(a, b, n > 0)
+    (w * t)[0] * w[1] * (w * t)[2]
+}
+
+@grad(wrt: [w])
+func chained(w: &Tensor<f64, [3]>) -> f64 {
+    mut c = cell(1, 1.0)
+    c.scale(w[0]).scale(w[1]).scale(w[2])
+    c.me().held
+}
+"##,
+            ),
+            (
+                "parts.nr",
+                r##"// The imported half of `chosen_borrows_from_an_imported_module`.
+export struct Cell { export held: f64, export rows: Vec<f64> }
+export func pick<T>(a: &mut T, b: &mut T, first: bool) -> &mut T { if first { a } else { b } }
+export func either<T>(a: &T, b: &T, first: bool) -> &T { if first { a } else { b } }
+@no_grad
+export func widest(cells: &Vec<Cell>) -> &Cell {
+    mut best = &cells[0]
+    for c in cells { if c.rows.len() > best.rows.len() { best = c } }
+    best
+}
+impl Cell {
+    func me(&self) -> &Cell { self }
+    func scale(&mut self, k: f64) -> &mut Cell {
+        self.held *= k
+        self
+    }
+}
+@no_grad
+export func cell(count: i32, each: f64) -> Cell {
+    mut rows: Vec<f64> = Vec::new()
+    for i in 0..count { rows.push(each) }
+    Cell { held: 1.0, rows: rows }
+}
+"##,
+            ),
+        ],
+        exit: 4,
         device: false,
     });
 }

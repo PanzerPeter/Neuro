@@ -1,7 +1,10 @@
 // Borrows across scope and loop boundaries: what a closing scope, a loop's carried borrows,
 // a returned value and each loop protocol's item hold.
 
-use super::borrow_targets::{Carried, carried_by, peel_parens, tail_borrow_targets};
+use super::borrow_targets::{
+    Carried, borrow_target_path, borrows_through_reference, carried_by, peel_parens,
+    tail_borrow_targets,
+};
 use super::tail_expr;
 use crate::errors::TypeError;
 use crate::type_checkers::TypeChecker;
@@ -37,6 +40,25 @@ impl TypeChecker {
             .is_none_or(|key| self.self_borrowing_methods.contains(&key))
     }
 
+    /// Make `holder` hold the borrow `value` is: one of `place` itself (`&place.a`,
+    /// `place.slice(r)`), or of what it points at when `value` reaches through a reference.
+    pub(super) fn hold_place_borrow(
+        &mut self,
+        holder: &str,
+        value: &Expr,
+        place: &str,
+        exclusive: bool,
+    ) {
+        let path = borrow_target_path(value);
+        if borrows_through_reference(self, value) {
+            self.symbols
+                .attach_reborrow_at(holder, place, &path, exclusive);
+        } else {
+            self.symbols
+                .attach_borrow_at(holder, place, &path, exclusive);
+        }
+    }
+
     /// Make `holder` hold the borrows `value`, of type `ty`, carries into it: a struct,
     /// enum, tuple or array built around a borrow, a call's result, a block, `if` or
     /// `match` value, a copied binding, or a closure. Each is a way for a borrow to
@@ -47,17 +69,52 @@ impl TypeChecker {
         if !self.may_hold_borrow(ty) {
             return;
         }
-        let mut carried = carried_by(self, value, ty);
+        let carried = carried_by(self, value, ty);
+        self.hold_carried(holder, carried, ty);
+    }
+
+    /// Make `holder`, a binding of type `ty` a pattern or a loop takes out of `value`, hold
+    /// every borrow `value` carries: what a method call lends from its receiver included.
+    pub(crate) fn hold_part_borrows(&mut self, holder: &str, value: &Expr, ty: &Type) {
+        if !self.may_hold_borrow(ty) {
+            return;
+        }
+        let mut carried = Carried::default();
+        tail_borrow_targets(self, value, &mut Vec::new(), &mut Vec::new(), &mut carried);
+        self.hold_carried(holder, carried, ty);
+        self.hold_mutable_loan(holder, value);
+    }
+
+    fn hold_carried(&mut self, holder: &str, mut carried: Carried, ty: &Type) {
         // `it.next()` yields what `it` holds, a borrow of its container, and borrows `it`
         // itself only when the method's return type takes an elided lifetime from `self`.
+        // Only the part of the binding the receiver names is borrowed.
         for (root, callee) in std::mem::take(&mut carried.receivers) {
-            if self.result_borrows_receiver(&callee) {
-                carried.places.push((root, false));
+            if !self.result_borrows_receiver(&callee) {
+                continue;
+            }
+            let path = match &callee {
+                Expr::FieldAccess { object, .. } => Self::borrow_path(object),
+                _ => String::new(),
+            };
+            if self.reborrowed_base(&callee).is_some() {
+                self.symbols.attach_reborrow_at(holder, &root, &path, false);
+            } else {
+                self.symbols.attach_borrow_at(holder, &root, &path, false);
             }
         }
         let from_loops = self.loop_borrows(&carried.loops);
         for (place, exclusive) in carried.places.into_iter().chain(from_loops) {
             self.symbols.attach_borrow(holder, &place, exclusive);
+        }
+        for (place, exclusive) in carried.reborrowed {
+            self.symbols
+                .attach_reborrow_at(holder, &place, "", exclusive);
+        }
+        let plain = self.borrows_a_plain_value(ty);
+        for callee in carried.callees {
+            let held = self.symbols.call_result_borrows(&callee, plain);
+            self.symbols.hold_all(holder, held);
         }
         for (reference, exclusive) in carried.reborrows {
             self.symbols
@@ -110,16 +167,12 @@ impl TypeChecker {
         };
         let mut carried = Carried::default();
         tail_borrow_targets(self, value, &mut Vec::new(), &mut Vec::new(), &mut carried);
-        let mut carried = carried.receivers_as_places();
+        let mut carried = carried.receivers_as_places(self);
         let from_loops = self.loop_borrows(&carried.loops);
         carried.places.extend(from_loops);
         // A place reached through a reference is a reborrow of what the reference points
         // at, so it dies with that, and the reference binding itself may go first.
-        let (reborrowed, places): (Vec<_>, Vec<_>) = carried.places.into_iter().partition(|p| {
-            self.symbols
-                .lookup(&p.0)
-                .is_some_and(|info| matches!(info.ty, Type::Reference { .. }))
-        });
+        let reborrowed = std::mem::take(&mut carried.reborrowed);
         carried.live.extend(reborrowed.into_iter().map(|p| p.0));
         // A closure points at the slot of what it borrows, reference or not.
         let closures = carried
@@ -128,7 +181,8 @@ impl TypeChecker {
             .filter_map(|span| self.borrowing_closures.get(span))
             .flatten()
             .map(|(place, _)| place.clone());
-        let mut dying: Vec<String> = places
+        let mut dying: Vec<String> = carried
+            .places
             .into_iter()
             .map(|(place, _)| place)
             .chain(closures)
@@ -140,6 +194,10 @@ impl TypeChecker {
             .collect();
         for name in &carried.live {
             dying.extend(self.symbols.borrows_from_scope(name, floor));
+        }
+        let plain = self.borrows_a_plain_value(ty);
+        for callee in &carried.callees {
+            dying.extend(self.symbols.call_result_places(callee, plain, floor));
         }
         if let Some(place) = dying.into_iter().next() {
             self.record_error(TypeError::BorrowLeavesScope {
@@ -221,8 +279,9 @@ impl TypeChecker {
             return;
         };
         self.refuse_dying_borrows(value, ty, floor);
-        let carried = carried_by(self, value, ty).receivers_as_places();
+        let carried = carried_by(self, value, ty).receivers_as_places(self);
         let mut borrows = carried.places;
+        borrows.extend(carried.reborrowed);
         borrows.extend(self.loop_borrows(&carried.loops));
         for span in &carried.closures {
             borrows.extend(
@@ -233,7 +292,7 @@ impl TypeChecker {
                     .cloned(),
             );
         }
-        for name in &carried.live {
+        for name in carried.live.iter().chain(&carried.callees) {
             borrows.extend(self.symbols.held_borrows(name));
         }
         borrows.retain(|(place, _)| {
@@ -277,18 +336,13 @@ impl TypeChecker {
         {
             return;
         }
-        let Expr::FieldAccess { object, field, .. } = func.as_ref() else {
+        let Expr::FieldAccess { object, .. } = func.as_ref() else {
             return;
         };
-        // `m.get_mut(k)` hands out a `&mut` inside its `Option`, so the receiver is held
-        // exclusively, not by the shared borrow every method result carries.
-        let path = Self::borrow_path(object);
-        if self.collection_lends_mutably(object, &field.name)
-            && let Some(root) = Self::place_root_name(object)
-        {
-            self.symbols.attach_borrow_at(holder, &root, &path, true);
+        if self.hold_mutable_loan(holder, init) {
             return;
         }
+        let path = Self::borrow_path(object);
         if !matches!(ty, Type::Reference { .. }) {
             return;
         }
@@ -297,6 +351,11 @@ impl TypeChecker {
             return;
         };
         if self.consuming_self_methods.contains(&key) {
+            return;
+        }
+        // `-> &'a T` in an `impl<'a>` hands out what the receiver borrows, not a part of it.
+        if !self.result_borrows_receiver(func) {
+            self.symbols.inherit_borrows(holder, &root);
             return;
         }
         let mutable = self.mut_self_methods.contains(&key);
@@ -313,6 +372,21 @@ impl TypeChecker {
             // Nothing writes through a `&` binding, so its result freezes nothing more.
             (false, Some(false)) => {}
         }
+    }
+
+    /// Hold the receiver of `m.get_mut(k)` exclusively: it hands out a `&mut` inside its
+    /// `Option`, where every other method result carries a shared borrow. Whether it did.
+    fn hold_mutable_loan(&mut self, holder: &str, value: &Expr) -> bool {
+        if let Expr::Call { func, .. } = peel_parens(value)
+            && let Expr::FieldAccess { object, field, .. } = func.as_ref()
+            && self.collection_lends_mutably(object, &field.name)
+            && let Some(root) = Self::place_root_name(object)
+        {
+            let path = Self::borrow_path(object);
+            self.symbols.attach_borrow_at(holder, &root, &path, true);
+            return true;
+        }
+        false
     }
 
     /// The binding type of a counted loop over an array, slice or `Vec` of `element`.

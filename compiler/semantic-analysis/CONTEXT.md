@@ -101,6 +101,11 @@ Borrowing is **lexical, not NLL**: a binding that holds a borrow freezes its bor
   covers it per call.
 
 **Holders.** Any value whose type can hold a reference or a function value makes its binding a holder.
+A borrow reached through a reference (`&r.part`, `r.part.slice(..)`) points at what `r` points at, which
+`reborrowed_base` decides. Its provenance is marked `through`: it freezes `r`, the escape rules skip it, and the
+holder takes `r`'s own borrows beside it. `r = r.next()` releases `r`'s borrows before the value is checked, so the
+assignment gives them back when `value_derives_from` says the new value is made from the old one.
+
 `tail_borrow_targets` is the one walk that finds what a value borrows, and **a new expression form that
 can carry a borrow must be added to it**. A holder keeps its borrows to the end of its scope, even once
 moved. The walk runs wherever a value lands: initializers, stores, pattern bindings and loop items.

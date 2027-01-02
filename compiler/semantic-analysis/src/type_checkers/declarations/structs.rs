@@ -6,7 +6,7 @@
 
 use super::{
     CLONE_TRAIT, COPY_TRAIT, DEBUG_TRAIT, DERIVABLE_TRAITS, DERIVE_ATTRIBUTE, HASHABLE_TRAIT,
-    PARTIAL_EQ_TRAIT, mangle_struct_instance,
+    PARTIAL_EQ_TRAIT,
 };
 use crate::errors::TypeError;
 use crate::type_checkers::TypeChecker;
@@ -521,7 +521,7 @@ impl TypeChecker {
             return Type::Unknown;
         }
 
-        let mangled = mangle_struct_instance(base, args);
+        let mangled = self.instance_name(base, args);
         if !self.struct_instances.contains_key(&mangled) {
             self.struct_instances
                 .insert(mangled.clone(), (base.to_string(), args.to_vec()));

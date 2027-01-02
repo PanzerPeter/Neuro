@@ -12,7 +12,7 @@ use crate::types::Type;
 /// borrow is exclusive (`&mut`). Lets the borrow be released when the holding
 /// binding leaves scope.
 #[derive(Debug, Clone, PartialEq)]
-struct BorrowProvenance {
+pub(crate) struct BorrowProvenance {
     place: String,
     /// The sub-place of `place` borrowed, keyed as [`MoveState`] keys a move: empty for
     /// the whole binding.
@@ -22,6 +22,10 @@ struct BorrowProvenance {
     /// shadow dies, its name resolves to the outer binding, whose borrow must survive.
     scope: usize,
     exclusive: bool,
+    /// Whether `place` is a reference the borrow goes through (`&r.field`, a call's result
+    /// reborrowing `r`). It freezes `place` like any borrow, but points at what `place`
+    /// points at, whose borrows the holder takes as well, so `place` may die first.
+    through: bool,
 }
 
 /// What a binding has given away: the whole value, or individual sub-places of it.

@@ -314,7 +314,7 @@ func dangle() -> &i32 {
 }
 ```
 
-The check follows a returned reference through a local reference binding (`val r = &local; r` is also rejected), through a value holding one (see [References held in values](#references-held-in-values)), and into the arms of a returned `if` or `match`.
+The check follows a returned reference through a local reference binding (`val r = &local; r` is also rejected), through a value holding one (see [References held in values](#references-held-in-values)), and into the arms of a returned `if` or `match`. It also follows a borrow of an element (`&items[0]`) and the result of a closure that borrows a local. What counts is where the borrow points, not the name it goes through: with `val m = node` and `node: &Node`, returning `&m.left` is fine.
 
 ### Explicit lifetime annotations
 

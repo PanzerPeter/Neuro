@@ -84,8 +84,13 @@ pub(crate) fn borrow_target_path(expr: &Expr) -> String {
 pub(super) struct Carried {
     /// Each place borrowed in the value, and whether exclusively.
     pub(super) places: Vec<(String, bool)>,
+    /// Each place borrowed through a reference (`&r.field`), by the root the reference is
+    /// reached from: the borrow dies with what the reference points at, not with the root.
+    pub(super) reborrowed: Vec<(String, bool)>,
     /// Each live binding the value copies or is a part of: it holds what they hold.
     pub(super) live: Vec<String>,
+    /// Each function value called for the value: the result may hold what its captures do.
+    pub(super) callees: Vec<String>,
     /// Each closure literal in the value, with whatever borrows the checker gave it.
     pub(super) closures: Vec<shared_types::Span>,
     /// Each value `loop` in the value, with whatever borrows its `break`s carry out.
@@ -101,13 +106,34 @@ pub(super) struct Carried {
 
 impl Carried {
     /// Count every method result as borrowing its receiver, the reading that needs no
-    /// signature.
-    pub(super) fn receivers_as_places(mut self) -> Self {
-        let receivers = std::mem::take(&mut self.receivers);
-        self.places
-            .extend(receivers.into_iter().map(|(root, _)| (root, false)));
+    /// signature: the binding itself, or what it points at when the receiver is reached
+    /// through a reference.
+    pub(super) fn receivers_as_places(mut self, checker: &TypeChecker) -> Self {
+        for (root, callee) in std::mem::take(&mut self.receivers) {
+            if checker.reborrowed_base(&callee).is_some() {
+                self.reborrowed.push((root, false));
+            } else {
+                self.places.push((root, false));
+            }
+        }
         self
     }
+}
+
+/// Whether `value` is made from what the binding `name` holds: it copies it, is a part of
+/// it, borrows through it, or is a call's result that may keep it.
+pub(super) fn value_derives_from(checker: &TypeChecker, value: &Expr, name: &str) -> bool {
+    let mut carried = Carried::default();
+    tail_borrow_targets(
+        checker,
+        value,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut carried,
+    );
+    let named = [&carried.places, &carried.reborrowed, &carried.reborrows];
+    carried.live.iter().any(|live| live == name)
+        || named.into_iter().flatten().any(|(place, _)| place == name)
 }
 
 /// What `value`, of type `ty`, carries into a binding that holds it. A call returning a
@@ -130,6 +156,9 @@ pub(super) fn carried_by(checker: &TypeChecker, value: &Expr, ty: &Type) -> Carr
                 }
             }
             call_reborrows(checker, func, args, &mut carried);
+            if let Expr::Identifier(id) = peel_parens(func) {
+                carried.callees.push(id.name.clone());
+            }
         }
         value => tail_borrow_targets(
             checker,
@@ -163,13 +192,28 @@ pub(super) fn tail_borrow_targets<'a>(
     while let Expr::Paren(inner, _) = expr {
         expr = inner.resolved();
     }
-    if let Some(reference) = sliced_reference(checker, expr) {
+    // A view cut from a `&mut` freezes the binding holding it, so it is a reborrow below.
+    if let Some(reference) = sliced_reference(checker, expr)
+        && !(is_mutable_reference(checker, reference) && slice_receiver_of(expr).is_some())
+    {
         tail_borrow_targets(checker, reference, blocks, followed, carried);
         return;
     }
     if let Some((place, exclusive)) = borrow_target_of(expr) {
         let narrowed = checker.self_reborrows.get(&expr.span()).copied();
-        carried.places.push((place, narrowed.unwrap_or(exclusive)));
+        let borrow = (place, narrowed.unwrap_or(exclusive));
+        if borrows_through_reference(checker, expr) {
+            carried.reborrowed.push(borrow);
+        } else {
+            carried.places.push(borrow);
+        }
+        return;
+    }
+    // A part of what a call lent (`&view(&p).field`) holds what the call's result does.
+    if let Expr::Reference { operand, .. } = expr
+        && let Some(base) = checker.reborrowed_base(operand)
+    {
+        tail_borrow_targets(checker, base, blocks, followed, carried);
         return;
     }
     match expr {
@@ -254,9 +298,8 @@ pub(super) fn tail_borrow_targets<'a>(
                 return;
             }
             let callee = peel_parens(func);
-            // What a function value returns may hold what its captures hold.
             if let Expr::Identifier(id) = callee {
-                carried.live.push(id.name.clone());
+                carried.callees.push(id.name.clone());
             }
             if let Expr::FieldAccess { object, .. } = callee
                 && let Some(root) = TypeChecker::place_root_name(object)
@@ -378,6 +421,27 @@ pub(super) fn sliced_reference<'a>(checker: &TypeChecker, expr: &'a Expr) -> Opt
     let base = TypeChecker::slice_borrow_base(expr);
     let is_reference = matches!(checker.projection_type(base), Some(Type::Reference { .. }));
     (!std::ptr::eq(base, expr) && is_reference).then_some(base)
+}
+
+fn is_mutable_reference(checker: &TypeChecker, expr: &Expr) -> bool {
+    matches!(
+        checker.projection_type(expr),
+        Some(Type::Reference { mutable: true, .. })
+    )
+}
+
+/// Whether the direct borrow `expr` (`&place`, `place.slice(r)`) reaches its place through a
+/// reference, so that it points at what the reference does and not into the root binding.
+pub(super) fn borrows_through_reference(checker: &TypeChecker, expr: &Expr) -> bool {
+    match peel_parens(expr) {
+        Expr::Reference { operand, .. } => checker.reborrowed_base(operand).is_some(),
+        view => {
+            sliced_reference(checker, view).is_some()
+                || checker
+                    .reborrowed_base(TypeChecker::slice_borrow_base(view))
+                    .is_some()
+        }
+    }
 }
 
 pub(super) fn slice_receiver_of(expr: &Expr) -> Option<String> {

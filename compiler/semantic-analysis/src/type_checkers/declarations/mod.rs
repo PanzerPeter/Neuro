@@ -645,7 +645,7 @@ impl TypeChecker {
 /// The distinct nominal name of a monomorphized generic-struct instance,
 /// e.g. `Pair<i32, f64>`. This name is internal to the checker (it never reaches a
 /// backend), so it is chosen for readable diagnostics rather than symbol safety.
-pub(super) fn mangle_struct_instance(base: &str, args: &[Type]) -> String {
+pub(crate) fn mangle_struct_instance(base: &str, args: &[Type]) -> String {
     let parts: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     format!("{}<{}>", base, parts.join(", "))
 }

@@ -4,7 +4,6 @@
 //! One of the declaration-kind modules under `declarations`; each adds methods
 //! to the same `impl TypeChecker` block.
 
-use super::mangle_struct_instance;
 use crate::errors::TypeError;
 use crate::type_checkers::{EnumVariantInfo, TypeChecker, VariantForm};
 use crate::types::Type;
@@ -245,7 +244,7 @@ impl TypeChecker {
         // Resolving the template here is idempotent and breaks that cycle.
         self.resolve_enum_variants(&template);
 
-        let mangled = mangle_struct_instance(base, args);
+        let mangled = self.instance_name(base, args);
         if self.enum_defs.contains_key(&mangled) {
             let ty = Type::Enum(mangled);
             // A path naming the instance outside any registration is a use of it.

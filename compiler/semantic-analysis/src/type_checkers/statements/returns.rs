@@ -24,19 +24,6 @@ pub(crate) fn tail_expr(stmts: &[Stmt]) -> Option<&Expr> {
     }
 }
 
-/// The base place identifier a borrow points into, peeling parentheses, field
-/// access, and dereference (`&self.field` roots at `self`, `&(x)` at `x`). A
-/// non-place operand (literal, call) has no root and yields `None`.
-pub(super) fn root_place_name(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Identifier(ident) => Some(ident.name.clone()),
-        Expr::Paren(inner, _) => root_place_name(inner),
-        Expr::FieldAccess { object, .. } => root_place_name(object),
-        Expr::Deref { operand, .. } => root_place_name(operand),
-        _ => None,
-    }
-}
-
 impl TypeChecker {
     /// Whether `name` is a binding local to the current function: present in the
     /// symbol table but not in the set of places that outlive the call.
@@ -75,6 +62,11 @@ impl TypeChecker {
     /// value, whose captures may be one.
     pub(crate) fn may_hold_borrow(&self, ty: &Type) -> bool {
         self.type_holds_reference(ty) || self.holds_function_value(ty)
+    }
+
+    /// Whether `ty` is a borrow of a value that holds no borrow itself (`&i32`, not `&&i32`).
+    pub(crate) fn borrows_a_plain_value(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Reference { inner, .. } if self.carries_no_borrow(inner))
     }
 
     /// Whether a value of `ty` provably holds no borrow, so a call returning one ends the
@@ -277,13 +269,20 @@ impl TypeChecker {
         if matches!(expr, Expr::Call { .. })
             && let Some((place, _)) = borrow_target_of(expr)
         {
+            if let Some(base) = self.reborrowed_base(TypeChecker::slice_borrow_base(expr)) {
+                self.check_escaping_borrows(base, escape);
+                return;
+            }
             self.report_if_escapes(&place, expr.span(), escape);
             return;
         }
         match expr {
             Expr::Paren(inner, _) => self.check_escaping_borrows(inner, escape),
             Expr::Reference { operand, span, .. } => {
-                if let Some(name) = root_place_name(operand) {
+                // `&r.field` points where `r` points, so it leaves as `r` itself may.
+                if let Some(base) = self.reborrowed_base(operand) {
+                    self.check_escaping_borrows(base, escape);
+                } else if let Some(name) = TypeChecker::place_root_name(operand) {
                     self.report_if_escapes(&name, *span, escape);
                 }
             }
@@ -384,6 +383,19 @@ impl TypeChecker {
             } => {
                 if self.temporary_views.contains(span) {
                     self.record_error(TypeError::TemporaryBorrowEscapes { span: *span });
+                }
+                // What a function value returns may hold what its captures hold.
+                if let Expr::Identifier(callee) = func.as_ref() {
+                    let plain = matches!(escape, Escape::Return)
+                        && self
+                            .current_function_return_type
+                            .as_ref()
+                            .is_some_and(|ty| self.borrows_a_plain_value(ty));
+                    for place in self.symbols.call_result_places(&callee.name, plain, 0) {
+                        if self.report_if_escapes(&place, *span, escape) {
+                            break;
+                        }
+                    }
                 }
                 // A callee whose lifetimes name what its result keeps carries out only that.
                 let flow = self.callee_flow(func).cloned();

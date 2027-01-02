@@ -4,8 +4,20 @@
 use super::{
     BorrowProvenance, CLOSURE_PARAM_PREFIX, FN_PARAM_PREFIX, FRAME_SLOT_PREFIX,
     PARAM_ORIGIN_PREFIX, SELF_SINK, SymbolTable, TransientBorrow, closure_param_origin,
-    fn_param_origin,
+    fn_param_origin, is_frame_slot,
 };
+use crate::types::Type;
+
+impl BorrowProvenance {
+    /// Whether the borrow points at a binding of the scope at index `floor` or one nested
+    /// inside it. What a closure parameter borrows outlives the closure body.
+    fn points_from(&self, floor: usize) -> bool {
+        self.scope >= floor
+            && !self.through
+            && closure_param_origin(&self.place).is_none()
+            && fn_param_origin(&self.place).is_none()
+    }
+}
 
 impl SymbolTable {
     /// Total borrows currently active against the whole of `place` (persistent plus
@@ -111,6 +123,10 @@ impl SymbolTable {
             let counts = info.counts_at(path);
             let transient = counts.transient(exclusive);
             *transient = transient.saturating_sub(1);
+            // `r = &r.part` replaces `r`, so nothing is left to freeze.
+            if holder == place {
+                return;
+            }
             let persistent = counts.persistent(exclusive);
             *persistent = persistent.saturating_add(1);
         }
@@ -123,8 +139,37 @@ impl SymbolTable {
                 path: path.to_string(),
                 scope,
                 exclusive,
+                through: false,
             });
         }
+    }
+
+    /// [`attach_borrow_at`] of a part reached through the reference `place` holds
+    /// (`val holder = &place.a` with `place: &T`): `holder` points at what `place` points at,
+    /// so it takes the borrows `place` holds too.
+    ///
+    /// [`attach_borrow_at`]: SymbolTable::attach_borrow_at
+    pub(crate) fn attach_reborrow_at(
+        &mut self,
+        holder: &str,
+        place: &str,
+        path: &str,
+        exclusive: bool,
+    ) {
+        self.attach_borrow_at(holder, place, path, exclusive);
+        self.follow_reference(holder, place);
+    }
+
+    /// Mark the borrow of the reference binding `place` that `holder` just took as one that
+    /// goes through it, and give `holder` the borrows `place` holds.
+    fn follow_reference(&mut self, holder: &str, place: &str) {
+        if let Some(info) = self.lookup_mut(holder)
+            && let Some(last) = info.borrows.last_mut()
+            && last.place == place
+        {
+            last.through = true;
+        }
+        self.inherit_borrows(holder, place);
     }
 
     /// Record that `holder` points at the slot of `binding`, a reference parameter or
@@ -139,6 +184,7 @@ impl SymbolTable {
                 path: String::new(),
                 scope: 0,
                 exclusive: false,
+                through: false,
             });
         }
     }
@@ -154,6 +200,7 @@ impl SymbolTable {
                 path: String::new(),
                 scope: 0,
                 exclusive: false,
+                through: false,
             });
         }
     }
@@ -184,6 +231,7 @@ impl SymbolTable {
                 path: String::new(),
                 scope,
                 exclusive: false,
+                through: false,
             });
         }
     }
@@ -198,6 +246,7 @@ impl SymbolTable {
                 path: String::new(),
                 scope: 0,
                 exclusive: false,
+                through: false,
             });
         }
     }
@@ -280,6 +329,9 @@ impl SymbolTable {
         path: &str,
         exclusive: bool,
     ) {
+        if holder == place {
+            return;
+        }
         if let Some(info) = self.lookup_mut(place) {
             let count = info.counts_at(path).persistent(exclusive);
             *count = count.saturating_add(1);
@@ -293,17 +345,70 @@ impl SymbolTable {
                 path: path.to_string(),
                 scope,
                 exclusive,
+                through: false,
             });
         }
+        self.follow_reference(holder, place);
     }
 
     /// Make `holder` hold every borrow `source` holds. A copy of a reference, or a
     /// closure over one, keeps the borrowee frozen for as long as it lives, which may be
     /// longer than `source` does.
     pub(crate) fn inherit_borrows(&mut self, holder: &str, source: &str) {
-        let Some(held) = self.lookup(source).map(|info| info.borrows.clone()) else {
+        // `r = r.next()`: what `r` held before is the assignment's to give back.
+        if holder == source {
             return;
+        }
+        if let Some(held) = self.lookup(source).map(|info| info.borrows.clone()) {
+            self.hold_all(holder, held);
+        }
+    }
+
+    /// What the result of calling the function value `callee` may hold: the borrows its
+    /// captures took. When the result is a borrow of a value that holds none itself
+    /// (`plain`), a captured reference is followed to what it points at, since the result
+    /// cannot point at the slot of the reference.
+    pub(crate) fn call_result_borrows(&self, callee: &str, plain: bool) -> Vec<BorrowProvenance> {
+        let Some(info) = self.lookup(callee) else {
+            return Vec::new();
         };
+        let mut result = Vec::new();
+        for prov in &info.borrows {
+            if plain && is_frame_slot(&prov.place) {
+                continue;
+            }
+            let captured = self
+                .scopes
+                .get(prov.scope)
+                .and_then(|scope| scope.get(&prov.place))
+                .filter(|info| plain && matches!(info.ty, Type::Reference { .. }));
+            let mut held = prov.clone();
+            if let Some(reference) = captured {
+                held.through = true;
+                result.extend(reference.borrows.iter().cloned());
+            }
+            result.push(held);
+        }
+        result
+    }
+
+    /// [`Self::borrows_from_scope`] of a call of the function value `callee`.
+    pub(crate) fn call_result_places(
+        &self,
+        callee: &str,
+        plain: bool,
+        floor: usize,
+    ) -> Vec<String> {
+        self.call_result_borrows(callee, plain)
+            .into_iter()
+            .filter(|prov| prov.points_from(floor))
+            .map(|prov| prov.place)
+            .collect()
+    }
+
+    /// Make `holder` hold each of `held`, borrows another binding holds or `holder` itself
+    /// held until [`Self::release_borrow_of`] took them.
+    pub(crate) fn hold_all(&mut self, holder: &str, held: Vec<BorrowProvenance>) {
         if held.is_empty() || self.lookup(holder).is_none() {
             return;
         }
@@ -328,7 +433,13 @@ impl SymbolTable {
     /// into and reject it when one of them is itself function-local.
     pub(crate) fn borrowed_places(&self, holder: &str) -> Vec<String> {
         self.lookup(holder)
-            .map(|info| info.borrows.iter().map(|prov| prov.place.clone()).collect())
+            .map(|info| {
+                info.borrows
+                    .iter()
+                    .filter(|prov| !prov.through)
+                    .map(|prov| prov.place.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -339,12 +450,7 @@ impl SymbolTable {
             .map(|info| {
                 info.borrows
                     .iter()
-                    // What a closure parameter borrows outlives the closure body.
-                    .filter(|prov| {
-                        prov.scope >= floor
-                            && closure_param_origin(&prov.place).is_none()
-                            && fn_param_origin(&prov.place).is_none()
-                    })
+                    .filter(|prov| prov.points_from(floor))
                     .map(|prov| prov.place.clone())
                     .collect()
             })
@@ -380,7 +486,7 @@ impl SymbolTable {
                 info.borrows
                     .iter()
                     .skip(from)
-                    .filter(|prov| prov.scope > depth)
+                    .filter(|prov| prov.scope > depth && !prov.through)
                     .map(|prov| prov.place.clone())
                     .collect()
             })
@@ -389,8 +495,9 @@ impl SymbolTable {
 
     /// Release the persistent borrow held by `holder`, if any: used before a
     /// `mut` reference binding is reassigned, so its previous borrowee is freed
-    /// before the new borrow is checked. No-op when `holder` holds no borrow.
-    pub(crate) fn release_borrow_of(&mut self, holder: &str) {
+    /// before the new borrow is checked. Returns what it released, for a new value that
+    /// was made from the old one. No-op when `holder` holds no borrow.
+    pub(crate) fn release_borrow_of(&mut self, holder: &str) -> Vec<BorrowProvenance> {
         let held = self
             .lookup_mut(holder)
             .map(|info| std::mem::take(&mut info.borrows))
@@ -398,6 +505,7 @@ impl SymbolTable {
         for prov in &held {
             self.release_persistent(prov);
         }
+        held
     }
 
     pub(super) fn release_persistent(&mut self, prov: &BorrowProvenance) {
