@@ -246,13 +246,12 @@ impl<'ctx> CodegenContext<'ctx> {
         // an element of a `Vec`, the value may grow that `Vec` and free the buffer an address
         // taken earlier points into.
         let val = self.codegen_expr(value)?;
-        let Some(holder_slot) = self.held_place_ptr(object)? else {
+        let Some(ptr) = self.holder_place_ptr(object)? else {
             return Err(CodegenError::UnsupportedType(format!(
                 "the holder of field '{}' is not a place",
                 field_name
             )));
         };
-        let ptr = self.through_held_borrow(object, holder_slot)?;
         let llvm_struct_ty = self.get_struct_llvm_type(&struct_name)?;
         let idx = self.struct_field_index(&struct_name, field_name)?;
 
@@ -293,13 +292,12 @@ impl<'ctx> CodegenContext<'ctx> {
     ) -> CodegenResult<()> {
         // The value first, as for a field: the holder may sit in a `Vec` the value grows.
         let val = self.codegen_expr(value)?;
-        let Some(holder_slot) = self.held_place_ptr(object)? else {
+        let Some(base) = self.holder_place_ptr(object)? else {
             return Err(CodegenError::UnsupportedType(format!(
                 "the holder of tuple element {} is not a place",
                 index
             )));
         };
-        let base = self.through_held_borrow(object, holder_slot)?;
         let tuple_llvm = self.get_any_llvm_type(&Type::from_hir(object.ty.referent()))?;
         if !tuple_llvm.is_struct_type() {
             return Err(CodegenError::InternalError(format!(
@@ -434,10 +432,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 else {
                     return Ok(None);
                 };
-                let Some(parent_slot) = self.held_place_ptr(object)? else {
+                let Some(parent_ptr) = self.holder_place_ptr(object)? else {
                     return Ok(None);
                 };
-                let parent_ptr = self.through_held_borrow(object, parent_slot)?;
                 let parent_llvm = self.get_struct_llvm_type(&parent_name)?;
                 let idx = self.struct_field_index(&parent_name, field)?;
                 let field_ptr = self.builder.build_struct_gep(
@@ -482,10 +479,9 @@ impl<'ctx> CodegenContext<'ctx> {
             // A tuple element, reached the same way a struct field is: a tuple lowers
             // to an anonymous LLVM struct, so the position IS the field index.
             HirExprKind::TupleIndex { object, index } => {
-                let Some(holder_slot) = self.held_place_ptr(object)? else {
+                let Some(base) = self.holder_place_ptr(object)? else {
                     return Ok(None);
                 };
-                let base = self.through_held_borrow(object, holder_slot)?;
                 let tuple_llvm = self.get_any_llvm_type(&Type::from_hir(object.ty.referent()))?;
                 if !tuple_llvm.is_struct_type() {
                     return Ok(None);
@@ -500,12 +496,7 @@ impl<'ctx> CodegenContext<'ctx> {
             }
 
             // A newtype is its inner value, so `.0` names the newtype's own storage.
-            HirExprKind::NewtypeAccess { object } => {
-                let Some(slot) = self.held_place_ptr(object)? else {
-                    return Ok(None);
-                };
-                Ok(Some(self.through_held_borrow(object, slot)?))
-            }
+            HirExprKind::NewtypeAccess { object } => self.holder_place_ptr(object),
 
             HirExprKind::Deref { operand } => {
                 let slot = self.codegen_expr(operand)?.into_pointer_value();
@@ -525,6 +516,34 @@ impl<'ctx> CodegenContext<'ctx> {
 
             _ => Ok(None),
         }
+    }
+
+    /// The storage of the value a part of `object` is read from or written to: `object`'s own
+    /// place, or what it points at when it is a borrow. A borrow an expression computes
+    /// (`view(&d).items`) is that address itself. Copying the part out instead would give it
+    /// a second owner.
+    fn holder_place_ptr(&mut self, object: &HirExpr) -> CodegenResult<Option<PointerValue<'ctx>>> {
+        let names_place = matches!(
+            object.kind,
+            HirExprKind::Variable(_)
+                | HirExprKind::FieldAccess { .. }
+                | HirExprKind::TupleIndex { .. }
+                | HirExprKind::NewtypeAccess { .. }
+                | HirExprKind::Index { .. }
+                | HirExprKind::Deref { .. }
+        );
+        if !names_place && matches!(object.ty, HirType::Reference { .. }) {
+            let ty = Type::from_hir(&object.ty);
+            // A fat borrow (`&string`, `&[T]`) is the value, with no storage to name.
+            if !self.type_mapper.map_type(&ty)?.is_pointer_type() {
+                return Ok(None);
+            }
+            return Ok(Some(self.codegen_expr(object)?.into_pointer_value()));
+        }
+        let Some(slot) = self.held_place_ptr(object)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.through_held_borrow(object, slot)?))
     }
 
     /// Get the storage pointer and LLVM struct type for a struct or enum object expression.

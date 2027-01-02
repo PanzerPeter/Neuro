@@ -5,6 +5,38 @@ Open defects only, newest first. Every confirmed bug that is not yet fixed has a
 `CHANGELOG.md`, in the affected slice's `CONTEXT.md`, and in its regression test. IDs are
 never reused, so numbering stays stable as entries are removed.
 
+## BUG-195: a borrow of a type named like a type parameter does not fit an `Option`
+
+- **Status**: open, confirmed
+- **Area**: `semantic-analysis` (`type_checkers/generics`, enum construction)
+- **Severity**: minor. A well-typed program is refused, and the message names one type twice
+
+**Minimal repro**
+
+```neuro
+struct T { n: i32 }
+
+func read(p: &T) -> i32 {
+    match Option::Some(p) {
+        Option::Some(v) => v.n,
+        Option::None => 0
+    }
+}
+
+func main() -> i32 {
+    val t = T { n: 3 }
+    read(&t)
+}
+```
+
+Expected: exit code 3. Observed: `type mismatch: expected &T, found &T`. A struct named `V` fails the same
+way, and one named `Pt` or `E` compiles. Passing the value instead of a borrow compiles too.
+
+**Workaround**: give the type a longer name.
+
+**Fix sketch**: root cause not yet confirmed. The name probably resolves to a type parameter of a
+prelude declaration in one of the two types compared. Resolve it in the scope it was written in.
+
 ## BUG-194: a part of a `&mut` borrow can be lent while the whole is
 
 - **Status**: open, confirmed
@@ -127,57 +159,6 @@ runtime raises lacks one too.
 **Fix sketch**: hand the rendered location to the allocators as a pointer and a length, as a
 `@track_caller` function receives its own. The helpers that grow a collection need the same two
 arguments. Check on the benchmarks that the two extra arguments cost nothing once inlined.
-
-## BUG-181: a bare `self` outside a call argument is typed as the value
-
-- **Status**: open, confirmed
-- **Area**: `semantic-analysis` (`type_checkers/declarations/impls.rs`, `enter_method_body`)
-- **Severity**: critical. A program that type-checks frees a value twice
-
-**Minimal repro**
-
-```neuro
-struct V { n: i32 }
-
-impl V {
-    func me(&self) -> &V { self }
-}
-
-func main() -> i32 {
-    val v = V { n: 3 }
-    v.me().n
-}
-```
-
-Expected: exit code 3, since `&self` is `self: &Self`. Observed: `return type mismatch: expected
-&V, found V`. A binding (`val r: &V = self`) and a struct field (`H { r: self }`) are refused the
-same way. Only an argument that a reference parameter takes is read as the borrow.
-
-A binding with no annotation compiles, and owns what it only borrowed. Expected: exit code 1. Observed:
-`free(): double free detected`, since `count` drops the list it was lent.
-
-```neuro
-struct D { v: Vec<f64> }
-
-impl D {
-    func count(&self) -> u64 {
-        val d = self
-        d.v.len()
-    }
-}
-
-func main() -> i32 {
-    mut v: Vec<f64> = Vec::new()
-    v.push(4.0)
-    val d = D { v: v }
-    d.count() as i32
-}
-```
-
-**Workaround**: write `&self`.
-
-**Fix sketch**: type `self` as the reference in a borrowing method's body, or reborrow it wherever
-a reference is expected, with the holder walk counting each such borrow.
 
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 

@@ -525,16 +525,17 @@ impl Lowerer {
     }
 }
 
-/// A bare `self` that a reference parameter takes, `mutable` as the parameter is, written
-/// as the reborrow the checker reads it as; any other argument unchanged. The checker
-/// refuses one in a method that consumes its receiver, so `self` here is a borrow.
+/// The bare `self` of a borrowing method that a reference parameter takes, borrowed
+/// `mutable` as the parameter is, which is how the checker reads it; any other argument
+/// unchanged. Only the borrow the parser adds to a bare `self` spans no more than its operand.
 fn borrow_self_arg(arg: &Expr, mutable: Option<bool>) -> Cow<'_, Expr> {
     match (arg, mutable) {
-        (Expr::Identifier(ident), Some(mutable)) if ident.name == "self" => {
+        (Expr::Paren(inner, _), Some(_)) => borrow_self_arg(inner, mutable),
+        (Expr::Reference { operand, span, .. }, Some(mutable)) if *span == operand.span() => {
             Cow::Owned(Expr::Reference {
-                operand: Box::new(arg.clone()),
+                operand: operand.clone(),
                 mutable,
-                span: arg.span(),
+                span: *span,
             })
         }
         _ => Cow::Borrowed(arg),

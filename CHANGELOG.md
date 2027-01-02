@@ -13,6 +13,26 @@ means.
 
 ---
 
+## [6.17.1] - 2027-01-02
+
+### Changed
+
+- In a `&self` or `&mut self` method, `self` no longer stands in for the value where one is expected. `take(self)`,
+  `val p: P = self` and `self == other` with an owned `other` compiled before, and are now type errors, as they are
+  for any other reference. Write `*self` to copy a `Copy` receiver, and compare against a borrow.
+
+### Fixed
+
+- `self` in a `&self` or `&mut self` method is the borrow the receiver is declared as, wherever it is written: returned,
+  bound, stored in a struct, a tuple or an array, or passed to a generic function. Returning it was a type error, and
+  `val d = self` freed the receiver twice when it owned memory (BUG-181).
+- Moving an owning value out of a borrow that no variable holds is refused: `*&d`, `*view(&d)`, `view(&d).items`.
+  The value was freed twice.
+- Reading a field of a borrow that a call returned, such as `view(&d).items.len()`, no longer frees the field.
+- A store into a field of a returned `&mut` compiles: `pick(&mut d).n = 4`.
+
+---
+
 ## [6.17.0] - 2027-01-02
 
 ### Changed

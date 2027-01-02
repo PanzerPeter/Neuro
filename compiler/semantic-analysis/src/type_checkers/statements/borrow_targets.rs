@@ -167,8 +167,9 @@ pub(super) fn tail_borrow_targets<'a>(
         tail_borrow_targets(checker, reference, blocks, followed, carried);
         return;
     }
-    if let Some(target) = borrow_target_of(expr) {
-        carried.places.push(target);
+    if let Some((place, exclusive)) = borrow_target_of(expr) {
+        let narrowed = checker.self_reborrows.get(&expr.span()).copied();
+        carried.places.push((place, narrowed.unwrap_or(exclusive)));
         return;
     }
     match expr {
@@ -264,10 +265,7 @@ pub(super) fn tail_borrow_targets<'a>(
                 carried.live.push(root);
             }
         }
-        Expr::Identifier(id) => match checker.self_reborrows.get(&id.span) {
-            Some(exclusive) => carried.places.push((id.name.clone(), *exclusive)),
-            None => follow_binding(checker, &id.name, blocks, followed, carried),
-        },
+        Expr::Identifier(id) => follow_binding(checker, &id.name, blocks, followed, carried),
         // A loop yields what its `break`s carry, which were resolved as each was checked.
         Expr::Loop { span, .. } => carried.loops.push(*span),
         // A value read out of a borrow holds what the borrowee holds.

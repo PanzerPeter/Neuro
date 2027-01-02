@@ -10,6 +10,7 @@ use crate::precedence::Precedence;
 
 use super::Parser;
 use super::expr_index::IndexArguments;
+use super::expr_prefix::receiver_place;
 use super::expressions::finish_call;
 
 /// `stage` applied to `value`: the call a pipeline stage or a composition stage stands
@@ -155,6 +156,10 @@ impl Parser {
         let token = self.peek().ok_or_else(|| ParseError::UnexpectedEof {
             expected: "operator or '('".to_string(),
         })?;
+        let left = match &token.kind {
+            TokenKind::Dot | TokenKind::LeftBracket | TokenKind::LeftParen => receiver_place(left),
+            _ => left,
+        };
 
         match &token.kind {
             TokenKind::LeftParen => {

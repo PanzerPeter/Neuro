@@ -9,6 +9,7 @@ use crate::errors::{ParseError, ParseResult};
 use ast_types::{ImplDef, TraitDef, TraitMethod};
 
 use super::Parser;
+use super::item_functions::receiver_borrow;
 use super::items::desugar_impl_trait_params;
 use super::size_params::rekind_size_params;
 
@@ -256,10 +257,13 @@ impl Parser {
         let default_body = if matches!(self.peek_next_nonnewline_kind(), Some(TokenKind::LeftBrace))
         {
             self.skip_newlines();
-            Some(match return_type {
+            self.self_borrow = receiver_borrow(&self_param);
+            let body = match return_type {
                 None => self.parse_unit_block()?,
                 Some(_) => self.parse_block()?,
-            })
+            };
+            self.self_borrow = None;
+            Some(body)
         } else {
             None
         };

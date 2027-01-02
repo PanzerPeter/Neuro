@@ -214,6 +214,7 @@ impl TypeChecker {
         match obj_ty.referent() {
             Type::Tuple(elements) => {
                 if let Some(el) = elements.get(index) {
+                    self.note_temporary_borrow_part(object, &obj_ty, el, *span);
                     Some(el.clone())
                 } else {
                     self.record_error(TypeError::TupleIndexOutOfBounds {
@@ -228,11 +229,12 @@ impl TypeChecker {
             // has exactly one field, so any index other than 0 is out of range.
             Type::Newtype(nt_name) => {
                 if index == 0 {
-                    Some(
-                        self.lookup_newtype_inner(nt_name)
-                            .cloned()
-                            .unwrap_or(Type::Unknown),
-                    )
+                    let inner = self
+                        .lookup_newtype_inner(nt_name)
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    self.note_temporary_borrow_part(object, &obj_ty, &inner, *span);
+                    Some(inner)
                 } else {
                     self.record_error(TypeError::TupleIndexOutOfBounds {
                         index,

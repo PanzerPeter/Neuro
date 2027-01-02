@@ -12,6 +12,7 @@ use crate::precedence::Precedence;
 use ast_types::{Expr, MatchArm, Pattern, Stmt};
 
 use super::Parser;
+use super::expr_prefix::receiver_place;
 
 /// A parsed `if` chain, before it is placed as a statement or an expression.
 pub(super) struct IfChain {
@@ -238,7 +239,7 @@ impl Parser {
         self.skip_newlines();
         self.consume(TokenKind::Equal, missing_equal)?;
         self.skip_newlines();
-        let scrutinee = self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?;
+        let scrutinee = receiver_place(self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?);
         Ok((pattern, scrutinee))
     }
 

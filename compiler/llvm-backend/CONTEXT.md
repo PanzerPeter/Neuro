@@ -178,7 +178,8 @@ it. There is no NUL contract: interior NULs are content. Constants go through `t
 - `value_self` names methods whose receiver is by value: a newtype over a tensor makes that value a
   pointer, so the LLVM type cannot tell.
 - `held_place_ptr` finds a receiver's storage. A holder that is itself a borrow is loaded once first
-  (`through_held_borrow`).
+  (`through_held_borrow`), and a borrow an expression computes (`view(&d).items`) is the address itself
+  (`holder_place_ptr`). Such a part is never fresh (`is_fresh_value`): the borrowee still owns it.
 - A builtin method's result type comes from the HIR callee, since only the frontend can name an
   `Option<T>` instance.
 

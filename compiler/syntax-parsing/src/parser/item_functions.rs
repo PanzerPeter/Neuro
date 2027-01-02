@@ -503,10 +503,12 @@ impl Parser {
             params.iter().map(|p| &p.ty).chain(return_type.as_ref()),
             &mut generics,
         );
+        self.self_borrow = receiver_borrow(&self_param);
         let body = match return_type {
             None => self.parse_unit_block()?,
             Some(_) => self.parse_block()?,
         };
+        self.self_borrow = None;
         self.lifetime_scope.truncate(lifetime_mark);
 
         let end_span = self.previous_span(start.span);
@@ -563,5 +565,14 @@ impl Parser {
             }
             _ => Ok(None),
         }
+    }
+}
+
+/// Whether a method borrows its receiver, and if so whether exclusively.
+pub(super) fn receiver_borrow(self_param: &Option<SelfParam>) -> Option<bool> {
+    match self_param {
+        Some(SelfParam::Ref) => Some(false),
+        Some(SelfParam::RefMut) => Some(true),
+        Some(SelfParam::Owned) | None => None,
     }
 }

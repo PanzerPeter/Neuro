@@ -880,3 +880,144 @@ impl V {
         assert_check_error("forwarded_self_refused.nr", &source, expected);
     }
 }
+
+#[test]
+fn regression_bug_181_a_bare_self_is_the_borrow_everywhere() {
+    let source = r#"
+struct D { v: Vec<f64>, n: i32 }
+struct H<'a> { r: &'a D }
+trait Sized2 {
+    func width(&self) -> i32
+    func same(&self) -> &Self { self }
+}
+impl Sized2 for D { func width(&self) -> i32 { self.n } }
+func ident<T>(t: T) -> T { t }
+func look(d: &D) -> i32 { d.n }
+
+impl D {
+    func tail(&self) -> &D { self }
+    func early(&self) -> &D { return self }
+    func grouped(&self) -> &D { (self) }
+    func branch(&self) -> &D { if self.n > 1 { self } else { self } }
+    func arm(&self) -> &D {
+        match self.n {
+            1 => self,
+            _ => { self }
+        }
+    }
+    func bound(&self) -> i32 {
+        val a = self
+        val b: &D = self
+        a.v.len() as i32 + b.n
+    }
+    func held(&self) -> i32 {
+        val h = H { r: self }
+        val t = (self, 1)
+        val l = [self, self]
+        h.r.n + t.0.n + l[1].n
+    }
+    func passed(&self) -> i32 {
+        val f = |k: i32| {
+            val s = self
+            s.n + k
+        }
+        val some = match Option::Some(self) {
+            Option::Some(d) => d.n,
+            Option::None => 0
+        }
+        ident(self).n + f(0) + some + look((self))
+    }
+    func copied(&self) -> i32 { (*self).n + "{self.n}".len() as i32 }
+    func walked(&self) -> i32 {
+        mut t = 0
+        for _ in 0..2 {
+            val s = self
+            t += s.n
+        }
+        t
+    }
+    func again(&mut self) -> &mut D { self }
+    func write(&mut self) {
+        val w = self
+        w.n = w.n + 1
+        w.v.push(1.0)
+    }
+}
+
+struct W<I> { inner: I }
+impl<I> W<I> {
+    func me(&self) -> &W<I> { self }
+}
+
+@derive(Copy, Clone, PartialEq)
+struct P { x: i32 }
+impl P {
+    func twice(&self) -> i32 {
+        mut p = *self
+        p.x = p.x * 2
+        p.x
+    }
+    func reset(&mut self) {
+        *self = P { x: self.x + 1 }
+        self = P { x: self.x + 1 }
+    }
+    func is(&self, other: &P) -> bool { self == other }
+}
+
+func main() -> i32 {
+    mut total = 0
+    for _ in 0..2 {
+        mut v: Vec<f64> = Vec::new()
+        v.push(4.0)
+        mut d = D { v: v, n: 3 }
+        total += d.tail().n + d.early().n + d.grouped().n + d.branch().n + d.arm().n
+        total += d.bound() + d.held() + d.passed() + d.copied() + d.walked() + d.same().n
+        d.again().n = 4
+        d.write()
+        total += d.n + d.v.len() as i32
+        total += W { inner: 2 }.me().inner
+        mut p = P { x: 3 }
+        p.reset()
+        total += p.twice()
+        total += if p.is(&P { x: 5 }) { 1 } else { 0 }
+    }
+    total
+}
+"#;
+    let test = CompileTest::new();
+    // Each pass: 15 + (4 + 9 + 12 + 4 + 6 + 3) + (5 + 2) + 2 + 10 + 1 = 73.
+    assert_eq!(test.run_leak_checked("bare_self.nr", source), 146);
+}
+
+#[test]
+fn regression_bug_181_a_bare_self_is_not_the_value() {
+    let prelude = "struct D { v: Vec<f64> }
+struct H<'a> { r: &'a mut D }
+func own(d: D) -> u64 { d.v.len() }
+";
+    let borrowed = "cannot move out of 'self'";
+    for (method, expected) in [
+        ("func go(&self) -> D { self }", "expected D, found &D"),
+        (
+            "func go(&self) -> u64 { own(self) }",
+            "expected D, found &D",
+        ),
+        ("func go(&self) -> D { *self }", borrowed),
+        ("func go(&self) -> u64 { own(*self) }", borrowed),
+        (
+            "func go(&mut self) -> u64 { val e = *self\n e.v.len() }",
+            borrowed,
+        ),
+        (
+            "func go(&mut self) -> u64 { val r = self\n val n = self.v.len()\n r.v.push(1.0)\n n }",
+            "cannot use 'self' while it is mutably borrowed",
+        ),
+        (
+            "func go(&mut self) -> u64 { val h = H { r: self }\n self.v.push(1.0)\n h.r.v.len() }",
+            "mutably borrow",
+        ),
+    ] {
+        let source = format!("{prelude}impl D {{\n    {method}\n}}\nfunc main() -> i32 {{ 0 }}\n");
+        assert_check_error("bare_self_refused.nr", &source, expected);
+    }
+}

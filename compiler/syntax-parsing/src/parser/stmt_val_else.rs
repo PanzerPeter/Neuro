@@ -8,6 +8,7 @@ use crate::precedence::Precedence;
 use ast_types::Stmt;
 
 use super::Parser;
+use super::expr_prefix::receiver_place;
 
 impl Parser {
     /// Whether the statement starting at the current `val` keyword is a `val-else`.
@@ -54,7 +55,7 @@ impl Parser {
 
         // The scrutinee ends at `else`, which is a keyword and never an operator, so
         // it parses at the lowest precedence without a struct-literal guard.
-        let value = self.parse_expr(Precedence::Lowest)?;
+        let value = receiver_place(self.parse_expr(Precedence::Lowest)?);
 
         self.skip_newlines();
         self.consume(TokenKind::Else, "'else' after a `val-else` scrutinee")?;

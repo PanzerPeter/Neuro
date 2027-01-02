@@ -5,7 +5,9 @@
 //! than layout ones: the aggregate moves when it holds a move-tracked value, a sub-place
 //! gives up one element at a time, and reading the aggregate as a whole afterwards is a
 //! use of a partially moved value.
-use crate::compile_harness::{CompileTest, exit_code, stdout_of, stdout_text};
+use crate::compile_harness::{
+    CompileTest, assert_check_error, assert_exit, exit_code, stdout_of, stdout_text,
+};
 
 #[test]
 fn an_array_of_strings_round_trips_through_codegen() {
@@ -1155,5 +1157,113 @@ func main() -> i32 {
     assert_eq!(
         test.run_leak_checked("unbound_parts.nr", source),
         2 + 3 + 4 + 6 + 8 + 10
+    );
+}
+
+#[test]
+fn regression_an_owner_does_not_move_out_of_a_temporary_borrow() {
+    for body in [
+        "val e = *&d\n    e.v.len()",
+        "val e = *id(&d)\n    e.v.len()",
+        "val e = *d.me()\n    e.v.len()",
+        "own(*id(&d))",
+        "val e = id(&d).v\n    e.len()",
+        "val e = (*id(&d)).v\n    e.len()",
+        "val e = (&d).v\n    e.len()",
+        "val e = *(if true { &d } else { &d })\n    e.v.len()",
+        "val e = *{ &d }\n    e.v.len()",
+        "val e = pair(&t).0\n    e.len()",
+        "val e = boxed(&b).0\n    e.len()",
+        "val e = row(&a)[0]\n    e.len()",
+    ] {
+        let source = format!(
+            "struct D {{ v: Vec<f64> }}
+impl D {{ func me(&self) -> &D {{ self }} }}
+newtype B = Vec<f64>
+func id(d: &D) -> &D {{ d }}
+func own(d: D) -> u64 {{ d.v.len() }}
+func pair(t: &(Vec<f64>, i32)) -> &(Vec<f64>, i32) {{ t }}
+func boxed(b: &B) -> &B {{ b }}
+func row(a: &[Vec<f64>; 1]) -> &[Vec<f64>; 1] {{ a }}
+func go(d: D, t: (Vec<f64>, i32), b: B, a: [Vec<f64>; 1]) -> u64 {{
+    {body}
+}}
+func main() -> i32 {{ 0 }}
+"
+        );
+        assert_check_error("temporary_borrow_move.nr", &source, "cannot move out of");
+    }
+}
+
+#[test]
+fn a_copy_and_a_clone_read_through_a_temporary_borrow() {
+    let source = r#"
+struct D { v: Vec<f64>, name: string, n: i32 }
+func id(d: &D) -> &D { d }
+func num(n: &i32) -> &i32 { n }
+func main() -> i32 {
+    mut v: Vec<f64> = Vec::new()
+    v.push(4.0)
+    val d = D { v: v, name: "ab".clone(), n: 3 }
+    val c = id(&d).name.clone()
+    val k = *num(&d.n)
+    c.len() as i32 + k + id(&d).n + id(&d).v.len() as i32
+}
+"#;
+    assert_exit("temporary_borrow_read.nr", source, 9);
+}
+
+#[test]
+fn regression_a_part_read_through_a_computed_borrow_stays_the_borrowees() {
+    let source = r#"
+struct D { v: Vec<f64>, name: string, n: i32 }
+struct O { d: D, t: (string, Vec<f64>) }
+newtype B = Vec<f64>
+impl D { func me(&self) -> &D { self }
+    func me2(&mut self) -> &mut D { self } }
+impl O { func me(&self) -> &O { self } }
+func id(d: &D) -> &D { d }
+func t(d: &(string, i32)) -> &(string, i32) { d }
+func b(d: &B) -> &B { d }
+func ar(d: &[string; 2]) -> &[string; 2] { d }
+func look(s: &string) -> i32 { s.len() as i32 }
+func mk() -> D { D { v: Vec::new(), name: "abc".clone(), n: 1 } }
+func main() -> i32 {
+    mut total = 0
+    for i in 0..3 {
+        mut v: Vec<f64> = Vec::new()
+        v.push(4.0)
+        mut d = D { v: v, name: "ab".clone(), n: 3 }
+        total += id(&d).v.len() as i32 + id(&d).name.len() as i32 + id(&d).v[0] as i32
+        total += d.me().v.len() as i32 + d.me().me().name.len() as i32
+        { val m = d.me2()
+        m.v.push(2.0) }
+        d.me2().n = 5
+        d.me2().name = "cd".clone()
+        total += d.v.len() as i32
+        val p = ("xy".clone(), 1)
+        total += t(&p).0.len() as i32
+        mut w: Vec<f64> = Vec::new()
+        w.push(1.0)
+        val q = B(w)
+        total += b(&q).0.len() as i32
+        val a = ["p".clone(), "q".clone()]
+        total += ar(&a)[1].len() as i32 + look(&"z".clone())
+        val c = d.me().name.clone()
+        total += c.len() as i32 + "{d.me().name}".len() as i32
+        total += if d.me().name == "cd" { 1 } else { 0 }
+        mut x: Vec<f64> = Vec::new()
+        val o = O { d: d, t: ("k".clone(), x) }
+        total += o.me().d.v.len() as i32 + o.me().t.0.len() as i32 + o.me().d.name.len() as i32
+        total += mk().name.len() as i32 + mk().v.len() as i32
+    }
+    total
+}
+"#;
+    let test = CompileTest::new();
+    // Each pass: 7 + 3 + 2 + 2 + 1 + 2 + 4 + 1 + 5 + 3 = 30.
+    assert_eq!(
+        test.run_leak_checked("computed_borrow_parts.nr", source),
+        90
     );
 }

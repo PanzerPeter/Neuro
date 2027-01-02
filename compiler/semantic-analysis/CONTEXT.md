@@ -82,8 +82,12 @@ The full ordering is in `docs/compiler/components/semantic-analysis.md`. What br
   loop body is restored, but a binding still moved at its end is `MovedInLoopBody`.
 - A store refills the place (`clear_moved_within`).
 - Nothing moves out of a borrow, out of a type with its own `Drop` (its destructor reads every field),
-  or out of a collection slot. `self` is typed as the struct in every method, so `self_is_owned` carries
-  whether it may be moved from.
+  or out of a collection slot. The name `self` is typed as the struct in every method, so
+  `self_is_owned` carries whether it may be moved from. Written as a value in a borrowing method, it
+  arrives from the parser as `&self`.
+- A part reached through a borrow no binding holds (`*view(&d)`, `view(&d).items`) has no root for
+  `place_origin` to find. Typing it records it in `slot_reads`, so **a new projection form must call
+  `note_temporary_borrow_part`** or the move goes unseen and the value is freed twice.
 
 ### Borrows
 Borrowing is **lexical, not NLL**: a binding that holds a borrow freezes its borrowee for its whole scope.

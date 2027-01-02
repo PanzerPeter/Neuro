@@ -5,7 +5,7 @@ use crate::errors::TypeError;
 use crate::symbol_table::param_origin;
 use crate::type_checkers::dynamic_names::{DynamicBindings, bind_dynamic_names};
 use crate::type_checkers::expressions::TypeChecker;
-use crate::type_checkers::statements::{borrow_target_of, temporary_borrow_position};
+use crate::type_checkers::statements::{borrow_target_of, peel_parens, temporary_borrow_position};
 use crate::types::Type;
 use ast_types::Expr;
 use shared_types::Span;
@@ -81,28 +81,30 @@ impl TypeChecker {
         }
     }
 
-    /// `args` with each bare `self` a reference parameter takes written as the reborrow it
-    /// is: in a method that borrows its receiver, `self` is `self: &Self`. Lowering writes
-    /// the same borrow.
+    /// `args` with each bare `self` a reference parameter takes borrowed as that parameter
+    /// borrows: in a `&mut self` method the parser reads `self` as `&mut self`, and a `&T`
+    /// parameter needs only a shared reborrow. Lowering writes the same borrow.
     pub(super) fn borrow_self_args<'a>(
         &mut self,
         args: &'a [ast_types::Expr],
         params: &[Type],
     ) -> Cow<'a, [ast_types::Expr]> {
         let mut args = Cow::Borrowed(args);
-        if self.self_is_owned {
-            return args;
-        }
         for (i, param) in params.iter().enumerate().take(args.len()) {
             if let Type::Reference { mutable, .. } = param
-                && matches!(&args[i], Expr::Identifier(ident) if ident.name == "self")
+                && let Expr::Reference {
+                    operand,
+                    mutable: written,
+                    span,
+                } = peel_parens(&args[i])
+                && *span == operand.span()
+                && written != mutable
             {
-                let arg = &mut args.to_mut()[i];
-                self.self_reborrows.insert(arg.span(), *mutable);
-                *arg = Expr::Reference {
-                    span: arg.span(),
-                    operand: Box::new(arg.clone()),
+                self.self_reborrows.insert(*span, *mutable);
+                args.to_mut()[i] = Expr::Reference {
+                    operand: operand.clone(),
                     mutable: *mutable,
+                    span: *span,
                 };
             }
         }

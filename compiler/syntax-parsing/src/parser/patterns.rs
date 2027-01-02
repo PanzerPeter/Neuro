@@ -8,6 +8,7 @@ use crate::precedence::Precedence;
 use ast_types::{ArrayPatternRest, EnumPatternPayload, Expr, FieldPattern, MatchArm, Pattern};
 
 use super::Parser;
+use super::expr_prefix::receiver_place;
 use super::statements::stmt_span;
 use super::types::SELF_TYPE_NAME;
 
@@ -17,7 +18,7 @@ impl Parser {
     /// suppressed so `match x { ... }` reads `x` as the scrutinee, not `x { ... }`.
     pub(super) fn parse_match_expr(&mut self, start_span: Span) -> ParseResult<Expr> {
         self.skip_newlines();
-        let scrutinee = self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?;
+        let scrutinee = receiver_place(self.guarded_header(|p| p.parse_expr(Precedence::Lowest))?);
         self.skip_newlines();
 
         self.consume(TokenKind::LeftBrace, "'{' to open match body")?;

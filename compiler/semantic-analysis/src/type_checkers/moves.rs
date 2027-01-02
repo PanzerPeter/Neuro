@@ -44,6 +44,25 @@ use crate::symbol_table::MoveState;
 /// can wear the name.
 const SELF_RECEIVER: &str = "self";
 
+/// The binding a place is rooted in, looking through a borrow written in the place itself:
+/// `d` for `*&d`, and `self` for `*self`, which the parser reads as `*&self`.
+fn borrowee_name(place: &Expr) -> Option<String> {
+    match place {
+        Expr::Identifier(ident) => Some(ident.name.clone()),
+        Expr::Paren(object, _)
+        | Expr::Deref {
+            operand: object, ..
+        }
+        | Expr::Reference {
+            operand: object, ..
+        }
+        | Expr::FieldAccess { object, .. }
+        | Expr::TupleIndex { object, .. }
+        | Expr::Index { object, .. } => borrowee_name(object),
+        _ => None,
+    }
+}
+
 impl TypeChecker {
     /// Record the move that occurs when `expr` appears in a consuming position.
     ///
@@ -106,7 +125,7 @@ impl TypeChecker {
         if let Some((slot_ty, behind_borrow)) = self.slot_place_type(place)
             && self.is_type_move_tracked(&slot_ty)
         {
-            let name = Self::place_root_name(place).unwrap_or_else(|| "value".to_string());
+            let name = borrowee_name(place).unwrap_or_else(|| "value".to_string());
             self.record_error(match behind_borrow {
                 true => TypeError::CannotMoveOutOfBorrow {
                     name,
@@ -311,24 +330,39 @@ impl TypeChecker {
         }
     }
 
-    /// The type of `place` when it is a `Vec` or slice element, or a field or tuple
-    /// element of one, with whether the element sits behind a borrow (a slice). `None`
-    /// for every other place, a temporary collection's element included only when its
-    /// index was checked, which every index expression is before it is moved.
+    /// Record the part of type `part_ty` at `span`, reached through `object`, when `object`
+    /// is a borrow no binding holds (`*view(&d)`, `(&d).items`). [`Self::place_origin`]
+    /// cannot see that one, and the part belongs to the borrowee all the same.
+    pub(crate) fn note_temporary_borrow_part(
+        &mut self,
+        object: &Expr,
+        object_ty: &Type,
+        part_ty: &Type,
+        span: Span,
+    ) {
+        if matches!(object_ty, Type::Reference { .. }) && self.place_origin(object).is_none() {
+            self.slot_reads.insert(span, (part_ty.clone(), true));
+        }
+    }
+
+    /// The type of `place` when it is a `Vec` or slice element, or what a temporary borrow
+    /// reaches, or a field or element of one, with whether it sits behind a borrow. `None`
+    /// for every other place. The expression was checked before it is moved, which is what
+    /// recorded it.
     fn slot_place_type(&self, place: &Expr) -> Option<(Type, bool)> {
+        if let Some(slot) = self.slot_reads.get(&place.span()) {
+            return Some(slot.clone());
+        }
         match place {
             Expr::Paren(inner, _) => self.slot_place_type(inner),
-            Expr::Index { object, span, .. } => match self.slot_reads.get(span) {
-                Some(slot) => Some(slot.clone()),
-                // An array inside a slot is part of the slot.
-                None => {
-                    let (object_ty, behind_borrow) = self.slot_place_type(object)?;
-                    match object_ty.referent() {
-                        Type::Array { element, .. } => Some(((**element).clone(), behind_borrow)),
-                        _ => None,
-                    }
+            // An array inside a slot is part of the slot.
+            Expr::Index { object, .. } => {
+                let (object_ty, behind_borrow) = self.slot_place_type(object)?;
+                match object_ty.referent() {
+                    Type::Array { element, .. } => Some(((**element).clone(), behind_borrow)),
+                    _ => None,
                 }
-            },
+            }
             Expr::FieldAccess { object, field, .. } => {
                 let (object_ty, behind_borrow) = self.slot_place_type(object)?;
                 let Type::Struct(name) = object_ty.referent() else {

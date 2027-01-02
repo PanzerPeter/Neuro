@@ -17,7 +17,11 @@ use super::Parser;
 /// coordinates *before* parsing, so every node inside a hole, and every
 /// diagnostic later attached to one, points at the real column of the real file
 /// rather than at an offset inside a detached snippet.
-pub(super) fn parse_interp_string(chunks: &[InterpChunk], span: Span) -> ParseResult<Expr> {
+pub(super) fn parse_interp_string(
+    chunks: &[InterpChunk],
+    span: Span,
+    self_borrow: Option<bool>,
+) -> ParseResult<Expr> {
     let mut parts = Vec::with_capacity(chunks.len());
 
     for chunk in chunks {
@@ -26,7 +30,7 @@ pub(super) fn parse_interp_string(chunks: &[InterpChunk], span: Span) -> ParseRe
             InterpChunk::Hole {
                 source,
                 span: hole_span,
-            } => parts.push(parse_hole(source, *hole_span)?),
+            } => parts.push(parse_hole(source, *hole_span, self_borrow)?),
         }
     }
 
@@ -34,13 +38,14 @@ pub(super) fn parse_interp_string(chunks: &[InterpChunk], span: Span) -> ParseRe
 }
 
 /// Parse one `{expr}` or `{expr:spec}` hole.
-fn parse_hole(source: &str, span: Span) -> ParseResult<InterpPart> {
+fn parse_hole(source: &str, span: Span, self_borrow: Option<bool>) -> ParseResult<InterpPart> {
     if source.trim().is_empty() {
         return Err(ParseError::EmptyInterpolationHole { span });
     }
 
     let tokens = tokenize_at(source, span.start)?;
     let mut parser = Parser::new(tokens);
+    parser.self_borrow = self_borrow;
     let expr = parser.parse_expr(Precedence::Lowest)?;
 
     let trailing = if parser.is_at_end() {

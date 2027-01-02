@@ -74,6 +74,12 @@ Downstream passes never learn these forms existed. The passes run in this order:
   empty-block tail (`discard_if_val_value`, `parse_unit_block`). `if_val_matches` records which
   `match`es the parser built, so a user's own is not touched.
 
+- **Bare `self` in a borrowing method** is parsed as `&self` or `&mut self`, as the method declares
+  (`Parser::self_borrow`). A position that names the receiver's place takes the borrow back off with
+  `receiver_place`: `.`, `[`, a call, the operand of `&`, a scrutinee, an assignment target. A new
+  such position must do so too. The added borrow's span equals its operand's, which no written `&`
+  has, and the checker and lowering recognize it by that to reborrow as a parameter asks.
+
 **Not desugared:** `place OP= rhs`, because the choice is type-directed, and `newtype`, which is a
 distinct nominal type.
 

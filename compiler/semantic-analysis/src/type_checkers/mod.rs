@@ -284,8 +284,9 @@ pub(crate) struct TypeChecker {
     /// receiver owns its value, so its fields may be moved out; every other receiver
     /// is a borrow whose fields belong to the caller.
     self_is_owned: bool,
-    /// The bare `self` arguments read as reborrows, by span, with whether each is
-    /// exclusive: the walk that finds what a call's result holds reads the written call.
+    /// The bare `self` arguments borrowed otherwise than the method borrows `self`, by span,
+    /// with whether each is exclusive: the walk that finds what a call's result holds reads
+    /// the parsed call.
     self_reborrows: HashMap<shared_types::Span, bool>,
     /// The calls, by span, whose last check gave a result no borrow fits in. The walk that
     /// finds what a value holds stops at one, as the transient borrows its arguments took
@@ -306,10 +307,11 @@ pub(crate) struct TypeChecker {
     /// order to borrow it is not an access to it, so the borrowee-access rule is
     /// suppressed there and the borrow-site exclusivity rules apply instead.
     in_borrow_operand: bool,
-    /// The element type of every `Vec` or slice index expression checked so far, keyed by
-    /// its span, and whether the element sits behind a borrow (a slice) rather than in a
-    /// `Vec` slot. A slot is never left empty, so a consuming position naming one, or a
-    /// part of one, is refused by the move check, which sees only the expression.
+    /// The type of every `Vec` or slice element, and of every part reached through a borrow
+    /// no binding holds, checked so far. Keyed by span, with whether it sits behind a borrow
+    /// (a slice, `*view(&d)`) rather than in a `Vec` slot. A slot is never left empty, so a
+    /// consuming position naming one, or a part of one, is refused by the move check, which
+    /// sees only the expression.
     slot_reads: HashMap<shared_types::Span, (Type, bool)>,
     /// Set while an inner link of a place chain (`t.a` inside `t.a.b`) is being typed.
     /// A partially moved binding is still readable through its intact sub-places, so

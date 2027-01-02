@@ -59,6 +59,9 @@ pub(crate) struct Parser {
     /// The spans of the `match` expressions `if val` chains parsed to. A block reads it to
     /// find a chain whose value its position discards: see [`Parser::parse_block`].
     pub(super) if_val_matches: std::collections::HashSet<Span>,
+    /// How the method whose body is being parsed borrows its receiver, with whether that
+    /// borrow is exclusive. `None` outside a method and in one that takes `self` by value.
+    pub(super) self_borrow: Option<bool>,
 }
 
 impl Parser {
@@ -73,6 +76,7 @@ impl Parser {
             lifetime_scope: Vec::new(),
             named_lifetimes: 0,
             if_val_matches: std::collections::HashSet::new(),
+            self_borrow: None,
         }
     }
 

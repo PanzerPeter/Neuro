@@ -57,6 +57,14 @@ impl<'ctx> CodegenContext<'ctx> {
             | HirExprKind::Unsafe { .. } => true,
             // A newtype is its inner value, fresh when that value is.
             HirExprKind::NewtypeConstruct { value, .. } => self.is_fresh_value(value),
+            // A part reached through a borrow is the borrowee's, however fresh the borrow.
+            HirExprKind::FieldAccess { object, .. }
+            | HirExprKind::TupleIndex { object, .. }
+            | HirExprKind::NewtypeAccess { object }
+                if matches!(object.ty, HirType::Reference { .. }) =>
+            {
+                false
+            }
             // A field of a value with a destructor of its own stays that value's: the
             // temporary is held whole to the end of its statement (`codegen_field_access`)
             // and its reader only borrows the field.

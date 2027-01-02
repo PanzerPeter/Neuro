@@ -302,8 +302,42 @@ func main() -> i32 {
 }
 ```
 
-Inside a `&self` or `&mut self` method, `self` passed where a reference is expected borrows the
-receiver, as `Counter::get(self)` does above.
+### `self` as a Value
+
+In a `&self` method `self` is a `&Self`, and in a `&mut self` method a `&mut Self`. It can be passed
+on, as `Counter::get(self)` does above, and also returned, bound or stored like any other reference.
+`*self` copies the value out when the type is `Copy`, and `self = value` replaces it in a `&mut self`
+method.
+
+```neuro
+@derive(Copy, Clone)
+struct Point {
+    x: i32,
+    y: i32
+}
+
+impl Point {
+    func larger(&self, other: &Point) -> &Point {
+        if self.x > other.x { self } else { other }
+    }
+
+    func moved(&self, dx: i32) -> Point {
+        mut p = *self
+        p.x += dx
+        p
+    }
+
+    func reset(&mut self) { self = Point { x: 0, y: 0 } }
+}
+
+func main() -> i32 {
+    val a = Point { x: 40, y: 0 }
+    mut b = a.moved(2)
+    val x = a.larger(&b).x
+    b.reset()
+    return x + b.x  // 42
+}
+```
 
 ### `Self`
 

@@ -11,6 +11,7 @@ use crate::precedence::Precedence;
 use ast_types::{BinaryOp, Expr, Place, Stmt};
 
 use super::Parser;
+use super::expr_prefix::{is_receiver_borrow, receiver_place};
 
 impl Parser {
     /// Finish a statement whose left-hand side has already been parsed as an
@@ -88,7 +89,7 @@ impl Parser {
 /// report against what was actually written.
 fn place_from_expr(expr: Expr, op: &str) -> ParseResult<Place> {
     let span = expr.span();
-    match expr {
+    match receiver_place(expr) {
         Expr::Identifier(ident) => Ok(Place::Var(ident)),
         Expr::Paren(inner, _) => place_from_expr(*inner, op),
         Expr::FieldAccess {
@@ -127,6 +128,10 @@ fn place_from_expr(expr: Expr, op: &str) -> ParseResult<Place> {
             indices,
             span,
         }),
+        // `*self = v` in a borrowing method stores what `self = v` does.
+        Expr::Deref { operand, .. } if is_receiver_borrow(&operand) => {
+            place_from_expr(*operand, op)
+        }
         Expr::Deref { operand, span } => Ok(Place::Deref {
             pointer: operand,
             span,

@@ -277,6 +277,9 @@ impl TypeChecker {
         if matches!(operand_ty, Type::Unknown) {
             return Some(Type::Unknown);
         }
+        if let Type::Reference { inner, .. } = &operand_ty {
+            self.note_temporary_borrow_part(operand, &operand_ty, inner, *span);
+        }
         match operand_ty {
             Type::Reference { inner, .. } => Some(*inner),
             other => {
@@ -334,7 +337,10 @@ impl TypeChecker {
                 self.slot_reads.insert(*span, ((**element).clone(), true));
                 Some((**element).clone())
             }
-            Type::Array { element, .. } => Some((**element).clone()),
+            Type::Array { element, .. } => {
+                self.note_temporary_borrow_part(object, &obj_ty, element, *span);
+                Some((**element).clone())
+            }
             other => {
                 self.record_error(TypeError::NotIndexable {
                     found: other.clone(),
