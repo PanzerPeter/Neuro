@@ -357,7 +357,7 @@ func main() -> i32 {
 | `assert` | `assert(cond: bool)` | Abort with `assertion failed at <loc>` only when `cond` is false; otherwise continue. |
 | `unreachable` | `unreachable()` | Print `internal error: entered unreachable code at <loc>` and abort. |
 
-Because these builtins diverge (they never return), a call may appear anywhere a value is expected, including the implicit-return (tail) position of a non-`void` function:
+Because `panic` and `unreachable` diverge (they never return), a call may appear anywhere the context says what type is expected: an argument, a field, an annotated `val`, a stored value, or the implicit-return (tail) position of a non-`void` function:
 
 ```neuro
 func parse_digit(c: i32) -> i32 {
@@ -365,7 +365,9 @@ func parse_digit(c: i32) -> i32 {
 }
 ```
 
-A user-defined function named `panic`, `assert` or `unreachable` shadows the builtin within the program.
+Where only the call itself could say what type is meant, such as `panic("x").len()` or `val n = panic("x")`, it is a compile error.
+
+A function of your own named `panic`, `assert` or `unreachable` shadows the builtin in the module that declares it, and in modules that import it.
 
 An allocation the system refuses ends the program the same way in every build, with the size in bytes: `panic: out of memory: the system refused 1600000000000000 bytes`. When a GPU refuses it, the message names the GPU.
 

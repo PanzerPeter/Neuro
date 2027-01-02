@@ -626,6 +626,8 @@ fn build_module<'ctx>(
         codegen_ctx.define_test_entry(tests)?;
     }
 
+    codegen_ctx.close_dead_blocks()?;
+
     // The library's bodies are all emitted; the ones nothing calls go before anything asks
     // whether the program reads its command line or calls the OS runtime.
     codegen_ctx.prune_unused_library_functions();

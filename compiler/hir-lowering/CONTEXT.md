@@ -107,7 +107,8 @@ Each produces existing HIR nodes, so no backend learns the construct exists.
     reverses.
 - **`.map` / `.filter` on a head** (`loop_adapters.rs`) fold into the loop body, each function bound once
   ahead of it. An enumerated adapted head uses its own cursor, because the loop's `index` counts
-  source steps and a filter would leave gaps.
+  source steps and a filter would leave gaps. A predicate that takes a borrow is lent the element, never
+  handed it.
 - **Adapters, ranges and container iterators as values** (`iterator_adapters.rs`, `range_values.rs`,
   `container_iterators.rs`) are struct literals of the prelude's own types, driven by their Neuro
   `impl Iterator`. The same goes for `.chars()`, `.lines()` and `.split()`. A user type's own method

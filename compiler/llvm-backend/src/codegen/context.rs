@@ -6,10 +6,13 @@ use inkwell::builder::Builder;
 use inkwell::context::Context as LLVMContext;
 use inkwell::module::{Linkage, Module};
 use inkwell::types::{BasicTypeEnum, FunctionType, PointerType};
-use inkwell::values::{BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue};
+use inkwell::values::{
+    BasicValueEnum, FunctionValue, GlobalValue, InstructionValue, IntValue, PointerValue,
+};
 use shared_types::SourceMap;
 use std::collections::{HashMap, HashSet};
 
+use crate::codegen::drops::in_flight::InFlight;
 use crate::codegen::expressions::matches::SavedBinding;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::type_mapping::TypeMapper;
@@ -385,6 +388,10 @@ pub(crate) struct CodegenContext<'ctx> {
     /// The drop flags of the temporaries the current statements hold to their end,
     /// innermost statement last.
     pub(crate) statement_temporaries: Vec<PointerValue<'ctx>>,
+    /// The values the current expressions have built and nothing owns yet, innermost last.
+    pub(crate) in_flight: Vec<InFlight<'ctx>>,
+    /// The `unreachable` opening each block that holds code after a value that never arrives.
+    pub(crate) dead_block_marks: Vec<InstructionValue<'ctx>>,
     /// The derivative-placing functions called so far, each with its tensor type.
     pub(crate) derivative_homes: Vec<(FunctionValue<'ctx>, Type)>,
 
@@ -471,7 +478,7 @@ pub(crate) struct CodegenContext<'ctx> {
     /// exit hook, so buffered standard output has to be drained immediately in front of
     /// them; `finalize_stdout_buffer` does that once the module is known to print at all.
     /// Empty for a program with no panic path and no `-O0` overflow check.
-    pub(crate) process_exit_points: Vec<inkwell::values::InstructionValue<'ctx>>,
+    pub(crate) process_exit_points: Vec<InstructionValue<'ctx>>,
 }
 
 impl<'ctx> CodegenContext<'ctx> {
@@ -512,6 +519,8 @@ impl<'ctx> CodegenContext<'ctx> {
             shared_pointer_self: HashSet::new(),
             value_self: HashSet::new(),
             statement_temporaries: Vec::new(),
+            in_flight: Vec::new(),
+            dead_block_marks: Vec::new(),
             derivative_homes: Vec::new(),
             name_scopes: Vec::new(),
             enum_variants: HashMap::new(),

@@ -339,6 +339,7 @@ impl TypeChecker {
                 pointer,
                 span: deref_span,
             } => {
+                self.refuse_untyped_exit(pointer);
                 let pointer_ty = self.check_expr(pointer, None).unwrap_or(Type::Unknown);
                 match &pointer_ty {
                     Type::Unknown => None,

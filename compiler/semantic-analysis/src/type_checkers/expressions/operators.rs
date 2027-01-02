@@ -115,6 +115,11 @@ impl TypeChecker {
             .check_expr(right, Some(&right_expectation))
             .unwrap_or(Type::Unknown)
             .auto_deref();
+        // A right operand that never arrives leaves the operator the type it would have had.
+        let right_ty = match right_ty {
+            Type::Unknown if expr_diverges(right) => right_expectation,
+            found => found,
+        };
         // The lookahead above sees a tensor on the right only when it is a binding.
         // Anywhere else (`0.5 * make()`), a bare literal on the left took its default
         // type before the tensor was known; it is the scalar broadcast all the same, so

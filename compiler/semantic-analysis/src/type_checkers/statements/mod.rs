@@ -422,6 +422,7 @@ impl TypeChecker {
                 span: _,
             } => {
                 let mut reversed = false;
+                self.refuse_untyped_exit(iterable);
                 // `m.keys()` / `m.values()` over a map place is a head form: it borrows the
                 // map for the loop and binds a shared borrow of each key or value.
                 let view = super::iteration::map_view_receiver(iterable).filter(|(receiver, _)| {

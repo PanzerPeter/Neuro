@@ -252,12 +252,14 @@ impl<'ctx> CodegenContext<'ctx> {
         if lower >= upper {
             return Ok(());
         }
-        // Snapshot the entries first so the destructor calls below can borrow `self`
-        // mutably without aliasing the scope stack. Innermost scope first, reverse
-        // declaration order within each scope.
-        let mut pending: Vec<(PointerValue<'ctx>, PointerValue<'ctx>, DropTarget)> = Vec::new();
-        for scope in self.drop_scopes[lower..upper].iter().rev() {
-            for entry in scope.iter().rev() {
+        // Innermost scope first, reverse declaration order within each scope, after what
+        // the scope's current expression was still building.
+        for index in (lower..upper).rev() {
+            self.emit_in_flight_drops(index)?;
+            // Snapshot the entries so the destructor calls below can borrow `self` mutably
+            // without aliasing the scope stack.
+            let mut pending: Vec<(PointerValue<'ctx>, PointerValue<'ctx>, DropTarget)> = Vec::new();
+            for entry in self.drop_scopes[index].iter().rev() {
                 // A pool-registered value outlives its own scope on purpose: its
                 // release is the arena's LIFO sweep at the pool's closing brace, so every
                 // such binding in the block is released in one ordered pass.
@@ -266,9 +268,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 }
                 pending.extend(Self::snapshot_entry(entry));
             }
-        }
-        for (storage_ptr, flag_ptr, target) in pending {
-            self.emit_one_drop(storage_ptr, flag_ptr, &target)?;
+            for (storage_ptr, flag_ptr, target) in pending {
+                self.emit_one_drop(storage_ptr, flag_ptr, &target)?;
+            }
         }
         Ok(())
     }

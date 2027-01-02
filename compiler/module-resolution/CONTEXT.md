@@ -73,7 +73,8 @@ base in one offset space.
 ### The prelude
 - **It is the weakest binding**, consulted after every scope from the module outward.
 - **Its names stay bare**, because later stages know them by name. A root declaration of one takes
-  the root file's stem instead (`main::Result`), so the two coexist.
+  the root file's stem instead (`main::Result`), so the two coexist. So does a root function named like
+  one the compiler provides (`BUILTIN_FUNCTIONS`), which every other module still reaches bare.
 - **An `@intrinsic` declaration is a name with nothing behind it.** `load_std` registers it so
   paths, imports and `@no_prelude` treat it like any other, then drops the item. A program's own
   `@intrinsic` reaches the checker, which rejects it.

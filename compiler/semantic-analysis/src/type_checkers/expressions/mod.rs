@@ -165,6 +165,9 @@ impl TypeChecker {
     }
 
     fn check_expr_kind(&mut self, expr: &Expr, expected: Option<&Type>) -> Option<Type> {
+        if self.refuse_diverging_operand(expr) {
+            return Some(Type::Unknown);
+        }
         match expr {
             Expr::Literal(lit, span) => match lit {
                 Literal::Integer(value, suffix_opt) => {

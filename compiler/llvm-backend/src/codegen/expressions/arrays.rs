@@ -36,6 +36,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let arr_llvm = elem_llvm.array_type(size as u32);
 
         let mut agg = arr_llvm.get_undef();
+        let mark = self.in_flight_mark();
         for (i, el) in elements.iter().enumerate() {
             // Same move as a tuple element: the array holder owns it from here.
             let val = self.codegen_moved_into_literal(el)?;
@@ -44,7 +45,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 .builder
                 .build_insert_value(agg, val, i as u32, "arr.elem")?
                 .into_array_value();
+            self.hold_in_flight(val, &element_ty);
         }
+        self.settle_in_flight(mark);
         Ok(agg.into())
     }
 
@@ -154,6 +157,11 @@ impl<'ctx> CodegenContext<'ctx> {
         // the value may grow that `Vec` and free the buffer an earlier address points into.
         let val = self.codegen_expr(value)?;
         let val = self.coerce_if_needed(val, elem_llvm, &element_ty)?;
+        let mark = self.in_flight_mark();
+        // A place on the right still owns its value: it is marked as moved at the store.
+        if self.is_fresh_value(value) || self.is_fresh_string(value) {
+            self.hold_in_flight(val, &element_ty);
+        }
         // Deliberately NOT `array_place_ptr`: its fallback materialises a temporary,
         // which is the right answer for a read and a lost write here.
         let base_ptr = if matches!(obj_ty, Type::Reference { .. }) {
@@ -168,6 +176,7 @@ impl<'ctx> CodegenContext<'ctx> {
         };
         let elem_ptr =
             self.array_element_ptr(base_ptr, elem_llvm, size, index, index.span.start)?;
+        self.settle_in_flight(mark);
         if reads_through_collection_slot(object) {
             return self.store_into_slot_position(elem_ptr, &element_ty, val, value);
         }

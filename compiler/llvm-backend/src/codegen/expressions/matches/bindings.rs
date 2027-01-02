@@ -88,8 +88,6 @@ impl<'ctx> CodegenContext<'ctx> {
         Ok(())
     }
 
-    /// Put stored bindings in the name maps and hand what they took to `ownership`,
-    /// returning what each name meant before.
     /// Whether the arm takes the scrutinee over: some binding holds an owner. A binding
     /// of only `Copy` parts reads them and leaves the scrutinee to its owner.
     pub(super) fn arm_takes_scrutinee(&self, arm: &HirMatchArm) -> bool {
@@ -98,6 +96,8 @@ impl<'ctx> CodegenContext<'ctx> {
             .any(|binding| self.holds_owner(&Type::from_hir(&binding.ty)))
     }
 
+    /// Put stored bindings in the name maps and hand what they took to `ownership`,
+    /// returning what each name meant before.
     pub(super) fn register_bindings(
         &mut self,
         bindings: &[HirMatchBinding],
@@ -111,8 +111,7 @@ impl<'ctx> CodegenContext<'ctx> {
                 llvm_ty,
                 sem,
             } = slot;
-            let payload = binding.paths.iter().any(|path| !path.is_empty());
-            if let (ArmOwnership::Arm { shares }, true) = (ownership, payload) {
+            if let ArmOwnership::Arm { shares } = ownership {
                 if shares && self.holds_function(sem) {
                     self.retain_held_functions(*alloca, sem)?;
                 }

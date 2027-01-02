@@ -345,8 +345,11 @@ impl<'ctx> CodegenContext<'ctx> {
         let val = self.codegen_expr(value)?;
         let val = self.coerce_if_needed(val, elem_llvm, &element_ty)?;
         let val = self.value_for_collection_slot(value, val)?;
+        let mark = self.in_flight_mark();
+        self.hold_in_flight(val, &element_ty);
         let header = self.collection_place_ptr(object, target_ty)?;
         let slot = self.checked_vec_slot(header, &element_ty, index, index.span.start)?;
+        self.settle_in_flight(mark);
         // The slot gives up what it held once the new value exists.
         if self.holds_owner(&element_ty) {
             self.drop_slot_value(slot, &element_ty)?;

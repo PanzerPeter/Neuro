@@ -5,7 +5,7 @@
 // leave that scope: a branch that can fall through would reach code whose bindings
 // were never initialized.
 
-use ast_types::{Expr, Pattern, Stmt};
+use ast_types::{Expr, InterpPart, Pattern, Stmt};
 use shared_types::{Identifier, Span};
 
 use super::TypeChecker;
@@ -136,6 +136,48 @@ impl TypeChecker {
                 .and_then(|info| info.fields.first().map(|(_, ty)| ty.clone())),
             _ => Some(scrut_ty.clone()),
         }
+    }
+}
+
+/// The operand whose own type decides what `expr` means: a receiver, the left side of an
+/// operator, the source of a cast. A position the context types (an argument, an index, a
+/// right operand) is not one.
+fn type_giving_operand(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Binary { left, .. } => Some(left),
+        Expr::FieldAccess { object, .. }
+        | Expr::TupleIndex { object, .. }
+        | Expr::Index { object, .. }
+        | Expr::TensorIndex { object, .. } => Some(object),
+        Expr::Cast { expr, .. } => Some(expr),
+        Expr::Reference { operand, .. }
+        | Expr::Deref { operand, .. }
+        | Expr::Try { operand, .. } => Some(operand),
+        Expr::Call { func, .. } => match func.as_ref() {
+            Expr::FieldAccess { object, .. } => Some(object),
+            _ => None,
+        },
+        Expr::InterpString { parts, .. } => parts.iter().find_map(|part| match part {
+            InterpPart::Formatted { expr, .. } if expr_diverges(expr) => Some(expr.as_ref()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+impl TypeChecker {
+    /// Report an operand of `expr` that never produces the value whose type `expr` reads.
+    pub(crate) fn refuse_diverging_operand(&mut self, expr: &Expr) -> bool {
+        type_giving_operand(expr).is_some_and(|operand| self.refuse_untyped_exit(operand))
+    }
+
+    /// Report `value` when it never produces a value, in a position only it could type.
+    pub(crate) fn refuse_untyped_exit(&mut self, value: &Expr) -> bool {
+        let diverges = expr_diverges(value);
+        if diverges {
+            self.record_error(TypeError::DivergingOperand { span: value.span() });
+        }
+        diverges
     }
 }
 

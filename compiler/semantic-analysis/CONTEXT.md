@@ -208,6 +208,8 @@ hand-written impl. `Copy` implies `Clone`.
   `Vec` head is the exception, matched by span (`rev_head`).
 - A type is iterated through `IntoIterator` first, else as its own `Iterator`. `Item` comes from the
   iterator's impl, which is what enforces the missing bound on `type Iter`.
+- A `.filter` head lends its predicate an element that may move (`is_lent_to_predicate`). Lowering decides by
+  the concrete type and the predicate's own parameter, so a generic body must write `|x: &T|`.
 - A by-value head consumes. A borrowed counted head binds references for every element type and holds the
   borrow for the body. `&mut it` over an iterator drives it in place.
 - A borrowed tensor head lends a value that lives one step (`hold_step_borrow`).
@@ -228,6 +230,7 @@ hand-written impl. `Copy` implies `Clone`.
 ### Patterns
 - Exhaustiveness is Maranget's usefulness check with a step budget (`MAX_STEPS`), because the problem is
   NP-complete and source is untrusted. Guarded arms never count.
+- A guard moves nothing and borrows an owning scrutinee (`check_guard`), since every later arm still reads it.
 - An arm that binds an owner moves the scrutinee; one that binds only `Copy` parts leaves it usable.
 - Every `|` alternative binds the same names and types.
 - `val`-else defines its bindings only after the `else` branch is checked.

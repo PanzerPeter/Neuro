@@ -35,6 +35,7 @@ impl<'ctx> CodegenContext<'ctx> {
         let struct_ty = self.context.struct_type(&field_llvm, false);
 
         let mut agg = struct_ty.get_undef();
+        let mark = self.in_flight_mark();
         for (i, (el, el_ty)) in elements.iter().zip(element_tys.iter()).enumerate() {
             // An owned place written as an element moves into the aggregate, exactly as
             // it does into a struct field; left armed, the binding and the tuple's own
@@ -45,7 +46,9 @@ impl<'ctx> CodegenContext<'ctx> {
                 .builder
                 .build_insert_value(agg, val, i as u32, "tup.elem")?
                 .into_struct_value();
+            self.hold_in_flight(val, el_ty);
         }
+        self.settle_in_flight(mark);
         Ok(agg.into())
     }
 

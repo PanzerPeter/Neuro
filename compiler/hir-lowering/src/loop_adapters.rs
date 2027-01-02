@@ -17,6 +17,9 @@
 //!     }
 //! ```
 //!
+//! A predicate may take the element as a `&T`, and always does where `T` is not `Copy`:
+//! the element it accepts is the one the body binds, so it is lent (`&__adapt_v_N_0`).
+//!
 //! Each adapter function is bound ONCE, outside the loop: `xs.map(make_rule())`
 //! must not rebuild its rule per element.
 //!
@@ -76,8 +79,14 @@ impl Lowerer {
         let mut steps = Vec::with_capacity(adapters.len());
         let mut current = element.clone();
         for (position, adapter) in adapters.iter().enumerate() {
+            let taken = match adapter.kind {
+                LoopAdapterKind::Filter if self.is_lent_to_predicate(&current) => {
+                    shared_borrow(current.clone())
+                }
+                _ => current.clone(),
+            };
             let hint = ClosureHint {
-                params: vec![Some(current.clone())],
+                params: vec![Some(taken)],
                 ret: match adapter.kind {
                     LoopAdapterKind::Filter => Some(HirType::Bool),
                     LoopAdapterKind::Map => None,
@@ -223,6 +232,23 @@ impl Lowerer {
         Ok(stmts)
     }
 
+    /// Whether a `.filter` predicate takes an element of type `ty` as a `&T`, mirroring
+    /// the checker: a function value copies, and a `&mut` inside an aggregate moves. Only
+    /// an element that is itself a borrow is passed as it is.
+    fn is_lent_to_predicate(&self, ty: &HirType) -> bool {
+        fn moves(lo: &Lowerer, ty: &HirType) -> bool {
+            match ty {
+                HirType::Function { .. } => false,
+                HirType::Reference { mutable, .. } => *mutable,
+                HirType::Array { element, .. } => moves(lo, element),
+                HirType::Tuple(elements) => elements.iter().any(|e| moves(lo, e)),
+                HirType::Newtype { inner, .. } => moves(lo, inner),
+                _ => !lo.is_copy(ty),
+            }
+        }
+        !matches!(ty, HirType::Reference { .. }) && moves(self, ty)
+    }
+
     fn adapter_call(&self, step: &AdapterStep, argument: HirExpr, span: Span) -> HirExpr {
         let callee_ty = self
             .lookup(&step.binding)
@@ -230,6 +256,21 @@ impl Lowerer {
                 params: vec![argument.ty.clone()],
                 ret: Box::new(step.result.clone()),
             });
+        // The function's own parameter says whether the element is lent: in a generic
+        // body it is written `&T`, whatever `T` is in this instance.
+        let lent = matches!(&callee_ty, HirType::Function { params, .. }
+            if matches!(params.first(), Some(HirType::Reference { .. })))
+            && !matches!(argument.ty, HirType::Reference { .. });
+        let argument = if lent {
+            let ty = shared_borrow(argument.ty.clone());
+            let kind = HirExprKind::Reference {
+                operand: Box::new(argument),
+                mutable: false,
+            };
+            HirExpr::new(kind, ty, span)
+        } else {
+            argument
+        };
         HirExpr::new(
             HirExprKind::Call {
                 callee: Box::new(variable(&step.binding, callee_ty, span)),
@@ -354,6 +395,13 @@ fn adapter_name(kind: LoopAdapterKind) -> &'static str {
     match kind {
         LoopAdapterKind::Map => "map",
         LoopAdapterKind::Filter => "filter",
+    }
+}
+
+fn shared_borrow(ty: HirType) -> HirType {
+    HirType::Reference {
+        inner: Box::new(ty),
+        mutable: false,
     }
 }
 

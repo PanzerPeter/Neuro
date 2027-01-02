@@ -238,10 +238,15 @@ impl<'ctx> CodegenContext<'ctx> {
         pointer: &HirExpr,
         value: &HirExpr,
     ) -> CodegenResult<()> {
-        let ptr_val = self.codegen_expr(pointer)?;
-        let ptr = ptr_val.into_pointer_value();
-        let val = self.codegen_expr(value)?;
         let referent = Type::from_hir(&pointer.ty).referent().clone();
+        // The value is evaluated before the place, as in every other place form.
+        let val = self.codegen_expr(value)?;
+        let mark = self.in_flight_mark();
+        if self.is_fresh_value(value) || self.is_fresh_string(value) {
+            self.hold_in_flight(val, &referent);
+        }
+        let ptr = self.codegen_expr(pointer)?.into_pointer_value();
+        self.settle_in_flight(mark);
         self.drop_displaced_through_borrow(ptr, &referent)?;
         self.builder.build_store(ptr, val).map_err(|e| {
             CodegenError::LlvmError(format!("failed to store through reference: {}", e))

@@ -55,9 +55,13 @@ impl<'ctx> CodegenContext<'ctx> {
         // is handed without taking ownership of it, so the caller keeps its own.
         let external = self.expanded_calls.contains_key(func_name)
             || self.residency_calls.contains_key(func_name);
+        let mark = self.in_flight_mark();
         for (index, arg) in args.iter().enumerate() {
             let val = self.codegen_expr(arg)?;
             if external && self.holds_function(&Type::from_hir(&arg.ty)) {
+                if self.is_fresh_value(arg) {
+                    self.hold_in_flight(val, &Type::from_hir(&arg.ty));
+                }
                 passed.push(val);
                 arg_values.push(BasicMetadataValueEnum::from(val));
                 continue;
@@ -66,6 +70,7 @@ impl<'ctx> CodegenContext<'ctx> {
             // it; clearing the flag prevents a double drop here. A borrow (`&x`) is not
             // an identifier place, so it is left untouched.
             self.mark_moved_for_drop(arg)?;
+            self.hold_in_flight(val, &Type::from_hir(&arg.ty));
             passed.push(val);
             // A call by path passes `&self` as a borrow. A callee that takes its receiver
             // by value (a newtype erased to a scalar, a `Vec` or a tensor) reads through
@@ -82,6 +87,7 @@ impl<'ctx> CodegenContext<'ctx> {
             };
             arg_values.push(BasicMetadataValueEnum::from(val));
         }
+        self.settle_in_flight(mark);
 
         if let Some((callee, symbol)) = self.expanded_calls.get(func_name).cloned() {
             let result =
@@ -239,8 +245,13 @@ impl<'ctx> CodegenContext<'ctx> {
 
         // A consuming receiver was moved into the callee, which destroys it at its own
         // exit; leaving the caller's drop flag set would release the same value twice.
-        if self.consuming_self_methods.contains(mangled_name) {
+        let mark = self.in_flight_mark();
+        let consumed = self.consuming_self_methods.contains(mangled_name);
+        if consumed {
             self.mark_moved_for_drop(receiver)?;
+        }
+        if consumed || (!self_by_pointer && self.is_fresh_value(receiver)) {
+            self.hold_in_flight(self_arg, &Type::from_hir(&receiver.ty));
         }
         let mut arg_values: Vec<BasicMetadataValueEnum> =
             vec![BasicMetadataValueEnum::from(self_arg)];
@@ -250,8 +261,10 @@ impl<'ctx> CodegenContext<'ctx> {
             // A by-value argument moves an owned place into the callee; the receiver's
             // own ownership was settled above.
             self.mark_moved_for_drop(arg)?;
+            self.hold_in_flight(val, &Type::from_hir(&arg.ty));
             arg_values.push(BasicMetadataValueEnum::from(val));
         }
+        self.settle_in_flight(mark);
 
         let call_result = self
             .builder
@@ -261,7 +274,7 @@ impl<'ctx> CodegenContext<'ctx> {
         // A by-value `&self` receiver built for the call is owned by nothing once the call
         // returns. A consuming receiver belongs to the callee, and a receiver passed by
         // address was addressed in place, or held to the statement's end when it was built.
-        if !self_by_pointer && !self.consuming_self_methods.contains(mangled_name) {
+        if !self_by_pointer && !consumed {
             self.drop_unbound_temporary(receiver, self_arg)?;
             // A tensor newtype built for the call hands over a buffer nothing else owns,
             // as a borrowed fresh tensor does, so the statement releases it: a reference

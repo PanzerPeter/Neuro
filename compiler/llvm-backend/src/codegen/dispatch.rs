@@ -435,12 +435,15 @@ impl<'ctx> CodegenContext<'ctx> {
         // the callee, which keeps or destroys it.
         let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = vec![data_ptr.into()];
         let mut param_types: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = vec![ptr_ty.into()];
+        let mark = self.in_flight_mark();
         for arg in args {
             let value = self.codegen_expr(arg)?;
             self.mark_moved_for_drop(arg)?;
+            self.hold_in_flight(value, &Type::from_hir(&arg.ty));
             param_types.push(value.get_type().into());
             call_args.push(value.into());
         }
+        self.settle_in_flight(mark);
 
         let fn_type = if matches!(result_ty, Type::Void) {
             self.context.void_type().fn_type(&param_types, false)

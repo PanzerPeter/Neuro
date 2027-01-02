@@ -20,6 +20,7 @@ use super::context::{CodegenContext, DropEntry, DropTarget, HeldDrop};
 mod displace;
 mod emit;
 mod functions;
+pub(crate) mod in_flight;
 mod moves;
 pub(crate) use moves::reads_through_collection_slot;
 
@@ -52,7 +53,10 @@ impl<'ctx> CodegenContext<'ctx> {
             | HirExprKind::TupleLiteral { .. }
             | HirExprKind::ArrayLiteral { .. }
             | HirExprKind::Closure { .. }
-            // A block's tail is moved out to its reader.
+            // What a block, a branch or a loop yields is moved out to its reader.
+            | HirExprKind::If { .. }
+            | HirExprKind::Match { .. }
+            | HirExprKind::Loop { .. }
             | HirExprKind::Block { .. }
             | HirExprKind::Unsafe { .. } => true,
             // A newtype is its inner value, fresh when that value is.

@@ -381,6 +381,9 @@ impl TypeChecker {
             let bound_param = (!self.names_any(param, &open))
                 .then(|| self.substitute_generic(param, &subst, arg.span()));
             self.temporary_borrow_slot = temporary_borrow_position(arg);
+            if expected.is_none() && self.refuse_untyped_exit(arg) {
+                continue;
+            }
             let checked = self.check_expr(arg, expected.as_ref());
             self.function_value_slot = None;
             self.temporary_borrow_slot = None;

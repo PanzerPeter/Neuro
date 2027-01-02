@@ -239,10 +239,16 @@ A tensor value is a pointer to a `DLManagedTensorVersioned`, so an FFI boundary 
   derivative emits one, to read a payload it may not take.
 - **Payload ownership crosses at the arm.** The match disowns the scrutinee as soon as any arm binds. An
   arm that binds nothing restores the flags. One that binds releases what its pattern left
-  (`release_arm_remainder`), after its guard, so a failed guard leaves the value whole. A `match`
+  (`release_arm_remainder`), after its guard, so a failed guard leaves the value whole. While a guard
+  runs the matched value owns everything again (`codegen_guard`), so an exit inside it releases the
+  value once; the flags are cleared again on the way to the next arm. A `match`
   through a `&` borrow lends (`ArmOwnership::Lent`): its bindings own nothing. Only generated code binds
   an owning payload that way, since the checker refuses it.
 - **`val`-else** shares those helpers; its bindings stay registered in the enclosing scope.
+- **A value that never arrives** (`panic("x")` as an operand) leaves its reader emitting into a block of its
+  own, opened by an `unreachable` that `close_dead_blocks` removes or keeps. A consumer may still ask
+  `current_block_terminated`, but need not.
+- **Every store evaluates the value, then addresses the place**, since the value may move what the place is in.
 - **`&&` / `||`** capture each phi predecessor after its side is emitted, since a side may append blocks.
 - **Range loops** keep an ascending counter and mirror it onto the binding for `.rev()`, because counting
   down would wrap below an unsigned zero. An inclusive or stepped range tests the distance left
@@ -300,6 +306,11 @@ position reachable by a static path (`held`).
   consumer must opt in. One read through a borrow lives to the end of its statement, under a flag armed
   where it is built, so a jump past that point is safe. A part read out of one is moved out first, unless
   the type has its own `Drop`: then the value is held whole and only borrowed from.
+- **What a block, a branch or a loop yields is fresh** (`is_fresh_value`): the place it came from was moved
+  out on that path.
+- **Values in flight** (`drops/in_flight.rs`). An operand already evaluated has no owner until the operation
+  takes them all. Each site that evaluates several lists them (`hold_in_flight`) and settles the list when
+  it takes them, so an exit in a later operand releases them. A `pool` lists nothing.
 - A collection read out of a place aliases the holder's buffer, so `reads_a_held_place` keeps it from being
   registered as an owner.
 - `return`, `break` and `continue` run every scope they leave, innermost first.

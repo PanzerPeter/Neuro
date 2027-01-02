@@ -75,6 +75,7 @@ impl<'ctx> CodegenContext<'ctx> {
             .ok_or_else(|| CodegenError::UnsupportedType(format!("unknown struct '{}'", name)))?
             .clone();
 
+        let mark = self.in_flight_mark();
         let mut agg = match base {
             Some(base_expr) => {
                 let value = self.codegen_expr(base_expr)?.into_struct_value();
@@ -84,8 +85,12 @@ impl<'ctx> CodegenContext<'ctx> {
                 };
                 // The update moves every field it does not write out of the base, so the
                 // base stops owning those; the ones it overrides stay the base's to release.
-                for (field, _) in &def {
+                for (index, (field, field_ty)) in def.iter().enumerate() {
                     if taken(std::slice::from_ref(field)) {
+                        let part =
+                            self.builder
+                                .build_extract_value(value, index as u32, "base.taken")?;
+                        self.hold_in_flight(part, field_ty);
                         let taken = HirExpr::new(
                             HirExprKind::FieldAccess {
                                 object: Box::new(base_expr.clone()),
@@ -95,6 +100,24 @@ impl<'ctx> CodegenContext<'ctx> {
                             base_expr.span,
                         );
                         self.mark_moved_for_drop(&taken)?;
+                    } else if let Some(init) = fields.iter().find(|init| &init.name == field) {
+                        // A temporary base has no later moment to release it at.
+                        let overridden = HirExpr::new(
+                            HirExprKind::FieldAccess {
+                                object: Box::new(base_expr.clone()),
+                                field: field.clone(),
+                            },
+                            init.value.ty.clone(),
+                            base_expr.span,
+                        );
+                        if self.is_fresh_value(&overridden) && self.holds_owner(field_ty) {
+                            let part = self.builder.build_extract_value(
+                                value,
+                                index as u32,
+                                "base.overridden",
+                            )?;
+                            self.drop_unbound_temporary(&overridden, part)?;
+                        }
                     }
                 }
                 value
@@ -123,7 +146,9 @@ impl<'ctx> CodegenContext<'ctx> {
                     &format!("{}.{}", name, field_init.name),
                 )?
                 .into_struct_value();
+            self.hold_in_flight(val, &def[idx].1);
         }
+        self.settle_in_flight(mark);
         Ok(agg.into())
     }
 

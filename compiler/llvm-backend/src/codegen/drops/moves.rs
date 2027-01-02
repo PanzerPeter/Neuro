@@ -254,8 +254,8 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// Disown every owner the place `scrutinee` names holds, and hand back each cleared
-    /// flag with the value it held. A bare binding keeps its own flag unless it is the
-    /// enum itself; a position inside one (`h.opt`) gives up its own entry too.
+    /// flag with the value it held. A bare binding gives up its own flag, and a position
+    /// inside one (`h.opt`) its own entry.
     ///
     /// A `match` that binds a payload by value is the one move site with no place
     /// expression to name: which position left depends on the tag. Clearing all of them
@@ -276,7 +276,7 @@ impl<'ctx> CodegenContext<'ctx> {
                         .filter(|held| held.path.starts_with(&path))
                         .map(|held| held.flag_ptr)
                         .collect();
-                    if path.is_empty() && matches!(entry.target, DropTarget::EnumPayload(_)) {
+                    if path.is_empty() {
                         flags.push(entry.flag_ptr);
                     }
                     flags

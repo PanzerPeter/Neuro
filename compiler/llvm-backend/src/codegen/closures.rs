@@ -387,12 +387,18 @@ impl<'ctx> CodegenContext<'ctx> {
         let value = self.codegen_expr(callee)?;
         let target = self.split_function_value(value)?;
         let mut values = Vec::with_capacity(args.len());
+        let mark = self.in_flight_mark();
+        if self.is_fresh_value(callee) {
+            self.hold_in_flight(value, &Type::from_hir(&callee.ty));
+        }
         for arg in args {
             let value = self.codegen_expr(arg)?;
             // A by-value owner is moved into the callee, which releases it.
             self.mark_moved_for_drop(arg)?;
+            self.hold_in_flight(value, &Type::from_hir(&arg.ty));
             values.push(value);
         }
+        self.settle_in_flight(mark);
         let result = self.call_function_value(&target, &values, &ret_ty)?;
         // A closure literal called in place, or a function value a call returned, is
         // owned by nothing once the call is made.

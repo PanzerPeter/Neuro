@@ -18,7 +18,7 @@ use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use neuro_hir::{HirExpr, HirExprKind, HirMatchArm, HirMatchTest, HirPatternStep, HirType};
 
 use crate::codegen::context::CodegenContext;
-use crate::codegen::drops::is_pure_place;
+use crate::codegen::drops::{UNBOUND_TEMPORARY, is_pure_place};
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
 use bindings::BindingSlot;
@@ -75,6 +75,17 @@ pub(crate) enum ArmOwnership {
     /// The scrutinee is matched through a shared borrow, whose owner keeps every payload. The
     /// checker refuses such an arm in a program; a derivative's copy of an enum is one.
     Lent,
+}
+
+/// The value a `match` tests, and what its arms need to settle who owns it.
+struct MatchedValue<'a, 'ctx> {
+    scrutinee: &'a HirExpr,
+    value: BasicValueEnum<'ctx>,
+    /// The match's own copy of the value, which every pattern reads.
+    alloca: PointerValue<'ctx>,
+    /// The drop flags cleared in the matched place, with what each held.
+    disowned: &'a [(PointerValue<'ctx>, IntValue<'ctx>)],
+    ownership: ArmOwnership,
 }
 
 impl<'ctx> CodegenContext<'ctx> {
@@ -182,18 +193,17 @@ impl<'ctx> CodegenContext<'ctx> {
             });
 
             self.builder.position_at_end(body_bb);
-            if !self.arm_takes_scrutinee(arm) {
-                for (flag_ptr, owned) in &disowned {
-                    self.builder.build_store(*flag_ptr, *owned)?;
-                }
-                // A temporary scrutinee no arm binding takes from has no other owner, and
-                // nothing in this arm can name it.
-                self.drop_unbound_temporary(scrutinee, scrut_val)?;
-            }
+            let matched = MatchedValue {
+                scrutinee,
+                value: scrut_val,
+                alloca: scrut_alloca,
+                disowned: &disowned,
+                ownership,
+            };
             self.codegen_arm_body(
                 arm,
                 &slots_of_arm,
-                ownership,
+                &matched,
                 (result_slot, remainder),
                 merge_bb,
                 guard_failed,
@@ -561,34 +571,42 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Bring the arm's stored bindings into scope, evaluate its guard (if any), then its
     /// body into the result slot, branching to `merge_bb` on success or `guard_failed`
     /// when the guard fails. Bindings are removed from the name maps before returning.
+    ///
+    /// Ownership crosses once the guard has passed. Until then the matched value is whole,
+    /// so a later arm finds it intact and an exit inside the guard releases all of it.
     fn codegen_arm_body(
         &mut self,
         arm: &HirMatchArm,
         binding_slots: &[BindingSlot<'ctx>],
-        ownership: ArmOwnership,
+        matched: &MatchedValue<'_, 'ctx>,
         (result_slot, remainder): (Option<PointerValue<'ctx>>, Option<ArmRemainder<'ctx>>),
         merge_bb: BasicBlock<'ctx>,
         guard_failed: BasicBlock<'ctx>,
     ) -> CodegenResult<()> {
+        let takes = self.arm_takes_scrutinee(arm);
+        if !takes || arm.guard.is_some() {
+            self.restore_matched_owners(matched.disowned)?;
+        }
+
         // An arm binding takes its payload BY VALUE out of a scrutinee the match already
         // disowned, so for the arm's duration the binding is the only owner. Its own drop
         // scope keeps the release inside the arm, where the value is live.
         self.push_drop_scope();
-        let saved = self.register_bindings(&arm.bindings, binding_slots, ownership)?;
-
+        let mut guard_saved = None;
         if let Some(guard) = &arm.guard {
-            let parent_fn = self
-                .current_function
-                .ok_or_else(|| CodegenError::InternalError("guard outside function".to_string()))?;
-            let guard_val = self.codegen_expr(guard)?.into_int_value();
-            let eval_bb = self.context.append_basic_block(parent_fn, "match.guard.ok");
-            self.builder
-                .build_conditional_branch(guard_val, eval_bb, guard_failed)?;
-            self.builder.position_at_end(eval_bb);
+            guard_saved =
+                Some(self.register_bindings(&arm.bindings, binding_slots, ArmOwnership::Lent)?);
+            self.codegen_guard(guard, matched, takes, guard_failed)?;
         }
-        // Taken: what the arm's bindings left of the value is released here, after the
-        // guard, since a failing one hands the whole value to the next arm.
-        if let Some(remainder) = remainder.filter(|_| self.arm_takes_scrutinee(arm)) {
+        let registered = self.register_bindings(&arm.bindings, binding_slots, matched.ownership)?;
+        let saved = guard_saved.unwrap_or(registered);
+        if !takes {
+            // A temporary scrutinee no arm binding takes from has no other owner, and
+            // nothing in this arm can name it.
+            self.drop_unbound_temporary(matched.scrutinee, matched.value)?;
+        }
+        // Taken: what the arm's bindings left of the value is released here.
+        if let Some(remainder) = remainder.filter(|_| takes) {
             self.release_arm_remainder(arm, &remainder)?;
         }
 
@@ -619,6 +637,83 @@ impl<'ctx> CodegenContext<'ctx> {
 
         self.pop_drop_scope();
         self.restore_bindings(saved);
+        Ok(())
+    }
+
+    /// Evaluate an arm's guard while the matched value still owns all it holds, and leave
+    /// the builder where the guard passed. A temporary scrutinee is registered for the
+    /// guard alone, so a `?` or `return` inside it releases the value. The flags of a
+    /// matched place are cleared again on failure, for the next arm, and on success when
+    /// the arm `takes` it.
+    fn codegen_guard(
+        &mut self,
+        guard: &HirExpr,
+        matched: &MatchedValue<'_, 'ctx>,
+        takes: bool,
+        guard_failed: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        let parent_fn = self
+            .current_function
+            .ok_or_else(|| CodegenError::InternalError("guard outside function".to_string()))?;
+        self.push_drop_scope();
+        if self.is_fresh_value(matched.scrutinee) && self.pool_depth == 0 {
+            let sem = Type::from_hir(&matched.scrutinee.ty);
+            self.register_owned_binding(UNBOUND_TEMPORARY, matched.alloca, &sem)?;
+        }
+        // What the guard built to read goes with the scope it is registered in, whichever
+        // way the guard turns out.
+        let mark = self.statement_temporaries.len();
+        let holds = self.codegen_expr(guard)?.into_int_value();
+        self.release_statement_temporaries(mark)?;
+        self.pop_drop_scope();
+        if self.current_block_terminated() {
+            // The guard always leaves, so the arm is unreachable: park it in a block of its own.
+            let dead_bb = self.context.append_basic_block(parent_fn, "match.guard.ok");
+            self.builder.position_at_end(dead_bb);
+            return Ok(());
+        }
+
+        let pass_bb = self.context.append_basic_block(parent_fn, "match.guard.ok");
+        let fail_bb = if matched.disowned.is_empty() {
+            guard_failed
+        } else {
+            self.context
+                .append_basic_block(parent_fn, "match.guard.fail")
+        };
+        self.builder
+            .build_conditional_branch(holds, pass_bb, fail_bb)?;
+        if fail_bb != guard_failed {
+            self.builder.position_at_end(fail_bb);
+            self.clear_matched_owners(matched.disowned)?;
+            self.builder.build_unconditional_branch(guard_failed)?;
+        }
+        self.builder.position_at_end(pass_bb);
+        if takes {
+            self.clear_matched_owners(matched.disowned)?;
+        }
+        Ok(())
+    }
+
+    /// Hand the matched place the drop flags the match took from it.
+    fn restore_matched_owners(
+        &self,
+        disowned: &[(PointerValue<'ctx>, IntValue<'ctx>)],
+    ) -> CodegenResult<()> {
+        for (flag_ptr, owned) in disowned {
+            self.builder.build_store(*flag_ptr, *owned)?;
+        }
+        Ok(())
+    }
+
+    /// Take the matched place's drop flags back.
+    fn clear_matched_owners(
+        &self,
+        disowned: &[(PointerValue<'ctx>, IntValue<'ctx>)],
+    ) -> CodegenResult<()> {
+        let unowned = self.context.bool_type().const_zero();
+        for (flag_ptr, _) in disowned {
+            self.builder.build_store(*flag_ptr, unowned)?;
+        }
         Ok(())
     }
 

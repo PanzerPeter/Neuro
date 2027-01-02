@@ -13,6 +13,35 @@ means.
 
 ---
 
+## [6.17.3] - 2027-01-02
+
+### Changed
+
+- A `match` guard that moves a value out, or assigns the value being matched when that value owns something, is
+  refused. Both freed memory twice or read it after it was freed.
+- The predicate of a `.filter` in a `for` head borrows an element that is not `Copy`. An unannotated closure reads
+  as before. One that wrote the owned type (`|s: string|`) now writes `&string`.
+
+### Fixed
+
+- `for s in v.filter(|s| ...)` over strings, structs or anything else that owns memory freed every element twice.
+- A `match` guard that failed could free the value before a later arm read it, and a `?` inside one leaked. What a
+  guard built to compare with was never released.
+- `match value { x => ... }` and `x @ P` leaked the value they bound, and its destructor never ran.
+- A `?`, `return`, `break` or `continue` in a later argument, field, element or operand leaked the values built
+  beside it and skipped their destructors.
+- `panic("x")` and `unreachable()` compile wherever the expected type is known, as documented: an argument, a field,
+  an annotated `val`, a stored value, an index. They ended in an LLVM verifier error. Where the type cannot be known,
+  such as `panic("x").len()`, the error says so.
+- A program may declare its own function named `assert` or `panic` again. Every such program was refused.
+- A store through a `&mut [T]` released nothing, so `xs[0] = name` lost the string it replaced.
+- `xs[i] = v` through a slice and `*p = v` evaluate `v` first, as every other store does.
+- `P { a: x, ..make() }` lost the `a` that `make()` returned.
+- A struct, tuple or tensor that an `if`, `match` or `loop` builds for one reader, as in
+  `(if c { a() } else { b() }).name.len()`, is released, and its destructor runs.
+
+---
+
 ## [6.17.2] - 2027-01-02
 
 ### Changed

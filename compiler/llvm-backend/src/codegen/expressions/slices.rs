@@ -145,11 +145,23 @@ impl<'ctx> CodegenContext<'ctx> {
         index: &HirExpr,
         value: &HirExpr,
     ) -> CodegenResult<()> {
-        let (base, element_ty, len) = self.slice_source(object, target_ty)?;
-        let elem_llvm = self.get_any_llvm_type(&element_ty)?;
-        let slot = self.slice_element_ptr(base, &element_ty, len, index, index.span.start)?;
+        let Type::Slice(element) = target_ty.referent() else {
+            return Err(CodegenError::InternalError(format!(
+                "slice element assignment target is not a slice: {target_ty:?}"
+            )));
+        };
+        let elem_llvm = self.get_any_llvm_type(element)?;
+        // The value is evaluated before the place, as in every other place form.
         let val = self.codegen_expr(value)?;
-        let val = self.coerce_if_needed(val, elem_llvm, &element_ty)?;
+        let val = self.coerce_if_needed(val, elem_llvm, element)?;
+        let mark = self.in_flight_mark();
+        if self.is_fresh_value(value) || self.is_fresh_string(value) {
+            self.hold_in_flight(val, element);
+        }
+        let (base, element_ty, len) = self.slice_source(object, target_ty)?;
+        let slot = self.slice_element_ptr(base, &element_ty, len, index, index.span.start)?;
+        self.settle_in_flight(mark);
+        self.drop_displaced_through_borrow(slot, &element_ty)?;
         self.builder.build_store(slot, val)?;
         self.mark_moved_for_drop(value)?;
         Ok(())

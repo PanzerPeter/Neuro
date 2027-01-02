@@ -4,6 +4,14 @@ use crate::ModuleError;
 
 use super::{ModuleGraph, ROOT, Reexport, canonical_name};
 
+/// The functions the compiler provides in every module. No module declares them, so a
+/// reference to one that no scope accounts for is left for the type checker.
+const BUILTIN_FUNCTIONS: [&str; 4] = ["assert", "grad", "panic", "unreachable"];
+
+pub(crate) fn is_builtin_function(name: &str) -> bool {
+    BUILTIN_FUNCTIONS.contains(&name)
+}
+
 impl ModuleGraph {
     /// Reject reaching module `target` from `from` when it is an inline block that keeps
     /// to its enclosing module: a block without `export` is reached only from inside the
@@ -142,13 +150,14 @@ impl ModuleGraph {
     /// module path in front of it, or the bare name for the root.
     ///
     /// `std::prelude`'s names stay bare like the root's: they are the language's own `Option`
-    /// and `Range`, which the later passes know by name. A root declaration of one of them
-    /// therefore takes the root file's stem as its path, so the two coexist.
+    /// and `Range`, which the later passes know by name. A root declaration of one of them,
+    /// or of a builtin function, therefore takes the root file's stem as its path, so the
+    /// two coexist.
     pub(crate) fn canonical(&self, id: usize, name: &str) -> String {
         if Some(id) == self.prelude {
             return name.to_string();
         }
-        if id == ROOT && self.prelude_declares(name) {
+        if id == ROOT && (self.prelude_declares(name) || is_builtin_function(name)) {
             let stem = self.modules[ROOT]
                 .file
                 .file_stem()

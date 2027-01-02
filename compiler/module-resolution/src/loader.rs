@@ -3,7 +3,7 @@
 //! A module is pulled in only when a qualified path reaches into it, which is why a
 //! directory holding a dozen unrelated single-file programs still compiles one at a time.
 
-mod names;
+pub(crate) mod names;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

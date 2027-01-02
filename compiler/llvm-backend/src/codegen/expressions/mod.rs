@@ -13,7 +13,7 @@ mod format_float;
 mod format_helpers;
 mod format_layout;
 mod fp8;
-mod interp;
+pub(crate) mod interp;
 mod literals;
 pub(crate) mod matches;
 mod methods;
@@ -67,7 +67,24 @@ impl<'ctx> CodegenContext<'ctx> {
     /// Generate code for an expression. The HIR carries the resolved type on every
     /// node (`expr.ty`), so the backend reads it directly instead of consulting a
     /// span-keyed side table.
+    ///
+    /// An expression that never produces its value (`panic("x")` as an argument) still
+    /// answers with one of the type its reader expects, in a block nothing reaches.
     pub(crate) fn codegen_expr(&mut self, expr: &HirExpr) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let value = self.codegen_expr_kind(expr)?;
+        if !self.current_block_terminated() {
+            return Ok(value);
+        }
+        self.open_dead_block()?;
+        // A position that takes any integer type, an index or a range bound, gives none.
+        if matches!(expr.ty, neuro_hir::HirType::Void) {
+            return Ok(value);
+        }
+        let ty = self.get_any_llvm_type(&Type::from_hir(&expr.ty))?;
+        Ok(ty.const_zero())
+    }
+
+    fn codegen_expr_kind(&mut self, expr: &HirExpr) -> CodegenResult<BasicValueEnum<'ctx>> {
         match &expr.kind {
             HirExprKind::TensorExtent { tensor, axis } => self.codegen_tensor_extent(tensor, *axis),
             HirExprKind::Cast { value } => {
@@ -644,6 +661,44 @@ impl<'ctx> CodegenContext<'ctx> {
             Type::Struct(name) => Ok(self.get_struct_llvm_type(name)?.into()),
             other => self.type_mapper.map_type(other),
         }
+    }
+
+    /// Move to a block nothing branches to, for the code a reader emits after a value
+    /// that never arrives. An `unreachable` marks it, so it counts as terminated until
+    /// something is emitted; [`Self::close_dead_blocks`] makes each block well formed.
+    fn open_dead_block(&mut self) -> CodegenResult<()> {
+        let current = self.builder.get_insert_block();
+        let terminator = current.and_then(|block| block.get_terminator());
+        if terminator.is_some_and(|last| self.dead_block_marks.contains(&last)) {
+            return Ok(());
+        }
+        let parent_fn = current
+            .and_then(|block| block.get_parent())
+            .ok_or_else(|| CodegenError::InternalError("value outside a function".to_string()))?;
+        let dead_bb = self.context.append_basic_block(parent_fn, "dead");
+        self.builder.position_at_end(dead_bb);
+        self.dead_block_marks
+            .push(self.builder.build_unreachable()?);
+        Ok(())
+    }
+
+    /// Drop the mark of every dead block that code followed into, and terminate the ones
+    /// that code left open.
+    pub(crate) fn close_dead_blocks(&mut self) -> CodegenResult<()> {
+        for mark in std::mem::take(&mut self.dead_block_marks) {
+            let Some(block) = mark.get_parent() else {
+                continue;
+            };
+            if block.get_last_instruction() == Some(mark) {
+                continue;
+            }
+            mark.erase_from_basic_block();
+            if block.get_terminator().is_none() {
+                self.builder.position_at_end(block);
+                self.builder.build_unreachable()?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn current_block_terminated(&self) -> bool {

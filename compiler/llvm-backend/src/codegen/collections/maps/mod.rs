@@ -73,14 +73,17 @@ impl<'ctx> CodegenContext<'ctx> {
 
         match method {
             "insert" => {
-                let key = self.lower_map_argument(args, 0, &key_ty)?;
-                let value = self.lower_map_argument(args, 1, &value_ty)?;
                 // Both operands move into the map, so each is made to own its bytes here.
                 // The helper stores the key only for a new entry and drops it otherwise.
+                let key = self.lower_map_argument(args, 0, &key_ty)?;
                 let key = match args.first() {
                     Some(expr) => self.value_for_collection_slot(expr, key)?,
                     None => key,
                 };
+                let mark = self.in_flight_mark();
+                self.hold_in_flight(key, &key_ty);
+                let value = self.lower_map_argument(args, 1, &value_ty)?;
+                self.settle_in_flight(mark);
                 let value = match args.get(1) {
                     Some(expr) => self.value_for_collection_slot(expr, value)?,
                     None => value,

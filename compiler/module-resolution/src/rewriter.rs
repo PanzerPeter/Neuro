@@ -11,6 +11,7 @@ use ast_types::{EnumPatternPayload, Expr, Pattern};
 use shared_types::Identifier;
 
 use crate::imports::ImportScope;
+use crate::loader::names::is_builtin_function;
 use crate::loader::{ModuleGraph, site_segments, split_segments};
 use crate::walk::{Site, walk_items};
 use crate::{ModuleError, StandardLibrary};
@@ -132,7 +133,9 @@ impl Resolver<'_> {
     /// The root's declarations keep their bare names, so such a name would otherwise land on
     /// the root's item from a module that never imported it, private or not.
     fn reject_root_leak(&self, name: &str) -> Result<(), ModuleError> {
-        if self.graph.encloses(ROOT, self.from) || !self.graph.modules[ROOT].declared.contains(name)
+        if self.graph.encloses(ROOT, self.from)
+            || !self.graph.modules[ROOT].declared.contains(name)
+            || is_builtin_function(name)
         {
             return Ok(());
         }

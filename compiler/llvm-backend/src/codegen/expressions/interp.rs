@@ -56,7 +56,8 @@ enum PieceOwner<'ctx> {
 }
 
 /// A rendered piece: its `{ ptr, len }` fat pointer and who owns the bytes.
-struct Piece<'ctx> {
+#[derive(Clone)]
+pub(crate) struct Piece<'ctx> {
     ptr: PointerValue<'ctx>,
     len: IntValue<'ctx>,
     owner: PieceOwner<'ctx>,
@@ -70,6 +71,7 @@ impl<'ctx> CodegenContext<'ctx> {
         parts: &[HirInterpPart],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let mut pieces: Vec<Piece<'ctx>> = Vec::with_capacity(parts.len());
+        let mark = self.in_flight_mark();
 
         for part in parts {
             match part {
@@ -99,10 +101,13 @@ impl<'ctx> CodegenContext<'ctx> {
                         self.drop_unbound_temporary(expr, value)?;
                     }
                     let (ptr, len) = self.split_string_value(rendered)?;
-                    pieces.push(Piece { ptr, len, owner });
+                    let piece = Piece { ptr, len, owner };
+                    self.hold_piece_in_flight(&piece);
+                    pieces.push(piece);
                 }
             }
         }
+        self.settle_in_flight(mark);
 
         let joined = self.build_concat(&pieces)?;
 
@@ -140,7 +145,7 @@ impl<'ctx> CodegenContext<'ctx> {
     }
 
     /// Release a rendered piece's buffer, if the rendering allocated it.
-    fn free_piece(&self, piece: &Piece<'ctx>) -> CodegenResult<()> {
+    pub(crate) fn free_piece(&self, piece: &Piece<'ctx>) -> CodegenResult<()> {
         match piece.owner {
             PieceOwner::Borrowed => Ok(()),
             PieceOwner::Owned => {

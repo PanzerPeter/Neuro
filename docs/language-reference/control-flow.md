@@ -367,7 +367,7 @@ The position is a count of iterations, not a value the sequence holds, which is 
 A `for` head may end in a chain of `.map(f)` / `.filter(p)` calls, which need no adapter type of their own:
 
 - `.map(f)` replaces each element with `f(element)`;
-- `.filter(p)` drops each element for which `p(element)` is false.
+- `.filter(p)` drops each element for which `p(element)` is false. The predicate takes a `Copy` element itself and borrows any other (`&T`), since the loop body still needs it.
 
 ```neuro
 for value in [1, 2, 3, 4].map(|x| x * 2) {
@@ -403,7 +403,7 @@ for (rank, value) in [10, 3, 20, 4, 30].filter(|x: i32| -> bool { x >= 10 }).enu
 
 A `.filter` predicate must return `bool` and a `.map` function must return a value; a function that does not take the element type is rejected where the head is written.
 
-**Head form.** Written in a `for` head, `.map` / `.filter` fold into the loop, as `.enumerate()` does, and build no value. On an iterator outside a `for` head, a [range value](#ranges-as-values) included, the same calls return an adapter value that can be stored or returned (see [Adapter values](#the-iteration-protocol)). The head form's predicate is handed the element itself, while an adapter value's takes a borrow of it; an unannotated closure reads the same either way.
+**Head form.** Written in a `for` head, `.map` / `.filter` fold into the loop, as `.enumerate()` does, and build no value. On an iterator outside a `for` head, a [range value](#ranges-as-values) included, the same calls return an adapter value that can be stored or returned (see [Adapter values](#the-iteration-protocol)). The head form's predicate is handed a `Copy` element itself, while an adapter value's always takes a borrow; an unannotated closure reads the same either way. In a generic body, write the parameter's type: `|x: &T|`.
 
 ### The Iteration Protocol
 
@@ -655,6 +655,8 @@ match token {
 ```
 
 With a guard, `A | B if g` means `A if g, B if g`: a failed guard moves on to the next alternative, so the guard can run more than once.
+
+A guard only reads. It cannot move a value out, because a guard that fails hands the value to the next arm, and it cannot assign a scrutinee that owns something. Pass a borrow (`if is_long(&w)`) or a `.clone()`.
 
 ### `@` Bindings
 

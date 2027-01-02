@@ -79,11 +79,28 @@ impl TypeChecker {
             LoopAdapterKind::Filter => Type::Bool,
             LoopAdapterKind::Map => Type::Unknown,
         };
-        let context = closure_context(
-            &adapter.callee,
-            vec![element.clone().unwrap_or(Type::Unknown)],
-            answer,
-        );
+        // The element a predicate accepts is the one the loop binds, so one that is not
+        // `Copy` is lent to it.
+        let taken = element.clone().map(|ty| match adapter.kind {
+            LoopAdapterKind::Filter if self.is_lent_to_predicate(&ty) => Type::Reference {
+                inner: Box::new(ty),
+                mutable: false,
+            },
+            _ => ty,
+        });
+        // Whether `T` itself copies is an instance's answer, and an instance's body is
+        // compiled from the source alone: there the predicate writes `&T` out.
+        let inferred = match (&element, &taken) {
+            (Some(element), Some(taken))
+                if element != taken
+                    && !matches!(element, Type::Collection { .. } | Type::Tensor { .. })
+                    && self.mentions_type_parameter(element) =>
+            {
+                Type::Unknown
+            }
+            _ => taken.clone().unwrap_or(Type::Unknown),
+        };
+        let context = closure_context(&adapter.callee, vec![inferred], answer);
         // The function value is READ, not moved: it is evaluated once, called per
         // element, and stays usable after the loop. A borrowing closure literal written
         // here dies with the loop, which holds its borrows (`hold_adapter_borrows`).
@@ -105,13 +122,13 @@ impl TypeChecker {
             }
         };
 
-        if let Some(element) = &element
-            && !matches!(element, Type::Unknown)
-            && !self.assignable(element, &param)
+        if let Some(taken) = &taken
+            && !matches!(taken, Type::Unknown)
+            && !self.assignable(taken, &param)
         {
             self.record_error(TypeError::LoopAdapterInput {
                 adapter: name.clone(),
-                expected: element.clone(),
+                expected: taken.clone(),
                 found: param,
                 span: adapter.span,
             });
@@ -142,6 +159,12 @@ impl TypeChecker {
                 Some(ret)
             }
         }
+    }
+
+    /// Whether a `.filter` predicate takes an element of type `ty` as a `&T`. A borrow is
+    /// passed as it is, a `&mut` one included.
+    fn is_lent_to_predicate(&self, ty: &Type) -> bool {
+        !matches!(ty, Type::Reference { .. }) && self.is_type_move_tracked(ty)
     }
 }
 

@@ -1325,6 +1325,11 @@ pub enum TypeError {
     MovedInLoopBody { name: String, span: Span },
 
     #[error(
+        "'{name}' is moved out inside a `match` guard: a guard that fails hands the value to the next arm, which would find it gone. Borrow it with `&`, or move a `.clone()` instead"
+    )]
+    MovedInMatchGuard { name: String, span: Span },
+
+    #[error(
         "cannot move out of '{name}': it is reached through a `&` borrow, which owns nothing to give away; bind a `.clone()` instead, or take the value by a binding that owns it"
     )]
     CannotMoveOutOfBorrow { name: String, span: Span },
@@ -1683,6 +1688,11 @@ pub enum TypeError {
         "this `match` never runs an arm: its scrutinee leaves before it produces a value; remove the `match` and keep the scrutinee"
     )]
     MatchOnDivergingValue { span: Span },
+
+    #[error(
+        "this expression leaves before it produces a value, and nothing here says what type the value would have; write it as a statement of its own"
+    )]
+    DivergingOperand { span: Span },
 
     #[error(
         "this pattern matches {pattern_ty} but the value being matched has type {scrutinee_ty}"
@@ -2125,6 +2135,7 @@ impl TypeError {
             | Self::ValElseBindingOnOption { span, .. }
             | Self::UseOfMovedValue { span, .. }
             | Self::MovedInLoopBody { span, .. }
+            | Self::MovedInMatchGuard { span, .. }
             | Self::CannotMoveOutOfBorrow { span, .. }
             | Self::CannotMoveOutOfCollection { span, .. }
             | Self::CannotBorrowValue { span, .. }
@@ -2198,6 +2209,7 @@ impl TypeError {
             | Self::NonExhaustiveMatch { span, .. }
             | Self::UnsupportedMatchScrutinee { span, .. }
             | Self::MatchOnDivergingValue { span }
+            | Self::DivergingOperand { span }
             | Self::PatternTypeMismatch { span, .. }
             | Self::MatchArmTypeMismatch { span, .. }
             | Self::InvalidRangePattern { span, .. }

@@ -489,7 +489,12 @@ impl<'ctx> CodegenContext<'ctx> {
         }
 
         let lhs = self.codegen_expr(left)?;
+        let mark = self.in_flight_mark();
+        if self.is_fresh_value(left) || self.is_fresh_string(left) {
+            self.hold_in_flight(lhs, left_ty);
+        }
         let rhs = self.codegen_expr(right)?;
+        self.settle_in_flight(mark);
 
         // String equality compares UTF-8 bytes. Either operand may be an
         // owned `string` (a `{ ptr, len }` struct value) or a `&string` slice (a

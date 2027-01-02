@@ -10,6 +10,10 @@ use crate::errors::TypeError;
 use crate::type_checkers::val_else::expr_diverges;
 use crate::types::{ArrayLen, Type};
 
+/// The name a guard's borrow of the scrutinee is held under. `$` cannot appear in a source
+/// identifier, so no binding can collide with it.
+const GUARD_HOLDER: &str = "$guard";
+
 impl TypeChecker {
     /// Type-check a `match` expression and return its result type.
     pub(crate) fn check_match(
@@ -170,12 +174,7 @@ impl TypeChecker {
         }
 
         if let Some(guard) = &arm.guard {
-            let guard_ty = self
-                .check_expr(guard, Some(&Type::Bool))
-                .unwrap_or(Type::Unknown);
-            if !matches!(guard_ty, Type::Unknown) && !guard_ty.is_bool() {
-                self.report_condition_type(guard_ty, guard.span());
-            }
+            self.check_guard(guard, scrutinee, scrut_ty);
         }
 
         let body_ty = self
@@ -190,6 +189,44 @@ impl TypeChecker {
             return (Type::Unknown, binds_owner);
         }
         (body_ty, binds_owner)
+    }
+
+    /// Check an arm's guard. A guard that fails hands the whole value to the next arm, and
+    /// one over several alternatives may run again, so it moves nothing, and a scrutinee
+    /// that owns something stays as it was matched: it is borrowed while the guard runs.
+    fn check_guard(&mut self, guard: &Expr, scrutinee: &Expr, scrut_ty: &Type) {
+        let before = self.symbols.snapshot_moves();
+        self.symbols.push_scope();
+        let root = Self::place_root_name(scrutinee);
+        if self.is_type_move_tracked(scrut_ty)
+            && let Some(root) = &root
+            && self
+                .symbols
+                .define(GUARD_HOLDER.to_string(), Type::Void, false)
+                .is_ok()
+        {
+            let path = Self::borrow_path(scrutinee);
+            self.symbols.add_transient_borrow_at(root, &path, false);
+            self.symbols
+                .attach_borrow_at(GUARD_HOLDER, root, &path, false);
+        }
+        let guard_ty = self
+            .check_expr(guard, Some(&Type::Bool))
+            .unwrap_or(Type::Unknown);
+        self.pop_scope();
+        if !matches!(guard_ty, Type::Unknown) && !guard_ty.is_bool() {
+            self.report_condition_type(guard_ty, guard.span());
+        }
+        let moved = self.symbols.moves_since(&before);
+        if !moved.is_empty() {
+            self.symbols.restore_moves(&before);
+        }
+        // A move of the scrutinee has been reported as one under the guard's borrow.
+        for (name, span) in moved {
+            if Some(&name) != root.as_ref() {
+                self.record_error(TypeError::MovedInMatchGuard { name, span });
+            }
+        }
     }
 
     /// Every alternative of an arm feeds one body, so each binds what the first does.

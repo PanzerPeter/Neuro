@@ -25,16 +25,20 @@ impl<'ctx> CodegenContext<'ctx> {
         payload: &[HirExpr],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let mut fields = Vec::with_capacity(payload.len());
+        let mark = self.in_flight_mark();
         for field in payload {
             let field_ty = Type::from_hir(&field.ty);
-            fields.push((self.codegen_expr(field)?, field_ty.clone()));
+            let value = self.codegen_expr(field)?;
             // What moves in is the enum's now, so the place it came from must not release
             // it: a typed owner is released by the enum's drop under the tag switch. A
             // `string` position is disowned too, though no enum releases it (BUG-082): the
             // enum can outlive its source, through a return or a store into an outer holder,
             // and a source left owning would free the buffer under it.
             self.mark_moved_for_drop(field)?;
+            self.hold_in_flight(value, &field_ty);
+            fields.push((value, field_ty));
         }
+        self.settle_in_flight(mark);
         let borrowed: Vec<(BasicValueEnum<'ctx>, &Type)> =
             fields.iter().map(|(v, t)| (*v, t)).collect();
         self.codegen_enum_value(enum_name, tag, &borrowed)

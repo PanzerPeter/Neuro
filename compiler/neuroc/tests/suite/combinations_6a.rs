@@ -12,7 +12,7 @@ use crate::compile_harness::{CompileTest, stdout_of};
 use crate::gradient_borrows::forms_over;
 
 /// A program whose equivalent forms print one value each, at `-O 0` and under AddressSanitizer.
-fn prints(name: &str, source: &str, expected: &str) {
+pub(crate) fn prints(name: &str, source: &str, expected: &str) {
     assert_eq!(stdout_of(name, source), expected);
     if cfg!(target_os = "linux") {
         CompileTest::new().run_leak_checked(&format!("asan_{name}"), source);
@@ -2658,4 +2658,601 @@ export func cell(count: i32, each: f64) -> Cell {
         exit: 4,
         device: false,
     });
+}
+
+// Rows of the 2027-01-02 pass.
+
+#[test]
+fn handovers_across_a_module() {
+    check(&Row {
+        name: "handovers_across_a_module",
+        files: &[
+            (
+                "handovers_main.nr",
+                r##"// guards, a `.filter` head, an early exit beside operands and a slice store, all defined in an imported module.
+// oracle: 6 when the text matches the one worked by hand
+import handovers_lib::{Tok, Row, mk, s, classify, keep, row, fill}
+func main() -> i32 {
+    mut o: string = ""
+    for r in 0..8 {
+        o = ""
+        o = o + classify(mk(3), 3u64) + classify(mk(3), 9u64) + classify(Tok::W(s(5)), 1u64) + classify(Tok::End, 1u64)
+        mut v: Vec<Row> = Vec::new()
+        for k in 0..5 { match row(k) { Option::Some(x) => v.push(x), Option::None => { o = o + "-" } } }
+        v.push(Row { id: 9, ..Row { id: 1, name: s(70) } })
+        o = o + keep(v, 1)
+        mut a = [s(1), s(2)]
+        fill(&mut a, 40 + r)
+        o = o + a[0] + a[1]
+    }
+    if o != "s3!others5!other---s3!s3!s70!s47!s47!" {
+        return 1
+    }
+    6
+}
+"##,
+            ),
+            (
+                "handovers_lib.nr",
+                r##"export enum Tok { W(string), T(i32, string), End }
+export struct Row { export id: i32, export name: string }
+export func s(k: i32) -> string { "s{k}" + "!" }
+export func mk(k: i32) -> Tok { Tok::T(k, s(k)) }
+export func classify(t: Tok, lim: u64) -> string {
+    match t { Tok::T(n, w) if w.len() > lim + s(n).len() => "long", Tok::T(n, w) if w.len() == lim => w, Tok::W(w) => w, _ => "other" }
+}
+export func keep(v: Vec<Row>, lim: i32) -> string {
+    mut out: string = ""
+    for r in v.filter(|r: &Row| r.id > lim) { out = out + r.name }
+    out
+}
+export func need(k: i32) -> Option<string> { if k % 2 == 0 { Option::None } else { Option::Some(s(k)) } }
+export func row(k: i32) -> Option<Row> { Option::Some(Row { id: k, name: s(k) + need(k)? }) }
+export func fill(xs: &mut [string], k: i32) { for i in 0..xs.len() { xs[i] = s(k) } }
+"##,
+            ),
+        ],
+        exit: 6,
+        device: false,
+    });
+}
+
+/// The ownership of guards, `&mut self` writes and by-value methods through a bound, a trait
+/// object and a generic struct, in a loop.
+#[test]
+fn guards_and_stores_through_bounds_and_trait_objects() {
+    prints(
+        "guards_and_stores_through_bounds_and_trait_objects.nr",
+        r##"trait Shape { func name(&self) -> string
+    func grow(&mut self, by: string) -> u64 }
+trait Pick { func pick(self, lim: u64) -> Option<string> }
+struct Box2 { a: string, b: string }
+impl Shape for Box2 {
+    func name(&self) -> string { match self.b.len() { 0u64 => "none", n if n > 3 && (self.a + "x").len() > 2 => "big" + self.a, _ => self.b.clone() } }
+    func grow(&mut self, by: string) -> u64 { self.b = self.b + by
+        self.name().len() }
+}
+impl Pick for Box2 {
+    func pick(self, lim: u64) -> Option<string> { match self { Box2 { a, b } if b.len() > lim => Option::Some(a + b), Box2 { a, .. } if a.len() > lim => Option::Some(a), _ => Option::None } }
+}
+struct Cell<T> { v: Vec<T>, tag: string }
+impl<T: Shape + Pick> Cell<T> {
+    func total(&self) -> u64 { mut n = 0u64
+        for x in &self.v { n = n + x.name().len() }
+        n }
+    func first(self, lim: u64) -> Option<string> { mut out: Option<string> = Option::None
+        for x in self.v { out = match x.pick(lim) { Option::Some(y) if out.is_none() => Option::Some(y + self.tag), _ => out } }
+        out }
+}
+func s(k: i32) -> string { "s{k}" + "!" }
+func bound<T: Shape>(x: &mut T, k: i32) -> string { x.grow(s(k))
+    x.name() + x.name() }
+func dynn(x: &mut dyn Shape, k: i32) -> string { x.grow(s(k))
+    x.name() + x.name() }
+func main() -> i32 {
+    mut o: string = ""
+    for r in 0..8 {
+        mut a = Box2 { a: s(1), b: "" }
+        mut b = Box2 { a: s(1), b: "" }
+        o = a.name() + bound(&mut a, 2) + dynn(&mut b, 2) + bound(&mut a, 3) + dynn(&mut b, 3)
+        mut v: Vec<Box2> = Vec::new()
+        v.push(a)
+        v.push(b)
+        val c = Cell { v: v, tag: "#" }
+        o = o + " {c.total()} {c.first(4u64) ?? "nil"}"
+    }
+    println(o)
+    0
+}
+"##,
+        "nones2!s2!s2!s2!bigs1!bigs1!bigs1!bigs1! 12 s1!s2!s3!#\n",
+    );
+}
+
+/// Early exits, slice stores and guards over tensors, inside a `pool` and outside one.
+#[test]
+fn tensors_handed_over_inside_and_outside_a_pool() {
+    prints(
+        "tensors_handed_over_inside_and_outside_a_pool.nr",
+        r##"struct M { w: Tensor<f32, [2]>, n: string }
+func s(k: i32) -> string { "s{k}" + "!" }
+func t(k: f32) -> Tensor<f32, [2]> { Tensor::<f32, [2]>::ones() * k }
+func need(k: i32) -> Option<f32> { if k > 2 { Option::None } else { Option::Some(k as f32) } }
+func sum2(a: Tensor<f32, [2]>, b: Tensor<f32, [2]>) -> f32 { (a + b).sum() }
+func early(k: i32) -> Option<f32> { Option::Some(sum2(t(1.0), t(need(k)?))) }
+func st(k: i32) -> Option<M> { Option::Some(M { w: t(3.0), n: s(need(k)? as i32) }) }
+func put(xs: &mut [Tensor<f32, [2]>], k: f32) { xs[1] = t(k) }
+func g(m: M, lim: f32) -> f32 { match m { M { w, n } if w.sum() > lim => w.sum(), M { w, .. } if t(2.0).sum() > lim => -1.0, _ => 0.0 } }
+func main() -> i32 {
+    mut acc = 0.0f32
+    for i in 0..5 {
+        acc = acc + (early(i) ?? 100.0)
+        acc = acc + (match st(i) { Option::Some(m) => m.w.sum(), Option::None => 1000.0 })
+        mut a = [t(1.0), t(2.0)]
+        put(&mut a, 5.0)
+        acc = acc + a[1].sum()
+        acc = acc + g(M { w: t(1.0), n: s(1) }, 1.0) + g(M { w: t(1.0), n: s(1) }, 3.0) + g(M { w: t(1.0), n: s(1) }, 9.0)
+        pool { val b = early(i) ?? 7.0
+            mut c = [t(1.0), t(2.0)]
+            put(&mut c, 4.0)
+            acc = acc + b + c[1].sum() + g(M { w: t(1.0), n: s(1) }, 1.0) }
+    }
+    println("{acc}")
+    0
+}
+"##,
+        "2361.0\n",
+    );
+}
+
+/// `@grad` bodies over a guarded `match`, a refilled array, `continue`, a slice head and a
+/// diverging arm. Values and gradients worked by hand.
+#[test]
+fn gradients_through_guards_and_diverging_arms() {
+    prints(
+        "gradients_through_guards_and_diverging_arms.nr",
+        r##"enum K { A, B(f32) }
+func need(k: i32) -> Option<f32> { if k > 2 { Option::None } else { Option::Some(k as f32) } }
+@grad
+func g1(x: &f32, k: K) -> f32 { match k { K::B(c) if c > 2.0 => *x * c, K::B(c) => x * *x * c, K::A => *x } }
+@grad
+func g2(x: &f32, k: i32) -> f32 { mut a = [*x, *x * 2.0]
+    a[1] = a[0] * 3.0
+    val s: f32 = if k > 1 { a[1] * *x } else { a[0] + a[1] }
+    s }
+@grad
+func g3(x: &f32, n: i32) -> f32 { mut s = 0.0f32
+    for i in 0..n { if i % 2 == 0 { continue }
+        s += *x * (i as f32) }
+    s }
+@grad
+func g4(x: &f32, v: &[f32]) -> f32 { mut s = 0.0f32
+    for c in v { if *c > 2.0 { s += *x * *x * *c } else { s += *x } }
+    s }
+@grad
+func g5(x: &f32, k: i32) -> f32 { val c: f32 = need(k) ?? 5.0
+    val y: f32 = if c > 100.0 { panic("no") } else { *x * c }
+    y * y }
+func main() -> i32 {
+    val x = 3.0f32
+    val (a, ga) = grad(g1(&x, K::B(4.0)))
+    val (b, gb) = grad(g1(&x, K::B(2.0)))
+    val (c, gc) = grad(g1(&x, K::A))
+    val (d, gd) = grad(g2(&x, 2))
+    val (e, ge) = grad(g2(&x, 1))
+    val (f, gf) = grad(g3(&x, 6))
+    val v = [1.0f32, 3.0, 2.0, 5.0]
+    val (h, gh) = grad(g4(&x, &v))
+    val (i, gi) = grad(g5(&x, 2))
+    val (j, gj) = grad(g5(&x, 7))
+    println("{a} {ga} {b} {gb} {c} {gc} {d} {gd} {e} {ge} {f} {gf} {h} {gh} {i} {gi} {j} {gj}")
+    0
+}
+"##,
+        "12.0 4.0 18.0 12.0 3.0 1.0 27.0 18.0 12.0 4.0 27.0 9.0 78.0 50.0 36.0 24.0 225.0 150.0\n",
+    );
+}
+
+/// Owning iterators consumed whole, half way, strided, reversed and through adapters.
+#[test]
+fn consuming_iterators_in_every_head_form() {
+    prints(
+        "consuming_iterators_in_every_head_form.nr",
+        r##"// consuming adapters over owners, cut short at every end
+struct Names { left: Vec<string>, made: i32 }
+impl Iterator for Names { type Item = string
+    func next(&mut self) -> Option<string> { self.made += 1
+        self.left.pop() } }
+func names(n: i32) -> Names { mut v: Vec<string> = Vec::new()
+    for i in 0..n { v.push("n{i}" + "!") }
+    Names { left: v, made: 0 } }
+func total(v: &Vec<string>) -> u64 { mut t: u64 = 0
+    for s in v { t += s.len() }
+    t }
+func all(it: impl Iterator<Item = string>) -> string { mut o = "" + ""
+    for s in it { o = o + s }
+    o }
+func main() -> i32 {
+    for r in 0..8 { val on = r == 7
+        val a = all(names(5))
+        val e = all(names(5).filter(|s| s.len() > 2).map(|s| s + "?"))
+        mut it = names(6)
+        for s in &mut it { if s == "n4!" { break } }
+        val k = all(it)
+        val l = all(names(7).step(3))
+        mut seen: Vec<string> = Vec::new()
+        for (i, s) in names(5).enumerate() { if i == 3 { break }
+            if i == 1 { continue }
+            seen.push(s) }
+        val pre = "p" + "q"
+        mut n = 0
+        for s in names(4).map(|s| pre + s).filter(|s| { n += 1
+                s != "pqn1!" }) { seen.push(s) }
+        val m = all(names(3).enumerate().filter(|p| p.0 % 2 == 0).map(|p| p.1))
+        val z = seen.iter().rev().step(2)
+        mut zz = "" + ""
+        for s in z { zz = zz + s + "." }
+        val arr = [names(2), names(3)]
+        mut t = 0
+        for w in arr { for x in w { t += x.len() as i32
+                if x == "n1!" { break } } }
+        if on { println("{a} {e} {k} {l} {m} {n} {zz} {t} {total(&seen)}") }
+    }
+    0
+}
+"##,
+        "n4!n3!n2!n1!n0! n4!?n3!?n2!?n1!?n0!? n3!n2!n1!n0! n6!n3!n0! n2!n0! 4 pqn0!.pqn3!.n4!. 9 21\n",
+    );
+}
+
+/// Binding alternatives, `@`, guards, nested payloads and slice patterns over values that own.
+#[test]
+fn owning_patterns_in_every_match_form() {
+    prints(
+        "owning_patterns_in_every_match_form.nr",
+        r##"// or-patterns that bind owners, guards, `@`, nested enums, slices
+enum Tok { Word(string), Pair(string, string), Num { v: i32, tag: string }, End }
+func mk(k: i32) -> Tok { if k == 0 { Tok::Word("w" + "0") } else if k == 1 { Tok::Pair("a" + "b", "c" + "d") } else if k == 2 { Tok::Num { v: 7, tag: "t" + "g" } } else if k == 3 { Tok::Num { v: 40, tag: "u" + "v" } } else { Tok::End } }
+func name(t: Tok) -> string { match t {
+        Tok::Pair(_, s) | Tok::Word(s) | Tok::Num { tag: s, v: 0..=9 } => s,
+        Tok::Num { v, .. } if v > 50 => "big",
+        Tok::Num { v: n @ 10..=45, tag } => "{tag}{n}",
+        Tok::Num { .. } => "rest",
+        Tok::End => "end" } }
+func name2(t: Tok) -> string {
+    if val Tok::Pair(_, s) = t { return s } else { return "no" } }
+func name3(o: Option<Tok>) -> string {
+    val Option::Some(Tok::Word(w)) = o else { return "miss" }
+    w }
+func name4(o: Result<Option<Tok>, string>) -> string { match o {
+        Result::Ok(Option::Some(whole @ Tok::Pair(_, _))) => name(whole) + "P",
+        Result::Ok(Option::Some(Tok::Word(a))) => a + "W",
+        Result::Ok(Option::None) => "none",
+        Result::Err(e) => e,
+        Result::Ok(_) => "other" } }
+func sl(s: &[string]) -> string { match s {
+        [] => "empty",
+        [_] => s[0].clone(),
+        [_, _, ..rest] if rest.len() == 1 => s[0] + rest[0],
+        [_, ..rest] => s[0] + sl(rest) } }
+func main() -> i32 {
+    for r in 0..8 { val on = r == 7
+        mut o = "" + ""
+        for k in 0..5 { o = o + name(mk(k)) + "," + name2(mk(k)) + "," + name3(Option::Some(mk(k))) + "," + name4(Result::Ok(Option::Some(mk(k)))) + ";" }
+        val p = name4(Result::Err("er" + "r")) + name4(Result::Ok(Option::None)) + name3(Option::None)
+        mut v: Vec<string> = Vec::new()
+        mut q = sl(&v)
+        for i in 0..5 { v.push("{i}" + "x")
+            q = q + "/" + sl(&v) }
+        if on { println("{o}")
+            println("{p} {q}") }
+    }
+    0
+}
+"##,
+        "w0,no,w0,w0W;cd,cd,miss,cdP;tg,no,miss,other;uv40,no,miss,other;end,no,miss,other;\nerrnonemiss empty/0x/0x1x/0x2x/0x1x3x/0x1x2x4x\n",
+    );
+}
+
+/// Operators, compound assignment and comparisons over values that own.
+#[test]
+fn owning_operands_of_every_operator() {
+    prints(
+        "owning_operands_of_every_operator.nr",
+        r##"// operator impls by argument list, through bounds and OP=, on owners
+struct M { v: Vec<i32>, n: string }
+impl Clone for M { func clone(&self) -> M { mut v: Vec<i32> = Vec::new()
+        for x in &self.v { v.push(*x) }
+        M { v, n: self.n.clone() } } }
+impl PartialEq for M { func eq(&self, rhs: &M) -> bool { self.n == rhs.n && self.v.len() == rhs.v.len() } }
+func m(a: i32) -> M { mut v: Vec<i32> = Vec::new()
+    v.push(a)
+    M { v, n: "m{a}" } }
+impl Add for M { type Output = M
+    func add(self, rhs: M) -> M { mut s = self
+        for x in rhs.v { s.v.push(x) }
+        s.n = s.n + "+" + rhs.n
+        s } }
+impl Add<&M> for M { type Output = M
+    func add(self, rhs: &M) -> M { mut s = self
+        for x in &rhs.v { s.v.push(*x) }
+        s.n = s.n + "&" + rhs.n
+        s } }
+impl Add<i32> for M { type Output = M
+    func add(self, rhs: i32) -> M { mut s = self
+        s.v.push(rhs)
+        s } }
+impl AddAssign<string> for M { func add_assign(&mut self, rhs: string) { self.n = self.n + rhs } }
+impl Neg for M { type Output = M
+    func neg(self) -> M { M { v: self.v, n: "-" + self.n } } }
+func twice<T: Add<Output = T> + Clone>(a: &T) -> T { a.clone() + a.clone() }
+func grow(a: &mut M, s: string) { *a += s }
+struct H { ms: Vec<M>, one: M, t: (M, i32) }
+func main() -> i32 {
+    for r in 0..8 { val on = r == 7
+        val a = m(1)
+        val b = a.clone() + &a + m(2) + 3
+        val c = -(b.clone() + &b)
+        val d = twice(&b)
+        mut h = H { ms: Vec::new(), one: m(5), t: (m(6), 1) }
+        h.ms.push(m(7))
+        h.ms[0] += "x" + "y"
+        h.one += "z" + "{r}"
+        h.t.0 += "w" + ""
+        grow(&mut h.ms[0], "g" + "h")
+        grow(&mut h.t.0, "ij" + "")
+        h.one = h.one + m(8)
+        h.one = h.one.clone() + &h.t.0
+        mut e = m(9)
+        e = e + m(1) + 4
+        e += "q" + "q"
+        val same = e == e.clone()
+        val f = (m(1) + 2).v.len() + (-m(3)).n.len()
+        if on { println("{b.n} {b.v.len()} {c.n} {c.v.len()} {d.v.len()} {h.ms[0].n} {h.one.n} {h.t.0.n}")
+            println("{e.v[0]}{e.v[1]}{e.v[2]}{e.n} {same} {f}") }
+    }
+    0
+}
+"##,
+        "m1&m1+m2 4 -m1&m1+m2&m1&m1+m2 8 8 m7xygh m5z7+m8&m6wij m6wij\n914m9+m1qq true 5\n",
+    );
+}
+
+/// Destructor order over moves, shadowing, loops and early exits.
+#[test]
+fn destructors_across_moves_and_exits() {
+    prints(
+        "destructors_across_moves_and_exits.nr",
+        r##"// destructor order and count over early exits, updates, partial moves and replaced values
+struct D { id: i32 }
+impl Drop for D { func drop(&mut self) { print("{self.id} ") } }
+struct P { a: D, b: D, k: i32 }
+enum E { One(D), Two(D, D), Nil }
+impl Drop for E { func drop(&mut self) { print("E ") } }
+func q(n: i32) -> Result<i32, D> { val x = D { id: 10 + n }
+    if n == 1 { return Result::Err(x) }
+    val y = D { id: 20 + n }
+    Result::Ok(y.id) }
+func run(n: i32) -> Result<i32, D> { val g = D { id: 30 + n }
+    val v = q(n)?
+    val h = D { id: 40 + n }
+    Result::Ok(v + h.id) }
+func pick(c: bool) -> D { val a = D { id: 1 }
+    val b = D { id: 2 }
+    if c { a } else { b } }
+func main() -> i32 {
+    val r0 = run(0)
+    println("| a")
+    val r1 = run(1)
+    println("| b")
+    { val x = pick(true)
+        println("| c") }
+    println("| d")
+    { val p = P { a: D { id: 3 }, b: D { id: 4 }, k: 1 }
+        val p2 = P { a: D { id: 5 }, ..p }
+        println("| e") }
+    println("| f")
+    { mut v: Vec<D> = Vec::new()
+        for i in 50..54 { v.push(D { id: i }) }
+        v[1] = D { id: 60 }
+        val z = v.swap_remove(0)
+        v.remove(2)
+        println("| g") }
+    println("| h")
+    for i in 0..4 { val d = D { id: 70 + i }
+        if i == 1 { continue }
+        if i == 2 { break }
+        print("b ") }
+    println("| i")
+    { mut e = E::Two(D { id: 80 }, D { id: 81 })
+        e = E::One(D { id: 82 })
+        println("| j") }
+    println("| k")
+    { val _ = D { id: 90 }
+        val (a, _) = (D { id: 91 }, D { id: 92 })
+        println("| l") }
+    println("| m")
+    val w = loop { val d = D { id: 95 }
+        val f = D { id: 96 }
+        break d }
+    println("| n")
+    match Option::Some(D { id: 97 }) { Option::Some(_) => print("arm "), Option::None => print("no ") }
+    println("| o")
+    0
+}
+"##,
+        "20 10 40 30 | a\n31 | b\n2 | c\n1 | d\n| e\n5 4 3 | f\n51 52 | g\n50 53 60 | h\nb 70 71 72 | i\nE 80 81 | j\nE 82 | k\n| l\n91 92 90 | m\n96 | n\n97 arm | o\n95 11 ",
+    );
+}
+
+/// Owners built in `while val`, `if val` chains, conditions and labelled loops.
+#[test]
+fn owners_built_in_loop_and_branch_heads() {
+    prints(
+        "owners_built_in_loop_and_branch_heads.nr",
+        r##"// owners built in `while val`, `if val` chains, conditions and labelled loops
+struct Q { v: Vec<string>, polls: i32 }
+impl Q { func take(&mut self) -> Option<string> { self.polls += 1
+        self.v.pop() }
+
+    func last2(&self) -> Option<&string> { self.v.get(0) } }
+func fill(n: i32) -> Q { mut v: Vec<string> = Vec::new()
+    for i in 0..n { v.push("q{i}") }
+    Q { v, polls: 0 } }
+func cls(o: Option<string>, r: Result<string, string>) -> string {
+    if val Option::Some(a) = o { a + "1" } else if val Result::Ok(b) = r { b + "2" } else if r2(&("z" + "")) { "3" } else { "4" } }
+func r2(s: &string) -> bool { s.len() == 9 }
+func main() -> i32 { for r in 0..6 { val on = r == 5
+        mut q = fill(5)
+        mut o = "" + ""
+        while val Option::Some(s) = q.take() { if s == "q3" { continue }
+            o = o + s
+            if s == "q1" { break } }
+        mut w = fill(4)
+        'a: loop { val Option::Some(x) = w.take() else { break }
+            for c in x.chars() { if c == '2' { continue 'a }
+                if c == '0' { break 'a } }
+            o = o + "/" + x }
+        val n = while2(&mut w)
+        val p = cls(Option::Some("a" + "b"), Result::Ok("c" + "d")) + cls(Option::None, Result::Ok("c" + "d")) + cls(Option::None, Result::Err("c" + "d"))
+        val z = if ("a" + "b").len() == 2 && ("c" + "d") == "cd" { "T" + "U" } else { "F" }
+        val best = loop { val Option::Some(t) = (loop { mut f3 = fill(3)
+                    break f3.take() }) else { break "none" + "" }
+            val Option::Some(u) = { mut f2 = fill(2)
+                f2.take() } else { continue }
+            break t + u }
+        if on { println("{o} {q.polls} {w.v.len()} {n} {p} {z} {best}") } }
+    0 }
+func while2(q: &mut Q) -> u64 { mut n = 0u64
+    for s in &q.v { n += s.len() }
+    while q.v.len() < 3 { q.v.push("zz" + "z") }
+    n + q.v.len() }
+"##,
+        "q4q2q1/q3/q1 4 3 3 ab1cd24 TU q2q1\n",
+    );
+}
+
+/// Generic structs, functions and methods instantiated with owning types.
+#[test]
+fn owning_instances_of_generic_containers() {
+    prints(
+        "owning_instances_of_generic_containers.nr",
+        r##"// generic containers with size parameters, associated types and `impl Trait` results over owners
+struct Ring<T, CAP> { data: [Option<T>; CAP], head: u64, n: u64 }
+trait Shape { type Out
+    func out(&self) -> Self::Out
+    func twice(&self) -> (Self::Out, Self::Out) { (self.out(), self.out()) } }
+struct A { s: string }
+struct B<T> { t: T, k: i32 }
+impl Shape for A { type Out = string
+    func out(&self) -> string { self.s + "o" } }
+impl<T: Clone> Shape for B<T> { type Out = Option<T>
+    func out(&self) -> Option<T> { if self.k > 0 { Option::Some(self.t.clone()) } else { Option::None } } }
+func use2<O, S: Shape<Out = O>>(s: &S) -> O { val (a, _) = s.twice()
+    a }
+func naturals(n: i32) -> impl Iterator<Item = string> { (0..n).map(|i| "n{i}") }
+func pipe<T>(it: impl Iterator<Item = T>, skip: i32) -> impl Iterator<Item = (u64, T)> { it.enumerate().filter(move |p| p.0 as i32 != skip) }
+impl<T, CAP> Ring<T, CAP> {
+    func put(&mut self, x: T) { val i = (self.head + self.n) % CAP
+        if self.n == CAP { self.head = (self.head + 1) % CAP } else { self.n += 1 }
+        self.data[i] = Option::Some(x) }
+    func total(&self, f: (&Option<T>) -> u64) -> u64 { mut t = 0u64
+        for i in 0..self.n { t = t * 10 + f(&self.data[(self.head + i) % CAP]) }
+        t } }
+func main() -> i32 { for r in 0..6 { val on = r == 5
+        mut ring: Ring<string, 3> = Ring { data: [Option::None, Option::None, Option::None], head: 0, n: 0 }
+        mut w = "" + ""
+        for i in 0..5 { w = w + "x"
+            ring.put(w.clone()) }
+        if on { println("{ring.total(|s| if s.is_some() { 3u64 } else { 1u64 })} {ring.head}") }
+        val a = A { s: "a" + "b" }
+        val b = B { t: "x" + "y", k: 1 }
+        val c = B { t: 5, k: 0 }
+        val d = use2(&b) ?? "none"
+        val e = use2(&c) ?? 7
+        mut o = use2(&a) + d
+        for (i, s) in pipe(naturals(5), 2) { o = o + "{i}" + s }
+        if on { println("{o} {e}") } }
+    0 }
+"##,
+        "333 2\naboxy0n01n13n34n4 7\n",
+    );
+}
+
+/// Arguments, operands, literals and stores evaluated in the order they are written.
+#[test]
+fn evaluation_order_of_arguments_places_and_operands() {
+    prints(
+        "evaluation_order_of_arguments_places_and_operands.nr",
+        r##"// evaluation order of named, defaulted and reordered arguments, struct literals, updates, operators, indexes
+struct P { a: i32, b: i32, c: string }
+struct Log { s: string }
+impl Log { func t(&mut self, k: i32) -> i32 { self.s = self.s + "{k}"
+        k }
+    func st(&mut self, k: i32) -> string { self.s = self.s + "{k}"
+        "s{k}" }
+    func m(&self, x x: i32, y y: i32, z: i32) -> i32 { x * 100 + y * 10 + z } }
+func f(a: i32, b bb: i32, c cc: i32) -> i32 { a * 100 + bb * 10 + cc }
+func g(a: string, b b: string) -> string { a + b }
+func base(l: &mut Log) -> P { P { a: l.t(7), b: l.t(8), c: l.st(9) } }
+func main() -> i32 { for r in 0..6 { val on = r == 5
+        mut l = Log { s: "" + "" }
+        val x = f(l.t(1), c: l.t(2), b: l.t(3))
+        val y = f(l.t(1), b: l.t(3), c: 9)
+        val z = g(l.st(1), b: l.st(2))
+        l.s = l.s + "|"
+        val p = P { b: l.t(1), a: l.t(2), ..base(&mut l) }
+        l.s = l.s + "|"
+        mut v = [1, 2, 3, 4]
+        v[l.t(1) as u64] += l.t(2)
+        v[l.t(0) as u64] = l.t(3) + l.t(4) * l.t(5)
+        l.s = l.s + "|"
+        val s = l.t(1) < l.t(2) && l.t(3) > l.t(4) || l.t(5) == 5
+        val t = (l.t(6), [l.t(7), l.t(8)], l.st(9))
+        val q = Log { s: "" + "" }.m(z: 1, x: 2, y: 4) + Log { s: "" + "" }.m(x: 3, z: 5, y: 4)
+        if on { println("{l.s} {x} {y} {z} {p.a}{p.b}{p.c} {v[0]} {v[1]} {s} {t.1[1]} {q}") } }
+    0 }
+"##,
+        "1231312|78912|1213450|123456789 132 139 s1s2 21s9 23 4 true 8 586\n",
+    );
+}
+
+/// Casts, checked and saturating methods and narrow types at their edges.
+#[test]
+fn integer_edges_through_casts_and_checked_methods() {
+    prints(
+        "integer_edges_through_casts_and_checked_methods.nr",
+        r##"// one computation as const, run-time, generic and method forms, over widths and casts
+const A: i32 = (7 - 20) / 4 * 3 % 5
+const B: u8 = (200 as u8) ^ 0x5F & 0x3C | 1
+const C: i64 = -5 as i64 << 3
+const D: f32 = 1.0 / 3.0
+const E: i32 = 3000000000.7 as u32 as i32
+const F: u8 = -1 as i8 as u8
+const G: bool = 3 < 4 && !(2 == 3)
+func i(x: i32) -> i32 { x }
+func id<T>(x: T) -> T { x }
+func md<T: Integer>(a: T, b: T) -> T { a % b - a / b }
+func av<T: Float>(a: T, b: T) -> T { (a + b) / (T::one() + T::one()) }
+func main() -> i32 {
+    val a = (i(7) - i(20)) / i(4) * i(3) % i(5)
+    val b = id(200u8) ^ id(0x5Fu8) & id(0x3Cu8) | 1
+    val c = id(-5i64) << 3
+    val d = id(1.0f32) / 3.0
+    val e = id(3000000000.7) as u32 as i32
+    val f = id(-1) as i8 as u8
+    println("{A} {a} {B} {b} {C} {c} {D} {d} {E} {e} {F} {f} {G}")
+    println("{md(-17, 5)} {md(19u8, 5u8)} {md(-17i64, -5i64)} {av(1.0f16, 2.0)} {av(0.1f32, 0.2)} {av(0.1, 0.2)}")
+    val m = -128i8
+    val u = 255u8
+    println("{m as i32} {m as u8} {m as u32} {u as i8} {u as i64} {m.wrapping_sub(1)} {m.saturating_sub(1)} {u.wrapping_add(3)} {m.wrapping_mul(-1)}")
+    println("{u.shr(3)} {m.shr(3)} {(m as i32).shr(3)} {1u32 << 31} {(1i32 << 30).shr(29)} {~0u16} {~5i8}")
+    println("{m.checked_sub(1).is_none()} {u.checked_add(0) ?? 1} {(300.9f32).to_checked::<u8>() ?? 9} {(-0.5f64).to_checked::<u8>() ?? 9} {id(1e10f32) as i32} {id(0.0) / id(0.0) as f64 == 1.0}")
+    println("{255u8:x} {m:x} {m:b} {5:08b} {-42:+d} {-42:08d} {3.14159:.2} {3.14159:10.3}| {"ab":<5}| {"ab":^5}| {'c':>3}| {1e21} {1e-7} {123456789.0f32} {0.1f32} {-0.0}")
+    val i8min = id(-9223372036854775807i64) - 1
+    println("{i8min} {i8min as u64} {i8min as f64} {18446744073709551615u64 as f32} {id(18446744073709551615u64) as f64 as u64}")
+    0 }
+"##,
+        "-4 -4 213 213 -40 -40 0.33333334 0.33333334 -1294967296 -1294967296 255 255 true\n1 1 -5 1.5 0.15 0.15000000000000002\n-128 128 4294967168 -1 255 127 -128 2 -128\n31 -16 -16 2147483648 2 65535 -6\ntrue 255 9 0 2147483647 false\nff 80 10000000 00000101 -42 -0000042 3.14      3.142| ab   |  ab  |   c| 1e+21 1e-07 123456790.0 0.1 -0.0\n-9223372036854775808 9223372036854775808 -9.223372036854776e+18 1.8446744e+19 18446744073709551615\n",
+    );
 }
