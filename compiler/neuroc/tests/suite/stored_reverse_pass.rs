@@ -307,6 +307,165 @@ func main() -> i32 {
     );
 }
 
+/// A struct, an array, a collection or a slice a `@no_grad` call lends is read again by the
+/// reverse pass without a second call, in each of five settings: a loop, a callee, a value the
+/// forward function gives up, a recursion, and both orders.
+///
+/// With `w = [1, 2]` and the rows `[2, 3]` and `[1, 4]`, each loss is `sum w^2 row`, over both rows
+/// `3 a^2 + 7 b^2`, which is 31 with the gradient `[6, 28]`.
+#[test]
+fn what_a_no_grad_call_lends_is_kept_whatever_it_is() {
+    let kinds = [
+        ("&Row", "&self.rows[i]", "&r.t"),
+        ("&Vec<Row>", "&self.rows", "&r[i].t"),
+        ("&[Row]", "self.rows.slice(0..2)", "&r[i].t"),
+        ("&[Tensor<f64, [2]>; 2]", "&self.pair", "&r[i]"),
+        ("&(f64, Tensor<f64, [2]>)", "&self.tuples[i]", "&r.1"),
+        ("&Tensor<f64, [2]>", "&self.rows[i].t", "r"),
+    ];
+    for (at, (ty, lent, read)) in kinds.into_iter().enumerate() {
+        let source = format!(
+            r#"
+struct Row {{ t: Tensor<f64, [2]>, tags: Vec<string> }}
+struct Data {{ rows: Vec<Row>, pair: [Tensor<f64, [2]>; 2], tuples: Vec<(f64, Tensor<f64, [2]>)> }}
+
+func row(a: f64, b: f64) -> Row {{
+    mut tags: Vec<string> = Vec::new()
+    tags.push("row {{a}}")
+    Row {{ t: [a, b], tags: tags }}
+}}
+
+@no_grad
+func data() -> Data {{
+    mut rows: Vec<Row> = Vec::new()
+    rows.push(row(2.0, 3.0))
+    rows.push(row(1.0, 4.0))
+    mut tuples: Vec<(f64, Tensor<f64, [2]>)> = Vec::new()
+    tuples.push((0.0, [2.0, 3.0]))
+    tuples.push((0.0, [1.0, 4.0]))
+    Data {{ rows: rows, pair: [[2.0, 3.0], [1.0, 4.0]], tuples: tuples }}
+}}
+
+impl Data {{
+    @no_grad
+    func lend(&self, i: i32) -> {ty} {{
+        print(".")
+        {lent}
+    }}
+}}
+
+func over(w: &Tensor<f64, [2]>, d: &Data) -> f64 {{
+    mut total = 0.0
+    for i in 0..2 {{
+        val r = d.lend(i)
+        total += (w * {read} * w).sum()
+    }}
+    total
+}}
+
+func down(w: &Tensor<f64, [2]>, d: &Data, i: i32) -> f64 {{
+    if i < 0 {{ return 0.0 }}
+    val r = d.lend(i)
+    (w * {read} * w).sum() + down(w, d, i - 1)
+}}
+
+@grad(wrt: [w])
+func looped(w: &Tensor<f64, [2]>, d: &Data) -> f64 {{
+    mut total = 0.0
+    for i in 0..2 {{
+        val r = d.lend(i)
+        total += (w * {read} * w).sum()
+    }}
+    total
+}}
+
+@grad(wrt: [w])
+func called(w: &Tensor<f64, [2]>, d: &Data) -> f64 {{ over(w, d) }}
+
+@grad(wrt: [w])
+func given_up(w: &Tensor<f64, [2]>, d: &Data) -> f64 {{
+    mut total = 0.0
+    for once in 0..1 {{
+        val own = data()
+        total += over(w, &own)
+    }}
+    total
+}}
+
+@grad(wrt: [w])
+func recursive(w: &Tensor<f64, [2]>, d: &Data) -> f64 {{ down(w, d, 1) }}
+
+@grad(wrt: [w], order: 2)
+func twice(w: &Tensor<f64, [2]>, d: &Data) -> f64 {{ over(w, d) }}
+
+func main() -> i32 {{
+    val w: Tensor<f64, [2]> = [1.0, 2.0]
+    val d = data()
+    val (l0, g0) = grad(looped(&w, &d))
+    println(" {{l0}} {{g0[0]}} {{g0[1]}}")
+    val (l1, g1) = grad(called(&w, &d))
+    println(" {{l1}} {{g1[0]}} {{g1[1]}}")
+    val (l2, g2) = grad(given_up(&w, &d))
+    println(" {{l2}} {{g2[0]}} {{g2[1]}}")
+    val (l3, g3) = grad(recursive(&w, &d))
+    println(" {{l3}} {{g3[0]}} {{g3[1]}}")
+    val (l4, g4, h4) = grad(twice(&w, &d))
+    println(" {{l4}} {{g4[0]}} {{g4[1]}} {{h4[0, 0]}} {{h4[0, 1]}} {{h4[1, 1]}}")
+    0
+}}
+"#
+        );
+        let once = ".. 31.0 6.0 28.0\n".repeat(4);
+        // The value and the gradient, then a product per row of the Hessian.
+        let twice = "...... 31.0 6.0 28.0 6.0 0.0 14.0\n";
+        assert_eq!(
+            stdout_of(&format!("lends{at}.nr"), &source),
+            format!("{once}{twice}"),
+            "{ty}"
+        );
+        assert_eq!(
+            CompileTest::new().run_leak_checked(&format!("lends_asan{at}.nr"), &source),
+            0
+        );
+    }
+}
+
+/// A struct a loop rebuilds from its parts has no storage until a call borrows it, and what the
+/// call lends back used to be read after that storage was gone. The row stays the first one, so the loss is
+/// `3 * 2 w0 + 3`.
+#[test]
+fn a_struct_the_body_rebuilt_lends_what_outlives_the_call() {
+    let source = r#"
+struct Row { k: f64, t: Tensor<f64, [2]>, name: string }
+
+@no_grad
+func same(row: &Row) -> &Row { row }
+
+@grad(wrt: [w])
+func loss(w: &Tensor<f64, [2]>, first: &Row, n: i32) -> f64 {
+    mut row = first
+    mut total = 0.0
+    for i in 0..3 {
+        row = same(row)
+        total += row.t[0] * w[0] * row.k + row.name.len() as f64 * 0.2
+    }
+    total
+}
+
+func main() -> i32 {
+    val w: Tensor<f64, [2]> = [1.0, 2.0]
+    val (l, g) = grad(loss(&w, &Row { k: 0.5, t: [4.0, 5.0], name: "first" }, 3))
+    println("{l} {g[0]} {g[1]}")
+    0
+}
+"#;
+    assert_eq!(stdout_of("rebuilt_lends.nr", source), "9.0 6.0 0.0\n");
+    assert_eq!(
+        CompileTest::new().run_leak_checked("rebuilt_lends_asan.nr", source),
+        0
+    );
+}
+
 /// The reverse pass works a loop's counter out from the iteration's number, whatever the
 /// range: `acc = acc w[p] + w[q]` over the positions each loop visits. The first six visit
 /// 0, 1, 2 in order or reversed; the last four have counters that must be kept or that start

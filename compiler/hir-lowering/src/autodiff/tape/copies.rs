@@ -54,6 +54,41 @@ fn nominal(ty: &HirType) -> Option<&str> {
 }
 
 impl Functions<'_> {
+    /// A copy of what `borrow` is of, the elements of a slice as a `Vec`. `None` for a value
+    /// nothing can copy, or one holding borrows, which the copy would share.
+    pub(in crate::autodiff) fn referent(
+        &self,
+        borrow: &Leaf,
+        span: Span,
+    ) -> Result<Option<HirExpr>, LoweringError> {
+        let ty = borrow.value_ty();
+        if self.holds_any_borrow(ty) {
+            return Ok(None);
+        }
+        let read = emit::operand_owned(borrow, span);
+        match ty {
+            HirType::Tensor { .. } | HirType::String => Ok(Some(emit::copied(borrow, span))),
+            HirType::Slice(element) => {
+                let whole = HirType::Collection {
+                    kind: HirCollectionKind::Vec,
+                    args: vec![(**element).clone()],
+                };
+                let Some(function) = self.copy_function(ty, &whole, span)? else {
+                    return Ok(None);
+                };
+                let copied = emit::call(
+                    &function,
+                    std::slice::from_ref(borrow),
+                    Vec::new(),
+                    &whole,
+                    span,
+                );
+                Ok(Some(copied))
+            }
+            _ => self.copied(read_through(read, ty), ty),
+        }
+    }
+
     /// A copy of the value `read` of type `ty`, or `None` for one nothing can copy: a value
     /// holding a function or a `&mut`, or a type with a `Drop` impl and no `Clone`, whose
     /// destructor a copy made here would run twice.
@@ -150,7 +185,7 @@ impl Functions<'_> {
                 })
             }
             HirType::Enum(_) | HirType::Collection { .. } => {
-                let Some(function) = self.copy_function(ty, span)? else {
+                let Some(function) = self.copy_function(ty, ty, span)? else {
                     return Ok(None);
                 };
                 let lent = HirExprKind::Reference {
@@ -171,9 +206,15 @@ impl Functions<'_> {
         Ok(kind.map(|kind| of(kind, ty)))
     }
 
-    /// The function copying a value of the enum or collection `ty` it borrows, generated once
-    /// per type. It is named before its body is built, which for a recursive type calls it.
-    fn copy_function(&self, ty: &HirType, span: Span) -> Result<Option<String>, LoweringError> {
+    /// The function giving a copy, of type `to`, of the enum, collection or slice of type `ty` it
+    /// borrows, generated once per type. It is named before its body is built, which for a
+    /// recursive type calls it.
+    fn copy_function(
+        &self,
+        ty: &HirType,
+        to: &HirType,
+        span: Span,
+    ) -> Result<Option<String>, LoweringError> {
         let known = self
             .calls
             .borrow()
@@ -185,9 +226,9 @@ impl Functions<'_> {
         }
         let name = self.calls.borrow_mut().copy(ty, true);
         let from = HirExpr::new(HirExprKind::Variable(COPIED.to_string()), shared(ty), span);
-        let body = match ty {
+        let body = match to {
             HirType::Enum(declared) => self.copied_variant(read_through(from, ty), declared)?,
-            HirType::Collection { kind, args } => self.copied_entries(from, ty, *kind, args)?,
+            HirType::Collection { kind, args } => self.copied_entries(from, to, *kind, args)?,
             _ => None,
         };
         let Some(body) = body else {
@@ -202,7 +243,7 @@ impl Functions<'_> {
                 ty: shared(ty),
                 span,
             }],
-            return_type: ty.clone(),
+            return_type: to.clone(),
             body,
             target: HirTarget::Host,
             span,
@@ -279,6 +320,11 @@ impl Functions<'_> {
         let read = |method: &str, args: Vec<HirExpr>, ty: &HirType| {
             builtin_call(from.clone(), method, args, ty, span)
         };
+        // A slice is its own borrow, and has no value to read through one.
+        let sequence = match from.ty.referent() {
+            HirType::Slice(_) => from.clone(),
+            whole => read_through(from.clone(), whole),
+        };
         let fill = |method: &str, args: Vec<HirExpr>, ty: &HirType| {
             HirStmt::Expr(builtin_call(built.clone(), method, args, ty, span))
         };
@@ -302,7 +348,7 @@ impl Functions<'_> {
             for (index, arg) in args.iter().enumerate() {
                 let place = if kind == HirCollectionKind::Vec {
                     let element = HirExprKind::Index {
-                        object: Box::new(read_through(from.clone(), ty)),
+                        object: Box::new(sequence.clone()),
                         index: Box::new(position.clone()),
                     };
                     HirExpr::new(element, arg.clone(), span)

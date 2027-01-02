@@ -13,6 +13,25 @@ means.
 
 ---
 
+## [6.17.0] - 2027-01-02
+
+### Changed
+
+- A `@grad` body that picks one of several tensors it was given no longer copies the one it picks. 1000 gradients
+  of a loss that chooses between two 4 MB tensors and reads one row took 1.3 seconds and now take 2
+  milliseconds. Keeping the best of 1000 rows in a loop, with a tensor of 4096 numbers in each, went from
+  2.6 seconds to 14 milliseconds.
+- A `@no_grad` call that returns a borrow of a struct, an array, a collection or a slice runs once in a
+  derivative. It ran a second time in the reverse pass, and so did a `@no_grad` method returning a borrowed
+  tensor.
+
+### Fixed
+
+- A `@no_grad` call given a struct the `@grad` body had put together, for example one carried through a loop,
+  could return a borrow of memory already freed. The gradient was then wrong, or the program crashed.
+
+---
+
 ## [6.16.1] - 2027-01-02
 
 ### Changed

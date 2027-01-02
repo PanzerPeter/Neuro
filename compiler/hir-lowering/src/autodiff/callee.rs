@@ -225,11 +225,13 @@ impl Signature {
 }
 
 /// The active inputs of a call by position, and those of them whose adjoint is added into a
-/// tensor the reverse function is lent.
+/// tensor the reverse function is lent. `lasting` are the inputs of a pair that borrow what stays
+/// in place until its reverse function is done.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Active<'a> {
     pub(super) inputs: &'a [usize],
     pub(super) lent: &'a [usize],
+    pub(super) lasting: &'a [usize],
 }
 
 /// What a reverse function returns for adjoints of the types `types`.
@@ -682,13 +684,14 @@ fn generate(functions: &Functions<'_>, request: &Request) -> Result<HirFunction,
     let tape = callee.tape(functions, active, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span, functions.regions());
-    let mut sweep = Sweep::new(functions, &request.root, &tape.active);
+    let mut sweep = Sweep::new(functions, &request.root, &tape);
     let mut params = callee.primal.params.clone();
     let (reverse, ty) = if request.active.is_some() {
         let seeds = callee.seeds();
         let wanted = Active {
             inputs: active,
             lent: &request.lent,
+            lasting: &[],
         };
         let reverse = callee.reverse(&mut sweep, &mut em, &tape, &seeds, wanted)?;
         params.extend(seeds);
@@ -757,11 +760,13 @@ pub(super) fn pair(
     let tape = callee.tape(functions, active.inputs, rerun)?;
     let span = callee.primal.span;
     let mut em = Emitter::new(span, functions.regions());
-    let mut sweep = Sweep::new(functions, root, &tape.active);
+    let mut sweep = Sweep::new(functions, root, &tape);
+    let input = |index: &usize| callee.primal.params[*index].name.clone();
+    sweep.lasting = Some(active.lasting.iter().map(input).collect());
     let seeds = callee.seeds();
     let (mut reverse, adjoint_ty) = callee.reverse(&mut sweep, &mut em, &tape, &seeds, active)?;
     sweep.forward(&mut em, &tape.nodes)?;
-    let kept = sweep.kept(&em, &tape.nodes, &sweep.stacks, &mut reverse);
+    let kept = sweep.kept(&em, &tape.nodes, &sweep.stacks, &mut reverse)?;
 
     let mut calls = functions.calls.borrow_mut();
     let recursive = matches!(

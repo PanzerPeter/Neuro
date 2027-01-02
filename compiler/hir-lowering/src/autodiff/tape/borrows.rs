@@ -81,12 +81,20 @@ fn within(expr: &HirExpr) -> Option<&HirExpr> {
 impl Functions<'_> {
     /// Whether a value of `ty` is or holds a `&mut`, which only an inlined body can follow.
     pub(super) fn holds_borrow(&self, ty: &HirType) -> bool {
-        self.finds_borrow(ty, &mut Vec::new())
+        self.finds_borrow(ty, false, &mut Vec::new())
     }
 
-    fn finds_borrow(&self, ty: &HirType, seen: &mut Vec<String>) -> bool {
+    /// Whether a value of `ty` is or holds a borrow of any kind.
+    pub(super) fn holds_any_borrow(&self, ty: &HirType) -> bool {
+        self.finds_borrow(ty, true, &mut Vec::new())
+    }
+
+    /// Whether `ty` is or holds a `&mut`, or a `&` when `shared` ones count.
+    fn finds_borrow(&self, ty: &HirType, shared: bool, seen: &mut Vec<String>) -> bool {
         match ty {
-            HirType::Reference { inner, mutable } => *mutable || self.finds_borrow(inner, seen),
+            HirType::Reference { inner, mutable } => {
+                shared || *mutable || self.finds_borrow(inner, shared, seen)
+            }
             HirType::Struct(name) | HirType::Enum(name) => {
                 if seen.contains(name) {
                     return false;
@@ -97,19 +105,23 @@ impl Functions<'_> {
                 fields
                     .into_iter()
                     .flatten()
-                    .any(|field| self.finds_borrow(&field.ty, seen))
+                    .any(|field| self.finds_borrow(&field.ty, shared, seen))
                     || variants
                         .into_iter()
                         .flatten()
                         .flat_map(|variant| &variant.fields)
-                        .any(|field| self.finds_borrow(&field.ty, seen))
+                        .any(|field| self.finds_borrow(&field.ty, shared, seen))
             }
-            HirType::Tuple(elements) => elements.iter().any(|ty| self.finds_borrow(ty, seen)),
-            HirType::Collection { args, .. } => args.iter().any(|ty| self.finds_borrow(ty, seen)),
+            HirType::Tuple(elements) => elements
+                .iter()
+                .any(|ty| self.finds_borrow(ty, shared, seen)),
+            HirType::Collection { args, .. } => {
+                args.iter().any(|ty| self.finds_borrow(ty, shared, seen))
+            }
             HirType::Array { element, .. } | HirType::Slice(element) => {
-                self.finds_borrow(element, seen)
+                self.finds_borrow(element, shared, seen)
             }
-            HirType::Newtype { inner, .. } => self.finds_borrow(inner, seen),
+            HirType::Newtype { inner, .. } => self.finds_borrow(inner, shared, seen),
             _ => false,
         }
     }

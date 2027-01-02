@@ -16,7 +16,8 @@
 //! Records hold values and no operations. A value is moved into its record, never copied,
 //! unless something still reads it: a loop-carried one is moved out of its slot just before
 //! the slot is given the next. A borrow is taken again rather than kept, except one a
-//! `@no_grad` call returned: that call is not run twice, so what it lent is copied. A loop's
+//! `@no_grad` call returned: that call is not run twice, so the borrow is kept where what it is of
+//! stays in place until the derivative is done ([`lasting`]), and a copy of that where not. A loop's
 //! counter is its first value plus the iteration's number, and an element of a tensor the
 //! function owns, at such a position or a fixed one, is read again, so neither is stored.
 //!
@@ -29,6 +30,7 @@
 
 mod checkpoint;
 mod forward;
+mod lasting;
 mod reverse;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,9 +42,10 @@ use super::callee::Pair;
 use super::emit::{self, Emitter};
 use super::names::Reads;
 use super::rules::{self, Adjoints};
-use super::tape::{Arm, Entry, Functions, Leaf, Node, Op, Slot, Spot, is_float_valued};
+use super::tape::{Arm, Entry, Functions, Leaf, Node, Op, Slot, Spot, Tape, is_float_valued};
 use crate::LoweringError;
 use checkpoint::{Clock, Pass};
+use lasting::Lent;
 
 /// The variants of a branch's record: nothing yet, then one per arm.
 const VARIANTS: [&str; 3] = ["Empty", "Then", "Else"];
@@ -52,8 +55,8 @@ const VARIANTS: [&str; 3] = ["Empty", "Then", "Else"];
 pub(super) struct Kept {
     pub(super) name: String,
     pub(super) ty: HirType,
-    /// The borrow this is a copy of the referent of, for one no second run may take again.
-    lent: Option<Leaf>,
+    /// What it is made as, for a copy of what a `@no_grad` call lent.
+    made: Option<HirExpr>,
 }
 
 impl Kept {
@@ -61,7 +64,7 @@ impl Kept {
         Self {
             name: name.to_string(),
             ty: ty.clone(),
-            lent: None,
+            made: None,
         }
     }
 }
@@ -101,6 +104,11 @@ pub(super) struct Sweep<'s, 'f> {
     /// The inputs whose adjoint the function adds into a tensor it is lent, each with the
     /// parameter borrowing it.
     pub(super) lent: HashMap<String, Running>,
+    /// How the tape made each borrow it binds.
+    borrows: HashMap<&'s str, &'s HirExpr>,
+    /// The inputs whose storage stays in place until the reverse function of a pair is done.
+    /// `None` where both passes are in one function, which then holds all of its own values.
+    pub(super) lasting: Option<HashSet<String>>,
 }
 
 /// A running sum: its binding, and that binding's type, a tensor's borrow for one lent.
@@ -133,15 +141,11 @@ struct Settled {
 }
 
 impl<'s, 'f> Sweep<'s, 'f> {
-    pub(super) fn new(
-        functions: &'s Functions<'f>,
-        root: &'s str,
-        active: &'s HashSet<String>,
-    ) -> Self {
+    pub(super) fn new(functions: &'s Functions<'f>, root: &'s str, tape: &'s Tape) -> Self {
         Self {
             functions,
             root,
-            active,
+            active: &tape.active,
             records: HashMap::new(),
             stacks: Vec::new(),
             pass: Pass::Records,
@@ -151,6 +155,8 @@ impl<'s, 'f> Sweep<'s, 'f> {
             frames: Vec::new(),
             counters: HashSet::new(),
             lent: HashMap::new(),
+            borrows: lasting::borrows(&tape.nodes),
+            lasting: None,
         }
     }
 
@@ -230,7 +236,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         nodes: &[Node],
         more: &[Kept],
         reverse: &mut Vec<HirStmt>,
-    ) -> Vec<Kept> {
+    ) -> Result<Vec<Kept>, LoweringError> {
         let mut reads = Reads::of(reverse);
         let mut kept = Vec::new();
         let mut again = Vec::new();
@@ -240,12 +246,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
             }
             match local.again {
                 Some(borrow) => {
-                    let borrow = match lent_by_a_call(&local.kept, &borrow) {
-                        Some((copy, borrow)) => {
-                            kept.push(copy);
+                    let borrow = match self.lent_by_a_call(&local.kept, borrow)? {
+                        Lent::Kept => {
+                            kept.push(local.kept);
+                            continue;
+                        }
+                        Lent::Copied(copy, borrow) => {
+                            kept.push(*copy);
                             borrow
                         }
-                        None => borrow,
+                        Lent::Again(borrow) => borrow,
                     };
                     reads.add(&borrow);
                     again.push(HirStmt::VarDecl {
@@ -267,7 +277,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         );
         again.reverse();
         let _ = reverse.splice(0..0, again);
-        kept
+        Ok(kept)
     }
 
     /// Whether the element of `object` at `at` can be read a second time where the constructs
@@ -349,35 +359,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
     }
 }
 
-/// For a borrow a `@no_grad` call returned, which runs once: a copy of the tensor or string
-/// it lends, and the borrow of that copy to read in its place.
-fn lent_by_a_call(borrow: &Kept, made: &HirExpr) -> Option<(Kept, HirExpr)> {
-    let HirExprKind::Call { callee, .. } = &made.kind else {
-        return None;
-    };
-    let ty = borrow.ty.referent();
-    if !matches!(callee.kind, HirExprKind::Variable(_))
-        || !matches!(ty, HirType::Tensor { .. } | HirType::String)
-    {
-        return None;
-    }
-    let name = format!("{}_lent", borrow.name);
-    let read = HirExpr::new(HirExprKind::Variable(name.clone()), ty.clone(), made.span);
-    let kind = HirExprKind::Reference {
-        operand: Box::new(read),
-        mutable: false,
-    };
-    let copy = Kept {
-        name,
-        ty: ty.clone(),
-        lent: Some(Leaf::Var {
-            name: borrow.name.clone(),
-            ty: borrow.ty.clone(),
-        }),
-    };
-    Some((copy, HirExpr::new(kind, borrow.ty.clone(), made.span)))
-}
-
 /// The `Vec` holding one tuple of `parts` per push.
 fn stacked(parts: impl Iterator<Item = HirType>) -> HirType {
     HirType::Collection {
@@ -407,14 +388,14 @@ fn result_parts(name: &str, ty: &HirType) -> Vec<(String, HirType)> {
 
 /// `kept` as its record takes it: moved, or copied when something `still_reads` it.
 pub(super) fn given(kept: &Kept, still_reads: bool, em: &Emitter) -> HirExpr {
-    if let Some(lent) = &kept.lent {
-        return emit::copied(lent, em.span());
+    if let Some(made) = &kept.made {
+        return made.clone();
     }
     let leaf = Leaf::Var {
         name: kept.name.clone(),
         ty: kept.ty.clone(),
     };
-    if still_reads {
+    if still_reads && !matches!(kept.ty, HirType::Reference { .. }) {
         return emit::copied(&leaf, em.span());
     }
     emit::operand_owned(&leaf, em.span())

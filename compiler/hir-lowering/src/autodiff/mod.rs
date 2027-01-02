@@ -626,7 +626,7 @@ fn differentiate(
     let tape = tape::linearize(primal, &names, functions, bound, fields, rerun)?;
 
     let mut em = Emitter::new(primal.span, functions.regions());
-    let mut sweep = Sweep::new(functions, &primal.name, &tape.active);
+    let mut sweep = Sweep::new(functions, &primal.name, &tape);
     let loss_ty = primal.return_type.referent();
 
     // Each gradient as (name, the tape value it is the adjoint of, the differentiated value).

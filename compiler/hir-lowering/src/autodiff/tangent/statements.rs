@@ -436,6 +436,32 @@ impl<'s, 'f> Pass<'s, 'f> {
         Ok(())
     }
 
+    /// The tangent of `expr`, a borrow a path chose, as the same choice between the tangents of
+    /// what it may be of: a borrow of `still` for one that does not move.
+    fn chosen(&self, expr: &HirExpr, still: &str) -> Result<HirExpr, LoweringError> {
+        let mut moving = expr.clone();
+        if let HirExprKind::If {
+            then_block,
+            else_block,
+            ..
+        } = &mut moving.kind
+        {
+            for block in std::iter::once(then_block).chain(else_block) {
+                let Some((value, _)) = tail(block) else {
+                    return Err(malformed("a chosen borrow with no value"));
+                };
+                *block = vec![HirStmt::Expr(self.chosen(value, still)?)];
+            }
+            return Ok(moving);
+        }
+        if let Some((_, Some(moving))) = self.place(expr)? {
+            return Ok(moving);
+        }
+        let zero = HirExprKind::Variable(still.to_string());
+        let ty = expr.ty.referent().clone();
+        Ok(borrowed(HirExpr::new(zero, ty, expr.span)))
+    }
+
     fn bind(&mut self, name: &str, mutable: bool, init: HirExpr) {
         match mutable {
             true => self.em.declare_mut(name.to_string(), init),
@@ -465,6 +491,19 @@ impl<'s, 'f> Pass<'s, 'f> {
             return Ok(());
         }
         let ty = &init.ty;
+        if let (HirExprKind::If { .. }, HirType::Reference { .. }) = (&init.kind, ty) {
+            let value = self.value(init)?;
+            self.bind(name, mutable, value);
+            // Unread when every place moves, and then not emitted.
+            let still = format!("{}_still", tangent_of(name));
+            let read = HirExprKind::Variable(name.to_string());
+            let whole = leaf(HirExpr::new(read, ty.clone(), init.span));
+            let zero = emit::zero_like(&whole, self.em.span())?;
+            self.em.declare(still.clone(), zero);
+            let moving = self.chosen(init, &still)?;
+            self.em.declare(tangent_of(name), moving);
+            return Ok(());
+        }
         if let Some((value, moving)) = self.place(init)? {
             self.bind(name, mutable, value);
             return match moving {

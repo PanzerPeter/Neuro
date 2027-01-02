@@ -132,7 +132,7 @@ arguments. Check on the benchmarks that the two extra arguments cost nothing onc
 
 - **Status**: open, confirmed
 - **Area**: `semantic-analysis` (`type_checkers/declarations/impls.rs`, `enter_method_body`)
-- **Severity**: minor. A well-typed program fails to compile
+- **Severity**: critical. A program that type-checks frees a value twice
 
 **Minimal repro**
 
@@ -152,6 +152,27 @@ func main() -> i32 {
 Expected: exit code 3, since `&self` is `self: &Self`. Observed: `return type mismatch: expected
 &V, found V`. A binding (`val r: &V = self`) and a struct field (`H { r: self }`) are refused the
 same way. Only an argument that a reference parameter takes is read as the borrow.
+
+A binding with no annotation compiles, and owns what it only borrowed. Expected: exit code 1. Observed:
+`free(): double free detected`, since `count` drops the list it was lent.
+
+```neuro
+struct D { v: Vec<f64> }
+
+impl D {
+    func count(&self) -> u64 {
+        val d = self
+        d.v.len()
+    }
+}
+
+func main() -> i32 {
+    mut v: Vec<f64> = Vec::new()
+    v.push(4.0)
+    val d = D { v: v }
+    d.count() as i32
+}
+```
 
 **Workaround**: write `&self`.
 

@@ -112,7 +112,7 @@ pub(super) fn clone_call(place: HirExpr, ty: &HirType) -> HirExpr {
 
 /// Whether a field read of `ty` is a copy the replay can take as the primal did: a
 /// number, a `bool` or a `char`, all `Copy`.
-pub(super) fn is_copied_field(ty: &HirType) -> bool {
+pub(in crate::autodiff) fn is_copied_field(ty: &HirType) -> bool {
     is_numeric(ty) || matches!(ty, HirType::Bool | HirType::Char)
 }
 

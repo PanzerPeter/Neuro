@@ -25,7 +25,7 @@ use super::calls::{SLICE_METHOD, builtin_call, slice_view};
 use super::leaf::{MAX_ARRAY_PARTS, Step, is_copied_field, place_of};
 use super::positions::{bool_leaf, integer_leaf, integer_value};
 use super::sequences::values_of;
-use super::{HIDDEN_PREFIX, Leaf, Linearizer, Op};
+use super::{ENTRY_PREFIX, HIDDEN_PREFIX, Leaf, Linearizer, Op};
 
 /// The part of a view holding which of its places it borrows.
 const WHICH: &str = "which";
@@ -126,6 +126,17 @@ fn depth(leaf: &Leaf) -> usize {
         }
         _ => 0,
     }
+}
+
+/// Whether a place some view in `leaf` may be of is rooted at one of `names`.
+fn is_rooted_in(leaf: &Leaf, names: &HashSet<String>) -> bool {
+    let Leaf::Built { parts, .. } = leaf else {
+        return false;
+    };
+    parts.iter().any(|(name, part)| match is_root(name) {
+        true => part.var_name().is_some_and(|root| names.contains(root)),
+        false => is_rooted_in(part, names),
+    })
 }
 
 fn leaf_of(expr: &HirExpr) -> Leaf {
@@ -285,10 +296,48 @@ impl<'f> Linearizer<'f> {
         }
     }
 
-    /// Whether `a` and `b` are joined as views, and then whether as slices.
-    pub(super) fn joined_as(&self, a: &Leaf, b: &Leaf) -> Option<bool> {
+    /// Whether `leaf` is a tensor or a string from outside the body that can be borrowed again
+    /// where the names `local` are gone. One the body made, or the derivative reaches, goes
+    /// through a slot: as a view it would have no adjoint. So does one only one path has, such as
+    /// a payload: a view may have to turn into a slot later, which reads it on every path.
+    fn is_outside(&self, leaf: &Leaf, local: &HashSet<String>) -> bool {
+        if is_view(leaf) {
+            return !is_rooted_in(leaf, local);
+        }
+        if self.is_active(leaf) {
+            return false;
+        }
+        let place = match leaf {
+            Leaf::Var { name, .. } if !name.starts_with(ENTRY_PREFIX) => return true,
+            Leaf::Var { name, .. } => match self.views.made.get(name) {
+                Some(Made::Borrow(made)) => made,
+                Some(Made::View(view)) => return !is_rooted_in(view, local),
+                _ => return false,
+            },
+            Leaf::Const(place) if !matches!(place.kind, HirExprKind::Literal(_)) => place,
+            _ => return false,
+        };
+        let (mut open, mut root) = (Vec::new(), None);
+        self.opened(place, &mut open, &mut root).is_some()
+            && open.iter().map(depth).max().unwrap_or_default() < MAX_DEPTH
+            && !open.iter().any(|view| is_rooted_in(view, local))
+            && root.is_none_or(|root| !root.var_name().is_some_and(|name| local.contains(name)))
+    }
+
+    /// Whether `a` and `b` are joined as views, and then whether as slices. Nothing that reads
+    /// the result can name one of `local`.
+    pub(super) fn joined_as(
+        &self,
+        [(a, here), (b, there)]: [(&Leaf, &HashSet<String>); 2],
+    ) -> Option<bool> {
         if is_borrow(a) || is_borrow(b) {
             return Some(false);
+        }
+        let read_whole =
+            |leaf: &Leaf| matches!(leaf.value_ty(), HirType::Tensor { .. } | HirType::String);
+        if read_whole(a) || read_whole(b) {
+            let outside = self.is_outside(a, here) && self.is_outside(b, there);
+            return outside.then_some(false);
         }
         if !self.is_lent(a) && !self.is_lent(b) {
             return None;
@@ -915,75 +964,4 @@ impl<'f> Linearizer<'f> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn expr(kind: HirExprKind, ty: HirType, at: usize) -> HirExpr {
-        HirExpr::new(kind, ty, Span::new(at, at + 1))
-    }
-
-    /// `&rows[index].items`, written at `at`.
-    fn items_of(index: &str, at: usize) -> HirExpr {
-        let row = HirType::Struct("Row".to_string());
-        let items = HirType::Collection {
-            kind: neuro_hir::HirCollectionKind::Vec,
-            args: vec![HirType::F32],
-        };
-        let rows = HirType::Slice(Box::new(row.clone()));
-        let rows = expr(HirExprKind::Variable("rows".to_string()), shared(rows), at);
-        let index = expr(HirExprKind::Variable(index.to_string()), HirType::U64, at);
-        let element = HirExprKind::Index {
-            object: Box::new(rows),
-            index: Box::new(index),
-        };
-        let field = HirExprKind::FieldAccess {
-            object: Box::new(expr(element, row, at)),
-            field: "items".to_string(),
-        };
-        let borrow = HirExprKind::Reference {
-            operand: Box::new(expr(field, items.clone(), at)),
-            mutable: false,
-        };
-        expr(borrow, shared(items), at)
-    }
-
-    /// A loop settles only because the place it borrows at each position is one place.
-    #[test]
-    fn a_place_read_at_two_positions_is_one_place() {
-        let opened = |index: &str, at: usize| {
-            let mut open = Vec::new();
-            let place = rebuilt(&items_of(index, at), &mut |node| match &node.kind {
-                HirExprKind::Variable(name) if node.ty == HirType::U64 => {
-                    open.push(name.clone());
-                    let hole = HirExprKind::Variable(hole(0));
-                    Some(HirExpr::new(hole, HirType::U64, NOWHERE))
-                }
-                _ => None,
-            });
-            (place.expect("a place"), open)
-        };
-        let (first, read) = opened("i", 3);
-        let (second, other) = opened("j", 90);
-        assert_eq!(first, second);
-        assert_eq!(
-            (read, other),
-            (vec!["i".to_string()], vec!["j".to_string()])
-        );
-    }
-
-    #[test]
-    fn a_borrow_read_through_is_the_place_itself() {
-        let borrow = items_of("i", 0);
-        let ty = borrow.ty.referent().clone();
-        let read = HirExprKind::Deref {
-            operand: Box::new(borrow.clone()),
-        };
-        let again = HirExprKind::Reference {
-            operand: Box::new(expr(read, ty, 7)),
-            mutable: false,
-        };
-        let again = expr(again, borrow.ty.clone(), 7);
-        let plain = |expr: &HirExpr| rebuilt(expr, &mut |_| None);
-        assert_eq!(plain(&again), plain(&borrow));
-    }
-}
+mod tests;

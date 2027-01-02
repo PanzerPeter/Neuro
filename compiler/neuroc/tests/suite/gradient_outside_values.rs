@@ -395,6 +395,153 @@ func loss(w: &Tensor<f32, [3]>, n: u64) -> f32 {{
     }
 }
 
+/// The tensor chosen is `b = [3, 1, 2]`, and `w0 (w . b)` at `[1, 2, 3]` is 11, with the gradient
+/// `[11 + 3, 1, 2]`. The last three forms have to give up the borrow: a later iteration, one arm or a
+/// store puts a tensor there that the derivative reaches.
+#[test]
+fn a_tensor_a_path_chose_is_read_where_it_lives() {
+    agree(
+        "chosen_tensor.nr",
+        r#"
+struct Pick { t: Tensor<f32, [3]>, name: string }
+
+func pick(a: f32, b: f32, c: f32, name: string) -> Pick { Pick { t: [a, b, c], name: name } }
+
+@grad(wrt: [w])
+func by_if(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    val t = if n > 1 { &b.t } else { &a.t }
+    (w * t).sum() * w[0]
+}
+
+func scored(w: &Tensor<f32, [3]>, t: &Tensor<f32, [3]>) -> f32 { (w * t).sum() }
+
+@grad(wrt: [w])
+func by_argument(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    scored(w, match n { 2 => &b.t, _ => &a.t }) * w[0]
+}
+
+@grad(wrt: [w])
+@checkpoint
+func by_loop(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    mut best = a
+    mut t = &b.t
+    for i in 0..n {
+        if b.t[0] > best.t[0] { best = b }
+        t = if i == 1 { &best.t } else { &a.t }
+    }
+    scored(w, t) * w[0] * best.name.len() as f32
+}
+
+func chosen(a: &Pick, b: &Pick, n: i32) -> Tensor<f32, [3]> {
+    if n > 1 { b.t.clone() } else { a.t.clone() }
+}
+
+@grad(wrt: [w])
+func by_result(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    scored(w, &chosen(a, b, n)) * w[0]
+}
+
+@grad(wrt: [w])
+func by_late_slot(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    mut first = a.t.clone()
+    mut second = a.t.clone()
+    for i in 0..3 {
+        second = first.clone()
+        if i == 0 { first = b.t.clone() }
+        if i == 1 { first = &first * w[0] }
+    }
+    second.sum() * 0.0 + scored(w, &first)
+}
+
+@grad(wrt: [w])
+func by_one_arm(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    val t = if n > 1 { &b.t * w[0] } else { a.t.clone() }
+    scored(w, &t)
+}
+
+@grad(wrt: [w])
+func by_store(w: &Tensor<f32, [3]>, a: &Pick, b: &Pick, n: i32) -> f32 {
+    mut t = if n > 1 { b.t.clone() } else { a.t.clone() }
+    for i in 0..3 { t[i] = t[i] * w[0] }
+    scored(w, &t) * b.t[1]
+}
+"#,
+        &[
+            "by_if(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+            "by_argument(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+            "by_loop(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+            "by_result(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+            "by_late_slot(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+            "by_one_arm(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+            "by_store(&w, &pick(1.0, 1.0, 1.0, \"\"), &pick(3.0, 1.0, 2.0, \"b\"), 2)",
+        ],
+        "11.0: 14.0 1.0 2.0",
+    );
+}
+
+/// In `scored`, run forward only, the tape cannot tell that one of the two tensors moves once
+/// the derivative is differentiated again. `t = w` there, so the loss is `w . w`.
+#[test]
+fn a_chosen_tensor_may_move_under_a_second_derivative() {
+    let source = r#"
+func scored(w: &Tensor<f64, [2]>, a: &Tensor<f64, [2]>, t: &Tensor<f64, [2]>, n: i32) -> f64 {
+    val chosen = if n == 0 { a } else { t }
+    (w * chosen).sum()
+}
+
+@checkpoint
+func both(w: &Tensor<f64, [2]>, a: &Tensor<f64, [2]>, n: i32) -> f64 {
+    val t = w * 1.0
+    mut total = 0.0
+    if n < 2 { total = scored(w, a, &t, n) }
+    total
+}
+
+@grad(wrt: [w], order: 2)
+func loss(w: &Tensor<f64, [2]>, a: &Tensor<f64, [2]>, n: i32) -> f64 { both(w, a, n) }
+
+func main() -> i32 {
+    val w: Tensor<f64, [2]> = [1.0, 2.0]
+    val a: Tensor<f64, [2]> = [3.0, 4.0]
+    for n in 0..2 {
+        val (l, g, h) = grad(loss(&w, &a, n))
+        println("{l} {g[0]} {g[1]} {h[0, 0]} {h[0, 1]} {h[1, 1]}")
+    }
+    0
+}
+"#;
+    assert_eq!(
+        stdout_of("moving.nr", source),
+        "11.0 3.0 4.0 0.0 0.0 0.0\n5.0 2.0 4.0 2.0 0.0 2.0\n"
+    );
+    leak_checked("moving.nr", source);
+}
+
+/// A tensor chosen by borrow is not copied: nothing in the derivative is as large as it.
+#[test]
+fn a_chosen_tensor_is_not_copied() {
+    let test = CompileTest::new();
+    let source = r#"
+@grad(wrt: [w])
+export func loss(w: &Tensor<f32, [4]>, a: &Tensor<f32, [1000, 4]>, b: &Tensor<f32, [1000, 4]>, n: i32) -> f32 {
+    val t = if n % 2 == 0 { a } else { b }
+    (w * t[n, ..]).sum()
+}
+"#;
+    let path = test.write_source("uncopied.nr", source);
+    let ir_path = path.with_extension("ll");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_neuroc"))
+        .args(["compile", "--emit", "llvm-ir", "-o"])
+        .arg(&ir_path)
+        .arg(&path)
+        .output()
+        .expect("neuroc should start");
+    assert!(output.status.success(), "{output:?}");
+    let ir = std::fs::read_to_string(&ir_path).expect("the IR is written");
+    assert!(ir.contains("__loss__rev"), "the derivative is emitted");
+    assert!(!ir.contains("i64 16000"), "a chosen tensor was copied");
+}
+
 #[test]
 fn a_borrow_no_path_can_take_again_is_refused() {
     for (name, body, construct) in [

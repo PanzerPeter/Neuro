@@ -96,9 +96,19 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .collect();
         let ty = callee::returned(types.clone());
         let borrows = lent.into_iter().map(|(_, borrow)| borrow);
+        // Only a borrow some `@no_grad` function returns is kept, so no other program has a
+        // second pair for the sake of this.
+        let lasting: Vec<usize> = (0..call.inputs.len())
+            .filter(|index| {
+                self.functions.lends
+                    && matches!(call.signature.inputs[*index], HirType::Reference { .. })
+                    && self.lasts(&emit::operand(&call.inputs[*index], span))
+            })
+            .collect();
         let wanted = callee::Active {
             inputs: &call.active,
             lent: &lends,
+            lasting: &lasting,
         };
         let pair = callee::pair(self.functions, self.root, &call.signature, wanted, span)?;
         let inputs: Vec<Leaf> = call
@@ -196,6 +206,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             let wanted = callee::Active {
                 inputs: &traversal.active,
                 lent: &lends,
+                lasting: &[],
             };
             let mut calls = self.functions.calls.borrow_mut();
             let joint = calls.joint(self.root, &traversal.signature, wanted, span);
@@ -315,7 +326,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     names::rename(&mut block, name, &slot.name);
                 }
             }
-            *kept = self.kept(em, &arm.nodes, &[], &mut block);
+            *kept = self.kept(em, &arm.nodes, &[], &mut block)?;
             blocks.push(block);
         }
         self.leave(em, adjoints)?;
@@ -482,7 +493,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .filter(|carried| !self.counters.contains(&carried.slot.name))
             .map(|carried| Kept::new(&carried.slot.name, &carried.slot.ty))
             .collect();
-        let kept = self.kept(em, &looped.body, &slots, &mut body);
+        let kept = self.kept(em, &looped.body, &slots, &mut body)?;
         let reads = Reads::of(&mut body);
         for carried in counters {
             let slot = &carried.slot;

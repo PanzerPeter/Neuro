@@ -274,6 +274,9 @@ exists. `callee.rs` handles calls.
     the end of an empty sequence.
   - Scalars are always parts, literal positions included. A place that kept one would differ on every
     pass and the loop would never settle.
+  - A tensor or a string is one only while every path gives one from outside. When a later pass finds the
+    derivative reaching it, or a path without it, it goes back to a slot, or its gradient is lost without an
+    error. A slot reads it on every path, so one that only some paths have may not become a view.
   - A view is written out as a borrow where the tape reads it (`settled`), so code outside `views.rs`
     meets one only inside an aggregate. Code that walks parts has to settle what it takes out.
 - A part of a sequence is what it is part of, a start and a length. Only one of an array the body built
@@ -328,7 +331,11 @@ exists. `callee.rs` handles calls.
   position (`reads_again`) are worked out again instead of stored. A signed counter qualifies only from
   a literal start of zero or more: from `-128i8` the iteration number does not fit the type.
 - A borrow is taken again in the reverse pass, not stored. One that a `@no_grad` call returned cannot be
-  taken without calling again, so the tensor or string it lends is copied (`lent_by_a_call`).
+  taken without calling again (`sweep/lasting.rs`). The pointer is kept only when all the call was lent stays
+  in place: values of a branch, a loop or a forward function are moved into records. A pair knows that
+  of its inputs only from its caller, so it is part of the pair's key. Anything else is copied.
+- A struct the body built is bound before a `@no_grad` call borrows it, when the call returns a borrow. Passed
+  as a temporary, it is freed before what it lent is read.
 - A value a closure captured cannot be renamed to the slot it moved into, since the lifted body reads the
   old name, so it is cloned.
 - **`@checkpoint` code is a one-armed `Branch`** marked so, whose reverse block runs it again. Whole-body
@@ -394,6 +401,8 @@ needed an adjoint type per record and a tape able to read its own output, and ra
   generated is taken for a `@no_grad` one and has no tangent.
 - A number or a tensor has its tangent in a second binding. A tuple, a stack or a record has the tangents of
   its parts after the parts, in one value of another type, so its name keeps one owner.
+- A borrow a path chose may have a tangent on one side only, in a function that runs forward alone: the tape
+  that made it did not know the other side moves.
 - Activity is settled to a fixpoint before anything is emitted, because a stack is declared before what is
   pushed on it is seen.
 - A recursive function's record holds itself, so its aggregates have a tangent for every float, and so do

@@ -340,7 +340,7 @@ impl<'f> Linearizer<'f> {
         if matches!(a, Leaf::Function { .. }) || matches!(b, Leaf::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, merge.span));
         }
-        if let Some(sliced) = self.joined_as(&a, &b) {
+        if let Some(sliced) = self.joined_as([(&a, &merge.local[0]), (&b, &merge.local[1])]) {
             let a = self.within(&mut merge.arms[0], &mut merge.local[0], |this| {
                 this.viewed(&a, sliced, merge.span)
             })?;
@@ -372,6 +372,12 @@ impl<'f> Linearizer<'f> {
             let b = self.expand_in(&mut merge.arms[1], &mut merge.local[1], &b, merge.span)?;
             return self.merge_parts(merge, a, b);
         }
+        let a = self.within(&mut merge.arms[0], &mut merge.local[0], |this| {
+            this.settled(&a, merge.span)
+        })?;
+        let b = self.within(&mut merge.arms[1], &mut merge.local[1], |this| {
+            this.settled(&b, merge.span)
+        })?;
         let ty = if a == Leaf::Unset { b.ty() } else { a.ty() }.clone();
         let slot = self.slot(&ty, &[&a, &b], merge.span)?;
         let leaf = slot.leaf();
@@ -449,7 +455,9 @@ impl<'f> Linearizer<'f> {
                 slot.active = true;
                 let _ = self.active.insert(slot.name.clone());
             }
-            let _ = outs.insert(slot.name.clone(), out.clone());
+            let slot = slot.name.clone();
+            let out = self.within(body, &mut HashSet::new(), |this| this.settled(out, span))?;
+            let _ = outs.insert(slot, out);
             return Ok(widened);
         }
         if same(state, out) || *out == Leaf::Unset {
@@ -458,7 +466,10 @@ impl<'f> Linearizer<'f> {
         if matches!(state, Leaf::Function { .. }) || matches!(out, Leaf::Function { .. }) {
             return Err(self.refuse(RUN_TIME_TARGET, span));
         }
-        let viewed = self.joined_as(state, out);
+        // A slot of the loop holds another value on the next iteration, so none is a root either.
+        let mut local = names_of(body);
+        local.extend(carried.iter().map(|c| c.slot.name.clone()));
+        let viewed = self.joined_as([(state, &local), (out, &local)]);
         let gathers = values_of(state).is_some() || values_of(out).is_some();
         if viewed.is_some()
             || gathers
@@ -524,7 +535,11 @@ impl<'f> Linearizer<'f> {
         let slot = self.slot(&ty, &[state], span)?;
         let entry = match state {
             Leaf::Unset => Leaf::Const(emit::zero(&slot.ty, span)?),
-            _ => state.clone(),
+            // What an earlier pass took for a borrow of what is outside.
+            _ => {
+                let entered = entering(state, carried);
+                self.settled(&entered, span)?
+            }
         };
         *state = slot.leaf();
         carried.push(Carried { slot, entry });

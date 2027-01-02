@@ -32,6 +32,8 @@ pub(in crate::autodiff) struct Functions<'f> {
     /// The `@no_grad` functions, which a call runs as written, and the `@checkpoint` ones,
     /// whose body the reverse pass runs again.
     pub(in crate::autodiff) marks: &'f Marks,
+    /// Whether some `@no_grad` function returns a borrow.
+    pub(in crate::autodiff) lends: bool,
     /// The callee derivatives the tapes asked for, generated once each.
     pub(in crate::autodiff) calls: RefCell<Calls>,
 }
@@ -46,6 +48,7 @@ impl<'f> Functions<'f> {
             enums: HashMap::new(),
             dropped: HashSet::new(),
             marks,
+            lends: false,
             calls: RefCell::new(calls),
         };
         for item in items {
@@ -66,6 +69,11 @@ impl<'f> Functions<'f> {
                 _ => {}
             }
         }
+        functions.lends = marks.no_grad.iter().any(|name| {
+            let function = functions.named.get(name.as_str()).map(|f| &f.return_type);
+            let method = functions.methods.get(name).map(|(_, m)| &m.return_type);
+            matches!(function.or(method), Some(HirType::Reference { .. }))
+        });
         functions
     }
 

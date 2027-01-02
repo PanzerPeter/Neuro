@@ -56,7 +56,7 @@ use tensors::is_tensor;
 use views::Views;
 
 pub(super) use functions::Functions;
-pub(super) use leaf::is_place_type;
+pub(super) use leaf::{is_copied_field, is_place_type};
 pub(super) use nodes::{
     Arm, Branch, Carried, ChainedCall, Entry, Lambda, Leaf, Loop, Node, Op, Slot, Spot, Traversal,
 };
@@ -222,6 +222,13 @@ pub(super) fn linearize<'f>(
             let nodes = std::mem::take(&mut linearizer.nodes);
             let mut left = linearizer.checkpointed(nodes, vec![loss], primal.span)?;
             loss = left.pop().unwrap_or(Leaf::Unset);
+        }
+    }
+    // What is returned is read by name, so a tensor a path chose is written out.
+    loss = linearizer.settled(&loss, primal.span)?;
+    if let Leaf::Built { parts, .. } = &mut loss {
+        for (_, part) in parts {
+            *part = linearizer.settled(part, primal.span)?;
         }
     }
     Ok(Tape {

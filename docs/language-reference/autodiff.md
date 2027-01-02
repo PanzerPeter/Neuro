@@ -282,8 +282,10 @@ settles on a different line.
   argument taken by value is passed as a copy, made by the type's own `clone` when it has one and part
   by part otherwise. A type with a `Drop` impl needs a `Clone`, and a function value cannot be copied;
   pass either by reference. An argument or a receiver the function borrows `&mut` is refused. A `@no_grad` call
-  may return nothing, as a statement (`log(loss)`). Inside a branch or a loop, the derivative may run
-  it more than once.
+  may return nothing, as a statement (`log(loss)`).
+- **A `@no_grad` call runs once**, whatever it returns. A borrow it returns is kept for the reverse pass
+  while what it borrows stays in place, and is a copy of that otherwise. The call runs again under
+  `@checkpoint`, and where such a copy is needed of a type that has a `Drop` impl and no `Clone`.
 - **Both fences hold at every order.** Under `order: 2` a fenced value is a constant to the second
   derivative too. So the Hessian is the derivative of the gradient with the fenced values held fixed.
 
@@ -517,7 +519,7 @@ tuples, arrays and enums of them. It may also choose what to borrow, as the next
 
 ### Choosing between values from outside
 
-A branch or a loop may pick which collection, slice, struct or enum the rest of the body reads. The
+A branch or a loop may pick which tensor, collection, slice, struct or enum the rest of the body reads. The
 choice carries no gradient. What the body computes from the value it chose does.
 
 ```neuro
@@ -535,8 +537,9 @@ func misfit(w: &Tensor<f64, [2]>, stations: &[Station]) -> f64 {
 }
 ```
 
-A collection or a slice is not copied: the reverse pass borrows the chosen one again. A tensor is copied
-where the paths meet, so read a large one inside each arm instead. A loop may shorten a slice as it goes (`xs = rest`, `xs = xs.slice(1..xs.len())`), and an enum that came from outside may be replaced by
+Nothing is copied to choose it: the reverse pass borrows the chosen one again. A tensor is the exception
+when another path gives one the body computed, or when only one path has it, such as the payload of an enum.
+It is then copied where the paths meet, so read a large one inside the arm instead. A loop may shorten a slice as it goes (`xs = rest`, `xs = xs.slice(1..xs.len())`), and an enum that came from outside may be replaced by
 one the body builds. A slice of an array the body built, and `.iter().rev()` over one, send each
 element's gradient to the value it came from.
 [`examples/tensors/gradient_outside_values.nr`](../../examples/tensors/gradient_outside_values.nr) shows

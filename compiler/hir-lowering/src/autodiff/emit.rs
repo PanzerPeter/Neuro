@@ -141,6 +141,25 @@ fn cloned(leaf: &Leaf, span: Span) -> HirExpr {
     HirExpr::new(call, ty, span)
 }
 
+/// `&leaf` of type `ty`, as a slice when that is what `ty` borrows.
+pub(super) fn borrowed_as(leaf: &Leaf, ty: &HirType, span: Span) -> HirExpr {
+    let kind = HirExprKind::Reference {
+        operand: Box::new(operand_owned(leaf, span)),
+        mutable: false,
+    };
+    if !matches!(ty.referent(), HirType::Slice(_)) {
+        return HirExpr::new(kind, ty.clone(), span);
+    }
+    let whole = HirType::Reference {
+        inner: Box::new(leaf.ty().clone()),
+        mutable: false,
+    };
+    let kind = HirExprKind::SliceCoerce {
+        value: Box::new(HirExpr::new(kind, whole, span)),
+    };
+    HirExpr::new(kind, ty.clone(), span)
+}
+
 /// The value at `place`, part of a generated stack, as one the reader may keep.
 pub(super) fn copied_place(place: HirExpr) -> HirExpr {
     let span = place.span;

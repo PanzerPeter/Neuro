@@ -303,10 +303,7 @@ impl<'f> Linearizer<'f> {
             && is_rebuilt(&receiver)
             && !self.holds_active(&receiver)
         {
-            let whole = Op::Constant(emit::operand(&receiver, span));
-            let held = self.push(&ty.clone(), span, whole);
-            self.note_whole(&held, receiver);
-            receiver = held;
+            receiver = self.stored_whole(ty.clone(), receiver, span);
         }
         let mut operands = Vec::with_capacity(args.len());
         for arg in args {
@@ -331,6 +328,14 @@ impl<'f> Linearizer<'f> {
         };
         let call = builtin_call(place, method, operands, &expr.ty, span);
         Ok(self.push(&expr.ty, span, Op::Constant(call)))
+    }
+
+    /// The aggregate `built`, of type `ty`, in a binding of its own.
+    fn stored_whole(&mut self, ty: HirType, built: Leaf, span: Span) -> Leaf {
+        let whole = Op::Constant(emit::operand(&built, span));
+        let held = self.push(&ty, span, whole);
+        self.note_whole(&held, built);
+        held
     }
 
     /// Whether a derivative reaches any part of `leaf`.
@@ -490,12 +495,18 @@ impl<'f> Linearizer<'f> {
                 return Err(self.refuse("an argument a `@no_grad` call borrows mutably", arg.span));
             }
             let leaf = self.leaf(arg)?;
-            let leaf = self.solid(&leaf, arg.span)?;
+            let mut leaf = self.solid(&leaf, arg.span)?;
             if !is_rebuilt(&leaf) {
                 return Err(self.refuse(
                     "an argument a `@no_grad` call takes that holds an enum or a function the body built, or a `&mut`",
                     arg.span,
                 ));
+            }
+            // What the call lends back may be part of it, so it has to outlive the call.
+            if let (Leaf::Built { ty, .. }, HirType::Reference { .. }, HirType::Reference { .. }) =
+                (&leaf, &param.ty, function.return_type)
+            {
+                leaf = self.stored_whole(ty.clone(), leaf, arg.span);
             }
             let read = emit::operand_owned(&leaf, arg.span);
             let operand = match &param.ty {
