@@ -13,7 +13,7 @@ use crate::LoweringError;
 use crate::autodiff::emit::{self, element_type, tensor_parts};
 use crate::autodiff::regions::{Part, Region};
 
-use super::leaf::{clone_call, local_root};
+use super::leaf::clone_call;
 use super::positions::{describe_expr, integer_leaf, is_float_valued};
 use super::{Leaf, Linearizer, Op, Spot};
 
@@ -274,30 +274,34 @@ impl Linearizer<'_> {
     /// A random tensor. The draw is a function of the generator's state alone, so it runs on a
     /// copy of that state, and the generator left behind is the same one further on.
     fn drawn(&mut self, expr: &HirExpr) -> Result<Leaf, LoweringError> {
+        let HirExprKind::TensorRandom { rng, .. } = &expr.kind else {
+            return Err(self.malformed("a random tensor that is none"));
+        };
+        let Some(generator) = self.lend(rng)? else {
+            return Err(self.refuse(
+                "a random tensor drawn from a generator that is not a `mut` binding of the \
+                 body; bind a copy of it first",
+                expr.span,
+            ));
+        };
+        let drawn = self.through(&generator, expr.span, &|this, place| {
+            this.drawn_from(place, expr).map(Some)
+        })?;
+        drawn.ok_or_else(|| self.malformed("a random tensor has no value"))
+    }
+
+    /// [`Self::drawn`] from the generator at `place`, a local of the body.
+    fn drawn_from(&mut self, place: &HirExpr, expr: &HirExpr) -> Result<Leaf, LoweringError> {
         let span = expr.span;
         let HirExprKind::TensorRandom {
-            rng,
             distribution,
             first,
             second,
             dims,
+            ..
         } = &expr.kind
         else {
             return Err(self.malformed("a random tensor that is none"));
-        };
-        let place = match &rng.kind {
-            HirExprKind::Reference { operand, .. }
-                if local_root(operand).is_some_and(|name| self.aliases.contains_key(name)) =>
-            {
-                operand
-            }
-            _ => {
-                return Err(self.refuse(
-                    "a random tensor drawn from a generator that is not a `mut` binding of the \
-                     body; bind a copy of it first",
-                    span,
-                ));
-            }
         };
         let held = self.leaf(place)?;
         let state = self.expand(&held, span)?;

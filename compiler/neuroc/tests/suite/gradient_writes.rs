@@ -22,7 +22,7 @@ fn program(functions: &str, losses: &[&str]) -> String {
 }
 
 /// Every loss prints the same line, and no buffer is lost or freed twice on the way.
-fn agree(name: &str, functions: &str, losses: &[&str], line: &str) {
+pub(crate) fn agree(name: &str, functions: &str, losses: &[&str], line: &str) {
     let source = program(functions, losses);
     let expected = format!("{line}\n").repeat(losses.len());
     assert_eq!(stdout_of(name, &source), expected);
@@ -339,24 +339,19 @@ func main() -> i32 {{
 fn a_write_the_tape_cannot_follow_is_refused_by_name() {
     for (name, body, construct) in [
         (
-            "chosen.nr",
-            "if n > 0 { val r = if n > 1 { &mut a } else { &mut b }\n    *r = 1.0 }",
-            "a borrow chosen by a branch is not followed",
-        ),
-        (
-            "pointed.nr",
-            "if n > 0 { mut r = &mut a\n    r = &mut b\n    *r = 1.0 }",
-            "a `&mut` of anything but a local binding",
-        ),
-        (
-            "hidden.nr",
-            "for x in &mut xs { val xs = 2.0f32\n    *x = *x * xs }",
-            "a binding another one has hidden",
-        ),
-        (
             "map.nr",
             "for (k, v) in &mut m { *v = a }",
             "the `&mut` of a map",
+        ),
+        (
+            "deeper.nr",
+            "if true { mut r = &mut t\n    for i in 0..n { r = &mut r.kids[0] }\n    r.at = a }",
+            "a borrow a loop moves deeper",
+        ),
+        (
+            "passed.nr",
+            "if true { val c = Cell { at: &mut a }\n    b = peek(&c) }",
+            "or a `&mut`",
         ),
         (
             "flags.nr",
@@ -372,6 +367,16 @@ func table() -> HashMap<i32, f32> {{ HashMap::new() }}
 @no_grad
 func marks() -> Vec<bool> {{ Vec::new() }}
 
+struct Node {{ at: f32, kids: Vec<Node> }}
+
+@no_grad
+func tree() -> Node {{ Node {{ at: 1.0, kids: Vec::new() }} }}
+
+struct Cell {{ at: &mut f32 }}
+
+@no_grad
+func peek(c: &Cell) -> f32 {{ *c.at }}
+
 @grad(wrt: [w])
 func loss(w: &Tensor<f32, [3]>, n: i32) -> f32 {{
     mut a = w[0]
@@ -379,6 +384,7 @@ func loss(w: &Tensor<f32, [3]>, n: i32) -> f32 {{
     mut xs = [w[0], w[1]]
     mut m = table()
     mut flags = marks()
+    mut t = tree()
     {body}
     a + b + xs[0]
 }}

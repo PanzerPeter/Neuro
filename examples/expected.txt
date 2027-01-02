@@ -110,6 +110,7 @@ tensors/gradient_traversal.nr         6
 tensors/gradient_selection.nr        91
 tensors/gradient_writes.nr           41
 tensors/gradient_outside_values.nr   30
+tensors/gradient_borrows.nr          65
 tensors/gradient_fold.nr              7
 tensors/hessian_recursion.nr          113
 tensors/gradient_methods.nr           18
@@ -244,6 +245,7 @@ integration/training/td_value_fit.nr                9
 integration/training/word_pooling.nr                0
 integration/training/heat_control.nr                50
 integration/training/staged_fit.nr                  13
+integration/training/twin_tanks.nr                  50
 
 # --- integration/gpu: GPU kernels and device tensors ------------------------
 integration/gpu/file_training.nr                    12  gpu

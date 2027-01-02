@@ -13,19 +13,19 @@
 use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
-use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirType};
+use neuro_hir::{HirExpr, HirExprKind, HirStmt, HirTensorAxis, HirType};
 use shared_types::Span;
 
 use crate::LoweringError;
 use crate::autodiff::emit;
 use crate::extents::panic_text;
 
-use super::borrows::is_mutable_borrow;
+use super::borrows::{is_borrow, is_mutable_borrow, lent, lent_place};
 use super::calls::{SLICE_METHOD, builtin_call, slice_view};
 use super::leaf::{MAX_ARRAY_PARTS, Step, is_copied_field, place_of};
-use super::positions::{integer_leaf, integer_value};
+use super::positions::{bool_leaf, integer_leaf, integer_value};
 use super::sequences::values_of;
-use super::{Leaf, Linearizer, Op};
+use super::{HIDDEN_PREFIX, Leaf, Linearizer, Op};
 
 /// The part of a view holding which of its places it borrows.
 const WHICH: &str = "which";
@@ -42,6 +42,9 @@ const LENGTH: &str = "length";
 /// How many borrows deep a view may hold another. A loop walking down a tree goes one deeper
 /// on every pass, and no number of passes would settle it.
 const MAX_DEPTH: usize = 4;
+
+/// How many steps a `&mut` a path chose may be from its binding, for the same reason.
+const MAX_STEPS: usize = 16;
 
 const SLICE_RANGE: &str = "slice range out of bounds";
 const SLICE_INDEX: &str = "slice index out of bounds";
@@ -78,8 +81,9 @@ fn part<'l>(leaf: &'l Leaf, wanted: &str) -> Option<&'l Leaf> {
     Some(part)
 }
 
+/// Whether `leaf` is a shared borrow a path chose.
 pub(super) fn is_view(leaf: &Leaf) -> bool {
-    part(leaf, WHICH).is_some()
+    !is_borrow(leaf) && part(leaf, WHICH).is_some()
 }
 
 /// What the elements of a slice are part of, its start and its length.
@@ -161,6 +165,20 @@ fn rebuilt(expr: &HirExpr, replace: Replace<'_>) -> Option<HirExpr> {
             object: inner(object)?,
             index: inner(index)?,
         },
+        HirExprKind::TensorIndex { object, axes } => {
+            let mut at = Vec::with_capacity(axes.len());
+            for axis in axes {
+                at.push(match axis {
+                    HirTensorAxis::Position(axis) => HirTensorAxis::Position(*inner(axis)?),
+                    HirTensorAxis::Flat(axis) => HirTensorAxis::Flat(*inner(axis)?),
+                    _ => return None,
+                });
+            }
+            HirExprKind::TensorIndex {
+                object: inner(object)?,
+                axes: at,
+            }
+        }
         HirExprKind::Reference { operand, mutable } => {
             let operand = inner(operand)?;
             match operand.kind {
@@ -269,6 +287,9 @@ impl<'f> Linearizer<'f> {
 
     /// Whether `a` and `b` are joined as views, and then whether as slices.
     pub(super) fn joined_as(&self, a: &Leaf, b: &Leaf) -> Option<bool> {
+        if is_borrow(a) || is_borrow(b) {
+            return Some(false);
+        }
         if !self.is_lent(a) && !self.is_lent(b) {
             return None;
         }
@@ -302,6 +323,9 @@ impl<'f> Linearizer<'f> {
 
     /// `leaf` as a view of one place.
     fn view(&mut self, leaf: &Leaf, span: Span) -> Result<Leaf, LoweringError> {
+        if let Some(place) = lent_place(leaf) {
+            return self.lent_view(place, span);
+        }
         let leaf = self.resolved(leaf);
         if matches!(leaf, Leaf::Built { .. }) {
             return Ok(leaf);
@@ -330,6 +354,11 @@ impl<'f> Linearizer<'f> {
             return Err(self.refuse(ENDLESS, span));
         }
         let ty = place.ty.clone();
+        Ok(self.view_of(place, ty, open, root.unwrap_or(Leaf::Unset)))
+    }
+
+    /// The view of type `ty` of `place`, which reads `open`.
+    fn view_of(&mut self, place: HirExpr, ty: HirType, open: Vec<Leaf>, root: Leaf) -> Leaf {
         let places = &mut self.views.places;
         let at = places
             .iter()
@@ -344,8 +373,75 @@ impl<'f> Linearizer<'f> {
         for (index, value) in open.into_iter().enumerate() {
             parts.push((format!("{marker}.{index}"), value));
         }
-        parts.push((marker, root.unwrap_or(Leaf::Unset)));
-        Ok(Leaf::Built { parts, ty })
+        parts.push((marker, root));
+        Leaf::Built { parts, ty }
+    }
+
+    /// `&mut place` as a view of one place. Its root is a binding's key and no value, so the
+    /// part that stands for it only says the place is there.
+    fn lent_view(&mut self, place: &HirExpr, span: Span) -> Result<Leaf, LoweringError> {
+        let mut open = Vec::new();
+        let mut steps = 0;
+        let fixed = rebuilt(place, &mut |node| {
+            steps += 1;
+            match &node.kind {
+                HirExprKind::Variable(name) if name.contains(HIDDEN_PREFIX) => {
+                    Some(HirExpr::new(node.kind.clone(), node.ty.clone(), NOWHERE))
+                }
+                HirExprKind::Variable(_) | HirExprKind::Literal(_) => {
+                    open.push(leaf_of(node));
+                    let name = HirExprKind::Variable(hole(open.len() - 1));
+                    Some(HirExpr::new(name, node.ty.clone(), NOWHERE))
+                }
+                _ => None,
+            }
+        });
+        let Some(fixed) = fixed else {
+            return Err(self.malformed("a `&mut` of a value with no place"));
+        };
+        if steps > MAX_STEPS {
+            return Err(self.refuse(ENDLESS, span));
+        }
+        let ty = lent(fixed.clone()).ty;
+        Ok(self.view_of(fixed, ty, open, bool_leaf(true, NOWHERE)))
+    }
+
+    /// Which place the `&mut` a path chose is of, and each it may be.
+    pub(super) fn chosen_places(
+        &self,
+        borrow: &Leaf,
+        span: Span,
+    ) -> Result<(Leaf, Vec<(usize, HirExpr)>), LoweringError> {
+        let (Some(which), Leaf::Built { parts, .. }) = (part(borrow, WHICH), borrow) else {
+            return Err(self.malformed("a `&mut` that borrows no place"));
+        };
+        let mut places = Vec::new();
+        for (name, _) in parts.iter().filter(|(name, _)| is_root(name)) {
+            let (at, place) = self.known_place(name)?;
+            let place = rebuilt(place, &mut |node| {
+                let HirExprKind::Variable(hole) = &node.kind else {
+                    return None;
+                };
+                let index = hole.strip_prefix(PLACE_PREFIX)?;
+                let value = part(borrow, &format!("{name}.{index}"))?;
+                Some(emit::operand(value, span))
+            });
+            let Some(mut place) = place else {
+                return Err(self.malformed("a place that cannot be borrowed again"));
+            };
+            place.span = span;
+            places.push((at, place));
+        }
+        Ok((which.clone(), places))
+    }
+
+    /// The place the part `name` of a view stands for, and its number.
+    fn known_place(&self, name: &str) -> Result<(usize, &HirExpr), LoweringError> {
+        let at: usize = name[PLACE_PREFIX.len()..].parse().unwrap_or(usize::MAX);
+        match self.views.places.get(at) {
+            Some(place) => Ok((at, place)),
+            None => Err(self.malformed("a view of an unknown place")),
+        }
     }
 
     /// `expr` down to the binding it is rooted at, each scalar or view it reads moved to `open`.
@@ -623,10 +719,7 @@ impl<'f> Linearizer<'f> {
         let known = integer_value(which);
         let mut chosen: Option<HirExpr> = None;
         for (name, _) in parts.iter().filter(|(name, _)| is_root(name)) {
-            let at: usize = name[PLACE_PREFIX.len()..].parse().unwrap_or(usize::MAX);
-            let Some(place) = self.views.places.get(at) else {
-                return Err(self.malformed("a view of an unknown place"));
-            };
+            let (at, place) = self.known_place(name)?;
             if known.is_some_and(|known| known != at as i128) {
                 continue;
             }

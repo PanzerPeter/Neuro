@@ -434,9 +434,8 @@ such a field, is followed into the callee, so the field's reads there add to its
 cannot be recursive. [`examples/tensors/gradient_methods.nr`](../../examples/tensors/gradient_methods.nr)
 trains a linear layer through its own `forward` method and a batch struct the loss builds.
 
-A callee may read a `&mut` parameter but not write through it, unless it is a `&mut self` method called
-on a struct the body holds. It must return a value. A call that passes a function
-value gets a derivative of the callee for each function passed, the way a generic function gets one
+A callee may write through a `&mut` parameter, and return one. A callee with no `&mut` parameter must
+return a value. A call that passes a function value gets a derivative of the callee for each function passed, the way a generic function gets one
 per type argument, and a passed closure's captures get their gradients like any other input.
 [`examples/tensors/gradient_function_value.nr`](../../examples/tensors/gradient_function_value.nr)
 fits an affine map applied twice by a recursive helper. The same holds under `order: 2`: a recursive
@@ -512,9 +511,8 @@ operator or a `.select` joining it to another tensor, `Tensor::concat`, `Tensor:
 A value the loss depends on cannot be cast to `f16`, `bf16` or FP8. A constant can.
 
 Any other construct in a `@grad` body is a compile error that points at it: an assignment to a
-parameter, a `&mut` that a branch chooses or that is pointed at something else later, a recursive
-function taking a `&mut`, a walk over the `&mut` of a map, or a store into a `Vec` whose elements are not
-numbers. A branch or a loop may change numbers, strings, tensors with literal extents, and structs,
+parameter, a recursive function taking a `&mut`, a walk over the `&mut` of a map or of a matrix's rows, or
+a store into a `Vec` whose elements are not numbers. A branch or a loop may change numbers, strings, tensors with literal extents, and structs,
 tuples, arrays and enums of them. It may also choose what to borrow, as the next section shows.
 
 ### Choosing between values from outside
@@ -571,9 +569,35 @@ func running_total(x: &Tensor<f64, [4]>) -> f64 {
 
 The derivative writes in place too, so filling a tensor element by element takes time in proportion to
 its size. The tensor is copied only when the reverse pass still needs its old contents, as in
-`(&m * &m).sum()` followed by a store into `m`. A store inside an `if` or a `match` arm copies it once
-per iteration. [`examples/tensors/gradient_writes.nr`](../../examples/tensors/gradient_writes.nr) also
+`(&m * &m).sum()` followed by a store into `m`. [`examples/tensors/gradient_writes.nr`](../../examples/tensors/gradient_writes.nr) also
 shows a `&mut` argument and a `for` over `&mut` elements.
+
+Which value a `&mut` borrows may be decided while the body runs. A branch or a function can choose it, a
+loop can point it at something else, and a struct, a tuple or an `Option` can hold it. A write reaches the
+value it borrows at that moment, and so does the gradient.
+
+```neuro
+func larger(a: &mut f64, b: &mut f64) -> &mut f64 {
+    if *a > *b { a } else { b }
+}
+
+// The larger of two loads is cut by `share`, three times over.
+@grad
+func evened(a: f64, b: f64, share: f64) -> f64 {
+    mut first = a
+    mut second = b
+    for round in 0..3 {
+        val load = larger(&mut first, &mut second)
+        *load *= share
+    }
+    first + second
+}
+```
+
+Two uses are refused. A `&mut` cannot move one level deeper on every iteration
+(`node = &mut node.children[0]`), and a `@no_grad` call takes no value that holds one.
+[`examples/tensors/gradient_borrows.nr`](../../examples/tensors/gradient_borrows.nr) also shows a struct that
+writes into a tensor it borrows.
 
 ### Control flow in the derivative
 

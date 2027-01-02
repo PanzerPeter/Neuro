@@ -7,7 +7,7 @@
 //! until its statement list ends, holding the rest of the list, and the rest of the
 //! expression the exit sits in, in the arm that did not leave.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use shared_types::Span;
 
@@ -43,8 +43,6 @@ pub(super) struct Guard {
     /// Whether the arm that left is the one `condition` selects.
     exited_first: bool,
     before: HashMap<String, Leaf>,
-    /// What the enclosing scope had declared when the branch opened.
-    declared: HashSet<String>,
     outer: Vec<Node>,
     span: Span,
 }
@@ -152,17 +150,11 @@ impl<'f> Linearizer<'f> {
         exited_first: bool,
         span: Span,
     ) {
-        let declared = self
-            .scopes
-            .last()
-            .map(|scope| scope.declared.clone())
-            .unwrap_or_default();
         self.guards.push(Guard {
             condition,
             exited,
             exited_first,
             before: std::mem::replace(&mut self.aliases, live.exit),
-            declared,
             outer: std::mem::replace(&mut self.nodes, live.nodes),
             span,
         });
@@ -190,25 +182,16 @@ impl<'f> Linearizer<'f> {
             exited,
             exited_first,
             before,
-            declared,
             outer,
             span,
         } = guard;
         let nodes = std::mem::replace(&mut self.nodes, outer);
         let mut exit = std::mem::replace(&mut self.aliases, before);
-        // A name this scope declared is gone when the scope ends. One it declared since the
-        // branch opened hides an outer binding, and that binding is what the arms join.
-        let mut hidden = Vec::new();
+        // A binding this scope declared is gone when the scope ends, so nothing is joined.
         if let Some(scope) = self.scopes.last() {
-            for name in &scope.declared {
-                let outer = if declared.contains(name) {
-                    exited.exit.get(name)
-                } else {
-                    hidden.push(name.clone());
-                    scope.shadowed.get(name)
-                };
-                if let Some(outer) = outer {
-                    let _ = exit.insert(name.clone(), outer.clone());
+            for key in &scope.declared {
+                if let Some(outer) = exited.exit.get(key) {
+                    let _ = exit.insert(key.clone(), outer.clone());
                 }
             }
         }
@@ -218,16 +201,6 @@ impl<'f> Linearizer<'f> {
         } else {
             [live, exited]
         };
-        let value = self.join(condition, arms, span)?;
-        if let Some(scope) = self.scopes.last_mut() {
-            for name in hidden {
-                if let (Some(outer), Some(joined)) =
-                    (scope.shadowed.get_mut(&name), self.aliases.get(&name))
-                {
-                    *outer = joined.clone();
-                }
-            }
-        }
-        Ok(value)
+        self.join(condition, arms, span)
     }
 }

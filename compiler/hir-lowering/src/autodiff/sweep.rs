@@ -43,8 +43,8 @@ use super::emit::{self, Emitter};
 use super::names::{self, Reads};
 use super::rules::{self, Adjoints};
 use super::tape::{
-    Branch, Carried, ChainedCall, Entry, Functions, Leaf, Loop, Node, Op, Slot, Spot, Traversal,
-    is_float_valued,
+    Arm, Branch, Carried, ChainedCall, Entry, Functions, Leaf, Loop, Node, Op, Slot, Spot,
+    Traversal, is_float_valued,
 };
 use crate::{LoweringError, is_integer};
 use checkpoint::{Clock, Pass};
@@ -119,6 +119,8 @@ struct Frame {
     /// that what it sends out is added in the order the same code without it adds.
     block: bool,
     sums: BTreeMap<String, (Leaf, String)>,
+    /// The values outside a branch whose adjoint each of its arms gives back whole.
+    turned: HashSet<String>,
 }
 
 /// A value bound by a tape at its own level.
@@ -163,7 +165,20 @@ impl<'s, 'f> Sweep<'s, 'f> {
             block,
             bound: bound.map(str::to_string).collect(),
             sums: BTreeMap::new(),
+            turned: HashSet::new(),
         });
+    }
+
+    /// Whether the pass being emitted takes the whole adjoint of `value` from a construct in
+    /// it. Further out it would be added to a sum, which an element store adds one number to.
+    fn is_passed_on(&self, value: &Leaf) -> bool {
+        value.var_name().is_some_and(|name| {
+            self.active.contains(name)
+                && match self.frames.last() {
+                    Some(frame) => frame.bound.contains(name) || frame.turned.contains(name),
+                    None => !self.lent.contains_key(name),
+                }
+        })
     }
 
     /// Declare the running sums of the construct just undone, whose statements are still to be
@@ -419,10 +434,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
 
     fn forward_branch(&mut self, em: &mut Emitter, branch: &Branch) -> Result<(), LoweringError> {
         let span = em.span();
-        for slot in &branch.merges {
-            let placeholder = em.zero(&slot.ty)?;
-            em.declare_mut(slot.name.clone(), placeholder);
-        }
+        let started = started(&branch.merges, &branch.arms);
         let record = match self.record(&branch.record) {
             Some(Record::Branch(name, kept)) => Some((name.clone(), kept.clone())),
             _ => None,
@@ -436,15 +448,18 @@ impl<'s, 'f> Sweep<'s, 'f> {
             };
             HirExpr::new(kind, HirType::Enum(name.to_string()), span)
         };
-        if let Some((name, _)) = &record {
-            em.declare_mut(branch.record.clone(), variant(0, name, Vec::new()));
-        }
         let merges: Vec<&Slot> = branch.merges.iter().collect();
         let mut blocks = Vec::with_capacity(branch.arms.len());
         for (index, arm) in branch.arms.iter().enumerate() {
+            let outs: Vec<Leaf> = (arm.outs.iter().zip(&started))
+                .map(|(out, start)| match start {
+                    Some(start) if start == out => Leaf::Unset,
+                    _ => out.clone(),
+                })
+                .collect();
             let (block, ()) = em.nested(|em| {
                 self.forward(em, &arm.nodes)?;
-                let settled = settle(em, &merges, &arm.outs, &arm.nodes)?;
+                let settled = settle(em, &merges, &outs, &arm.nodes)?;
                 if let Some((name, kept)) = &record {
                     let payload = kept[index]
                         .iter()
@@ -458,6 +473,30 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 Ok(())
             })?;
             blocks.push(block);
+        }
+        for (slot, start) in merges.iter().zip(&started) {
+            let initial = match start {
+                Some(start) => {
+                    let held = em.snapshot(start)?;
+                    // The slot holds the same value until an arm's last statements set it, so
+                    // no arm keeps the one it started from alive.
+                    if let Some(from) = start.var_name()
+                        && !blocks
+                            .iter_mut()
+                            .any(|block| Reads::of(block).captured.contains(from))
+                    {
+                        for block in &mut blocks {
+                            names::rename(block, from, &slot.name);
+                        }
+                    }
+                    emit::operand_owned(&held, span)
+                }
+                None => em.zero(&slot.ty)?,
+            };
+            em.declare_mut(slot.name.clone(), initial);
+        }
+        if let Some((name, _)) = &record {
+            em.declare_mut(branch.record.clone(), variant(0, name, Vec::new()));
         }
         push_if(em, &branch.condition, blocks, branch.span)
     }
@@ -810,8 +849,30 @@ impl<'s, 'f> Sweep<'s, 'f> {
             return Ok(());
         }
         let span = em.span();
+        // The adjoint of a slot turns into that of the tensor it started from in place, as a
+        // loop's does: a sum would be a whole tensor per branch.
+        let mut turned = Vec::new();
+        for (slot, start) in started(&branch.merges, &branch.arms)
+            .into_iter()
+            .enumerate()
+        {
+            let Some(start) = start.filter(|start| self.is_passed_on(start)) else {
+                continue;
+            };
+            if let Some((_, adjoint)) = seeds.iter_mut().find(|(index, _)| *index == slot) {
+                let name = em.fresh();
+                em.declare_mut(name.clone(), emit::operand_owned(adjoint, span));
+                let ty = adjoint.ty().clone();
+                *adjoint = Leaf::Var { name, ty };
+                turned.push((start, adjoint.clone()));
+            }
+        }
         let arms = branch.arms.iter();
         self.enter(arms.flat_map(|arm| declared(&arm.nodes)), false);
+        if let Some(frame) = self.frames.last_mut() {
+            let names = turned.iter().filter_map(|(start, _)| start.var_name());
+            frame.turned = names.map(str::to_string).collect();
+        }
         let mut blocks = Vec::with_capacity(branch.arms.len());
         let mut kept: [Vec<Kept>; 2] = Default::default();
         for (arm, kept) in branch.arms.iter().zip(&mut kept) {
@@ -821,6 +882,16 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     self.seed(em, &mut inner, &arm.outs[*index], adjoint);
                 }
                 self.reverse(em, &arm.nodes, &mut inner)?;
+                for (start, running) in &turned {
+                    let (Some(name), Some(into)) = (start.var_name(), running.var_name()) else {
+                        continue;
+                    };
+                    let before = match inner.materialize(em, name, start.ty())? {
+                        Some(adjoint) => emit::operand_owned(&adjoint, span),
+                        None => emit::zero_like(start, span)?,
+                    };
+                    em.assign(into, start.ty(), before);
+                }
                 self.collect(em, &mut inner)
             })?;
             // A value the arm leaves in a slot is read there instead of being kept twice.
@@ -841,6 +912,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
             blocks.push(block);
         }
         self.leave(em, adjoints)?;
+        for (start, running) in turned {
+            adjoints.add(&start, running);
+        }
         if kept.iter().all(Vec::is_empty) {
             return push_if(em, &branch.condition, blocks, branch.span);
         }
@@ -1153,6 +1227,28 @@ pub(super) fn given(kept: &Kept, still_reads: bool, em: &Emitter) -> HirExpr {
         return emit::copied(&leaf, em.span());
     }
     emit::operand_owned(&leaf, em.span())
+}
+
+/// The tensor each of `slots` holds before its branch: the one an arm leaves there without
+/// having made it, if any, so that arm copies nothing and no zeros are filled in for it. A loop
+/// storing into one of two tensors would otherwise cost both of them whole per iteration.
+fn started(slots: &[Slot], arms: &[Arm; 2]) -> Vec<Option<Leaf>> {
+    let mut taken: Vec<Option<Leaf>> = Vec::with_capacity(slots.len());
+    for (index, slot) in slots.iter().enumerate() {
+        let start = arms.iter().find_map(|arm| match arm.outs.get(index)? {
+            out @ Leaf::Var { name, ty }
+                if ty == &slot.ty
+                    && matches!(ty, HirType::Tensor { .. })
+                    && !declared(&arm.nodes).contains(name.as_str())
+                    && !taken.iter().flatten().any(|start| start == out) =>
+            {
+                Some(out.clone())
+            }
+            _ => None,
+        });
+        taken.push(start);
+    }
+    taken
 }
 
 /// The value each slot takes from `outs`, as a parallel assignment: every value is taken

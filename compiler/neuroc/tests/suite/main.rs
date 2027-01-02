@@ -82,6 +82,7 @@ mod gpu_amd;
 mod gpu_attribute;
 mod gpu_fallback;
 mod grad_method_forms;
+mod gradient_borrows;
 mod gradient_control;
 mod gradient_control_flow;
 mod gradient_outside_values;

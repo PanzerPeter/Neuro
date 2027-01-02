@@ -12,7 +12,6 @@ use crate::autodiff::{FieldPath, PathStep, RECEIVER};
 use crate::extents::panic_text;
 use crate::{LoweringError, is_numeric};
 
-use super::borrows::lent_place;
 use super::positions::{describe_expr, integer_leaf, is_scalar, literal_index, literal_position};
 use super::sequences::values_of;
 use super::views::slice_parts;
@@ -525,16 +524,17 @@ impl<'f> Linearizer<'f> {
         value: Leaf,
         span: Span,
     ) -> Result<(), LoweringError> {
+        if self.write_through(target, &value, span)? {
+            return Ok(());
+        }
         let (object, key) = match &target.kind {
             HirExprKind::Variable(name) => {
-                if let Some(place) = self.aliases.get(name).and_then(lent_place).cloned() {
-                    self.in_sight(&place)?;
-                    return self.write(&place, value, span);
-                }
-                let _ = self.aliases.insert(name.clone(), value);
+                let Some(key) = self.key(name) else {
+                    return Err(self.refuse("an assignment to anything but a local binding", span));
+                };
+                let _ = self.aliases.insert(key, value);
                 return Ok(());
             }
-            HirExprKind::Deref { operand } => return self.write(operand, value, span),
             HirExprKind::FieldAccess { object, field } => (object, field.clone()),
             HirExprKind::TupleIndex { object, index } => (object, index.to_string()),
             HirExprKind::Index { object, index } => {

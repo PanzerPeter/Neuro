@@ -650,6 +650,8 @@ pub(super) fn linearize<'f>(
         inlining: vec![primal.name.as_str()],
         nodes: Vec::new(),
         aliases: HashMap::new(),
+        names: HashMap::new(),
+        declared: 0,
         params,
         scopes: Vec::new(),
         frames: Vec::new(),
@@ -737,9 +739,10 @@ struct ForRange<'a> {
 /// The bindings one arm or loop body declares, so that leaving it can undo them.
 #[derive(Default)]
 struct Scope {
+    /// Their keys in [`Linearizer::aliases`].
     declared: HashSet<String>,
-    /// The value an outer binding had when a binding of this scope shadowed it.
-    shadowed: HashMap<String, Leaf>,
+    /// What each name meant outside.
+    names: HashMap<String, String>,
 }
 
 /// A nested statement list, linearized: its tape, its value when it has one, and what
@@ -762,8 +765,12 @@ struct Linearizer<'f> {
     inlining: Vec<&'f str>,
     nodes: Vec<Node>,
     /// Each body binding, resolved to the leaf that holds its current value. A binding is
-    /// never a tape entry of its own: `val y = x` is `x` under a second name.
+    /// never a tape entry of its own: `val y = x` is `x` under a second name. Its key is its
+    /// own ([`Self::declare`]), so one that hides another leaves it in reach of a borrow.
     aliases: HashMap<String, Leaf>,
+    /// The key of the binding each name of the source means here.
+    names: HashMap<String, String>,
+    declared: usize,
     /// The parameters of an inlined callee, bound to its arguments. Kept apart from
     /// `aliases` so that assigning to one is refused, as it is for the `@grad` function's
     /// own: through a `&mut` it would write the caller's value.
@@ -889,19 +896,29 @@ impl<'f> Linearizer<'f> {
         Ok(Spot::Axes(positions))
     }
 
-    /// Bind a declared name, remembering what it shadows so the enclosing scope gets the
-    /// outer binding back.
+    /// Bind a declared name under a key no other binding has. A hidden name is one already.
     fn declare(&mut self, name: &str, leaf: Leaf) {
-        if self.aliases.contains_key(name) {
-            self.hide(name);
+        let mut key = name.to_string();
+        if !name.contains(HIDDEN_PREFIX) {
+            key = format!("{name}{HIDDEN_PREFIX}{}", self.declared);
+            self.declared += 1;
+            let _ = self.names.insert(name.to_string(), key.clone());
         }
-        if let Some(scope) = self.scopes.last_mut()
-            && scope.declared.insert(name.to_string())
-            && let Some(outer) = self.aliases.get(name)
-        {
-            let _ = scope.shadowed.insert(name.to_string(), outer.clone());
+        if let Some(scope) = self.scopes.last_mut() {
+            let _ = scope.declared.insert(key.clone());
         }
-        let _ = self.aliases.insert(name.to_string(), leaf);
+        let _ = self.aliases.insert(key, leaf);
+    }
+
+    /// The key of the local binding `name` means, when it means one.
+    fn key(&self, name: &str) -> Option<String> {
+        let key = self.names.get(name).map_or(name, String::as_str);
+        self.aliases.contains_key(key).then(|| key.to_string())
+    }
+
+    fn local(&self, name: &str) -> Option<&Leaf> {
+        let key = self.names.get(name).map_or(name, String::as_str);
+        self.aliases.get(key)
     }
 
     /// A new slot of type `ty` holding one of `values`, active when any of them is. A slot
@@ -942,23 +959,18 @@ impl<'f> Linearizer<'f> {
     ) -> Result<Scoped, LoweringError> {
         self.aliases = before.clone();
         let outer = std::mem::take(&mut self.nodes);
-        self.scopes.push(Scope::default());
+        self.scopes.push(Scope {
+            declared: HashSet::new(),
+            names: self.names.clone(),
+        });
         let open = self.guards.len();
         let value = body(self).and_then(|value| self.close_guards(open, value));
-        let mut scope = self.scopes.pop().unwrap_or_default();
+        let scope = self.scopes.pop().unwrap_or_default();
+        self.names = scope.names;
         let nodes = std::mem::replace(&mut self.nodes, outer);
         let value = value?;
         let mut exit = std::mem::take(&mut self.aliases);
-        for name in scope.declared {
-            match scope.shadowed.remove(&name) {
-                Some(outer) => {
-                    let _ = exit.insert(name, outer);
-                }
-                None => {
-                    let _ = exit.remove(&name);
-                }
-            }
-        }
+        exit.retain(|key, _| !scope.declared.contains(key));
         Ok(Scoped { nodes, value, exit })
     }
 
@@ -1020,7 +1032,7 @@ impl<'f> Linearizer<'f> {
         if !self.exited() {
             match last {
                 HirStmt::Expr(value) if value.ty != HirType::Void => {
-                    return self.leaf(value).map(Some);
+                    return self.held(value).map(Some);
                 }
                 _ => self.stmt(last)?,
             }
@@ -1031,7 +1043,17 @@ impl<'f> Linearizer<'f> {
         Err(self.malformed("an arm that should have a value has none"))
     }
 
+    /// The value of `expr`. A `&mut` is read, and so is what one leads to; [`Self::held`]
+    /// keeps the borrow.
     fn leaf(&mut self, expr: &HirExpr) -> Result<Leaf, LoweringError> {
+        if let Some(read) = self.read_through(expr)? {
+            return Ok(read);
+        }
+        let value = self.value(expr)?;
+        self.behind(&value, expr.span)
+    }
+
+    fn value(&mut self, expr: &HirExpr) -> Result<Leaf, LoweringError> {
         // A tape value is never written after it is made (mutation is versioning), so a
         // copy of one is the value itself. Through a field, the copy is the field's.
         if let Some(receiver) = cloned_tensor(expr) {
@@ -1044,15 +1066,9 @@ impl<'f> Linearizer<'f> {
                 Ok(Leaf::Const(expr.clone()))
             }
             HirExprKind::Variable(name) => {
-                if let Some(leaf) = self.aliases.get(name).or_else(|| self.params.get(name)) {
+                if let Some(leaf) = self.local(name).or_else(|| self.params.get(name)) {
                     let leaf = leaf.clone();
-                    return match borrows::lent_place(&leaf) {
-                        Some(place) => {
-                            self.in_sight(place)?;
-                            self.leaf(place)
-                        }
-                        None => self.settled(&leaf, expr.span),
-                    };
+                    return self.settled(&leaf, expr.span);
                 }
                 if matches!(expr.ty, HirType::Function { .. })
                     && self.functions.callee(name).is_some()
@@ -1117,7 +1133,7 @@ impl<'f> Linearizer<'f> {
             HirExprKind::StructLiteral { fields, base, .. } => {
                 let mut parts = Vec::with_capacity(fields.len());
                 for field in fields {
-                    parts.push((field.name.clone(), self.leaf(&field.value)?));
+                    parts.push((field.name.clone(), self.held(&field.value)?));
                 }
                 if let Some(base) = base {
                     let base = self.leaf(base)?;
@@ -1137,7 +1153,7 @@ impl<'f> Linearizer<'f> {
             HirExprKind::TupleLiteral { elements } | HirExprKind::ArrayLiteral { elements } => {
                 let mut parts = Vec::with_capacity(elements.len());
                 for (index, element) in elements.iter().enumerate() {
-                    parts.push((index.to_string(), self.leaf(element)?));
+                    parts.push((index.to_string(), self.held(element)?));
                 }
                 Ok(Leaf::Built {
                     parts,
@@ -1148,7 +1164,7 @@ impl<'f> Linearizer<'f> {
                 let held = integer_leaf((*tag).into(), &HirType::U32, expr.span);
                 let mut parts = vec![(TAG_PART.to_string(), held)];
                 for (slot, value) in payload.iter().enumerate() {
-                    parts.push((payload_part(*tag, slot), self.leaf(value)?));
+                    parts.push((payload_part(*tag, slot), self.held(value)?));
                 }
                 Ok(Leaf::Built {
                     parts,

@@ -9,6 +9,7 @@ use shared_types::Span;
 use crate::LoweringError;
 use crate::autodiff::emit;
 
+use super::borrows::{is_borrow, lent_place};
 use super::leaf::is_aggregate;
 use super::positions::{bool_leaf, integer_value, is_slot_type, known_bool};
 use super::sequences::values_of;
@@ -32,6 +33,9 @@ type Pair = (String, Leaf, Leaf);
 /// The parts of two aggregates under every name either has. An enum holds the payloads of
 /// the variants it was built as, so the two sides may name different ones.
 fn paired(a: Leaf, b: Leaf) -> Option<(HirType, Vec<Pair>)> {
+    if is_borrow(&a) != is_borrow(&b) && a != Leaf::Unset && b != Leaf::Unset {
+        return None;
+    }
     let (ty, mut left, mut right) = match (a, b) {
         (Leaf::Built { parts, ty }, Leaf::Built { parts: right, .. }) => (ty, parts, right),
         (Leaf::Built { parts, ty }, Leaf::Unset) => (ty, parts, Vec::new()),
@@ -179,6 +183,7 @@ fn is_held(leaf: &Leaf) -> bool {
         Leaf::Built { parts, .. } => parts.iter().all(|(_, part)| is_held(part)),
         Leaf::Function { .. } => false,
         Leaf::Unset => true,
+        _ if lent_place(leaf).is_some() => true,
         Leaf::Var { .. } | Leaf::Const(_) => {
             is_slot_type(leaf.value_ty()) || is_aggregate(leaf.value_ty())
         }

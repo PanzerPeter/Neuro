@@ -140,6 +140,7 @@ the full description.
 - [`training/word_pooling.nr`](integration/training/word_pooling.nr): A sentence classifier trained end to end: an embedding table read with `.gather`, a mask with `.select`, max-pooling and `Tensor::concat` inside one `@grad` loss, with dropout drawn from an `Rng` and the cross-entropy summed in `f64`.
 - [`training/heat_control.nr`](integration/training/heat_control.nr): Fitting the heaters of a rod through a simulation that updates it in place: stores at run-time positions, a `&mut self` method on a struct, a `match` on the boundary condition and `@checkpoint` over 60 steps.
 - [`training/staged_fit.nr`](integration/training/staged_fit.nr): A polynomial fitted in two stages by one `@grad` loss that borrows the data set and the regularizer of the stage it is in, with the coefficients read backwards and a recursive check over slices.
+- [`training/twin_tanks.nr`](integration/training/twin_tanks.nr): The pump of a two-tank system fitted to its measured levels: a function returning the tank to fill as a `&mut`, a log struct writing into a tensor it borrows, a `match` on the valve and `@checkpoint` over the day.
 
 ### GPU and kernels
 

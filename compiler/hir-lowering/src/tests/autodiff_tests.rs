@@ -299,9 +299,8 @@ func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
 }
 
 #[test]
-fn a_callee_writing_through_its_mut_parameter_is_refused_there() {
-    refusal_at(
-        r#"
+fn a_parameter_lent_to_a_callee_that_writes_it_is_refused_at_the_call() {
+    let src = r#"
 func doubled_sum(x: &mut Tensor<f32, [2]>) -> f32 {
     x *= 2.0
     return x.sum()
@@ -311,9 +310,11 @@ func doubled_sum(x: &mut Tensor<f32, [2]>) -> f32 {
 func loss(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
     return Tensor::scalar(doubled_sum(w))
 }
-"#,
-        "x *= 2.0",
-    );
+"#;
+    let LoweringError::NotDifferentiable { span, .. } = lowering_error(src) else {
+        panic!("a callee may not write what belongs to the caller of `loss`");
+    };
+    assert_eq!(Some(span.start), src.find("w))"));
 }
 
 /// Every statement of `body`, nested blocks included, in source order.
@@ -983,23 +984,6 @@ impl Net {
         bodies
             .flat_map(|method| all_stmts(&method.body))
             .any(|stmt| matches!(stmt, HirStmt::If { .. }))
-    );
-}
-
-#[test]
-fn a_mutable_borrow_a_branch_chooses_is_refused() {
-    refusal_at(
-        r#"
-@grad(wrt: [w])
-func loss(w: &Tensor<f32, [2]>, first: bool) -> Tensor<f32, []> {
-    mut a = w[0]
-    mut b = w[1]
-    val chosen = if first { &mut a } else { &mut b }
-    *chosen = 1.0
-    return Tensor::scalar(w[0])
-}
-"#,
-        "if first { &mut a }",
     );
 }
 

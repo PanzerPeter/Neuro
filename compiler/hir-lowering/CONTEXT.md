@@ -278,15 +278,25 @@ exists. `callee.rs` handles calls.
     meets one only inside an aggregate. Code that walks parts has to settle what it takes out.
 - A part of a sequence is what it is part of, a start and a length. Only one of an array the body built
   stays in that form when read, since a borrow of its storage would lose the gradient.
-- A `&mut` of a local is the place it borrows (`tape/borrows.rs`): reading the binding reads the place as it
-  is then, and a write versions the borrowed binding. Any path that hands out a `&mut` as a plain value
-  would lose the writes without an error, so `leaf` refuses one.
+- A `&mut` of a local is the place it borrows (`tape/borrows.rs`): reading it reads the place as it is
+  then, and a write versions the borrowed binding. `leaf` gives the value behind a `&mut` and `held` the
+  borrow itself: code that stores, passes or returns what it is given needs `held`, or later writes land
+  in a copy without an error.
+  - One a path chose is the same kind of view as a shared borrow, and every access is a branch over its
+    places. The path written after it (`r.cells[i]`) is read or written inside each arm, since reading
+    `*r` first would copy a whole struct per access.
+  - It names a binding by its key in `aliases`, never by its source name, so a later binding of that name
+    does not capture it. A place may not hold a name either: positions are tape values.
+  - No emitted expression can name one. A call that would take one, or a value holding one, is inlined.
 - Numbers stored at a run-time position are held as one tensor, the only part of a `Leaf::Built` array or
   `Vec` (`values_of` in `tape/sequences.rs`). Code reading parts by position must ask for that form first.
   `merge` and `carry` bring both sides to it.
 - An element store starts from a copy, and its rule zeroes the element's adjoint. `reuse.rs` makes the copy a
   move where nothing reads the tensor again, which is what keeps a filling loop linear. It works on
   finished statements, so it must run last and be told what is returned after them.
+- A tensor an arm leaves as it found it is what the branch's slot starts from (`started` in `sweep.rs`), and
+  the slot's adjoint turns into that tensor's in place. A zero tensor for either would make a store under
+  an `if` in a loop cost the whole tensor per iteration.
 - An exit is a flag (`tape/exits.rs`), carried by slots like a user binding, never a jump: the reverse
   sweep would need a rule for one. When one arm of a branch always leaves, the rest of the statement
   list goes in the other arm, which keeps an early `return` free of slots.
@@ -342,8 +352,9 @@ exists. `callee.rs` handles calls.
   a traversal.
 - **Inlined** when a pair cannot take an input (a function-valued capture, an aggregate the body built,
   one holding a `wrt:` field) or return the result. Recursion through an inlined call is refused.
-- A call taking a `&mut` of a local is inlined, and what it leaves in each such parameter is written back. That
-  is how a prelude iterator's `next` runs, so an iterator needs no rule of its own.
+- A call taking a `&mut`, or a value holding one, is inlined with the caller's bindings still in reach, and
+  its body writes them directly. That is how a prelude iterator's `next` runs, so an iterator needs no rule
+  of its own.
 - A function value is a compile-time target (`Leaf::Function`), so pairs are specialized on it. A
   `@grad` function or method with a function-typed parameter is derived only per `grad` call
   (`grad_specializations`).

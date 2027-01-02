@@ -1750,6 +1750,44 @@ func written_in_place(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
         lambda a, b: (2.0 * a * b + 2.0 * a * b * b, a * a + 2.0 * a * a * b),
     ),
     TensorCase(
+        # Writes through a `&mut` chosen by a branch, pointed elsewhere by a loop and held in a
+        # struct. x = a b, y = b, and the tensor is m = (a b, b) with m[1] scaled by a, so the
+        # sum is a b + a b.
+        "written_through_a_choice",
+        """
+struct Spot { at: &mut f32 }
+
+func either(x: &mut f32, y: &mut f32, first: bool) -> &mut f32 { if first { x } else { y } }
+
+@grad
+func written_through_a_choice(w: &Tensor<f32, [2]>) -> Tensor<f32, []> {
+    mut x = w[0]
+    mut y = 1.0f32
+    if true {
+        mut r = &mut x
+        for i in 0..2 {
+            *r = *r * w[1]
+            r = &mut y
+        }
+    }
+    if true {
+        val spot = Spot { at: either(&mut x, &mut y, x > 100.0) }
+        *spot.at *= 1.0
+    }
+    mut m: Tensor<f32, [2]> = [x, 1.0]
+    mut k: Tensor<f32, [2]> = [1.0, y]
+    for i in 0..2 {
+        val t = if i == 1 { &mut k } else { &mut m }
+        t[i] = t[i] * (if i == 1 { w[0] } else { 1.0 })
+    }
+    return Tensor::scalar(m[0] + k[1])
+}
+""",
+        (2,),
+        (0.75, -1.25),
+        lambda a, b: (2.0 * b, 2.0 * a),
+    ),
+    TensorCase(
         # Parts of an array the body built, one chosen by a branch and shortened by a loop, and
         # the same array backwards. The slice ends as [b^2, a b], so the sum is
         # b^2 + 2 a b, plus (a b + b^2) a from the reversed walk, which stops before a.

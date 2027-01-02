@@ -15,10 +15,10 @@ use crate::autodiff::emit;
 use crate::extents::{guard, panic_text};
 use crate::iterator_adapters::STEP_NOT_POSITIVE;
 
-use super::borrows::{UNKNOWN_BORROW, is_mutable_borrow, lent};
+use super::borrows::{is_mutable_borrow, lent};
 use super::calls::{KEY_AT, SLOT_COUNT, SLOT_LIVE, VALUE_AT, builtin_call};
 use super::exits::{Frame, FrameKind};
-use super::leaf::{is_arithmetic, local_root};
+use super::leaf::is_arithmetic;
 use super::positions::{
     bool_leaf, describe_stmt, integer_leaf, integer_min, is_float_valued, known_bool, stmt_span,
 };
@@ -91,13 +91,7 @@ impl<'f> Linearizer<'f> {
             | HirStmt::Const {
                 name, value: init, ..
             } => {
-                let leaf = match is_mutable_borrow(&init.ty) {
-                    true => match self.lend(init)? {
-                        Some(place) => Leaf::Const(lent(place)),
-                        None => return Err(self.refuse(UNKNOWN_BORROW, init.span)),
-                    },
-                    false => self.leaf(init)?,
-                };
+                let leaf = self.held(init)?;
                 self.declare(name, leaf);
                 Ok(())
             }
@@ -107,14 +101,11 @@ impl<'f> Linearizer<'f> {
                 self.declare(name, Leaf::Unset);
                 Ok(())
             }
-            HirStmt::Assign { value, span, .. } if is_mutable_borrow(&value.ty) => {
-                Err(self.refuse(UNKNOWN_BORROW, *span))
-            }
             HirStmt::Assign { place, value, span } if self.filled(place).is_some() => {
                 self.fill_element(place, value, *span)
             }
-            HirStmt::Assign { place, value, span } if self.is_local(place, *span) => {
-                let leaf = self.leaf(value)?;
+            HirStmt::Assign { place, value, span } if self.is_written(&place.to_expr(*span)) => {
+                let leaf = self.held(value)?;
                 self.write(&place.to_expr(*span), leaf, *span)
             }
             HirStmt::TensorCompoundAssign {
@@ -123,7 +114,9 @@ impl<'f> Linearizer<'f> {
                 value,
                 ty,
                 span,
-            } if (is_arithmetic(*op) || !is_float_valued(ty)) && self.is_local(place, *span) => {
+            } if (is_arithmetic(*op) || !is_float_valued(ty))
+                && self.is_written(&place.to_expr(*span)) =>
+            {
                 let target = place.to_expr(*span);
                 let left = self.leaf(&target)?;
                 let right = self.leaf(value)?;
@@ -193,12 +186,12 @@ impl<'f> Linearizer<'f> {
             ),
             HirStmt::ForEach { .. } => self.for_each(stmt),
             HirStmt::Return { value, span } => {
-                let value = value.as_ref().map(|value| self.leaf(value)).transpose()?;
+                let value = value.as_ref().map(|value| self.held(value)).transpose()?;
                 self.return_from(value, *span);
                 Ok(())
             }
             HirStmt::Break { label, value, span } => {
-                let value = value.as_ref().map(|value| self.leaf(value)).transpose()?;
+                let value = value.as_ref().map(|value| self.held(value)).transpose()?;
                 self.leave_loop(label.as_deref(), false, value, *span)
             }
             HirStmt::Continue { label, span } => {
@@ -223,12 +216,6 @@ impl<'f> Linearizer<'f> {
         }
     }
 
-    /// Whether `place` is a local binding of the body or a part of one, which is what an
-    /// assignment may write: a parameter's value belongs to the caller.
-    fn is_local(&self, place: &HirPlace, span: Span) -> bool {
-        local_root(&place.to_expr(span)).is_some_and(|name| self.aliases.contains_key(name))
-    }
-
     /// The tensor a generated loop fills whose element `place` is: a tape's own, or one of the
     /// derivative a second pass reads. No source can spell its name, and an element write to any other tensor is refused.
     fn filled(&self, place: &HirPlace) -> Option<Leaf> {
@@ -241,7 +228,7 @@ impl<'f> Linearizer<'f> {
         let generated = [HIDDEN_PREFIX, ENTRY_PREFIX, emit::TEMP_PREFIX]
             .iter()
             .any(|prefix| name.starts_with(prefix));
-        self.aliases.get(name).filter(|_| generated).cloned()
+        self.local(name).filter(|_| generated).cloned()
     }
 
     /// `place = value`, or `place = place + v`, on an element of a tensor a generated loop
@@ -540,7 +527,7 @@ impl<'f> Linearizer<'f> {
                     return Ok(None);
                 }
                 header = Some((std::mem::take(&mut this.nodes), test));
-                this.declare(&skip, bool_leaf(false, span));
+                let _ = this.aliases.insert(skip.clone(), bool_leaf(false, span));
                 this.block(looped.body)?;
                 let _ = this.close_guards(guards, None)?;
                 let _ = this.aliases.insert(skip.clone(), bool_leaf(false, span));
@@ -650,6 +637,24 @@ impl<'f> Linearizer<'f> {
     /// axis, as the counted loop reading element `i` that it is. The sequence and its length
     /// are read once, before the first iteration, as the primal reads them.
     fn for_each(&mut self, stmt: &HirStmt) -> Result<(), LoweringError> {
+        match stmt {
+            HirStmt::ForEach { iterable, span, .. } if is_mutable_borrow(&iterable.ty) => {
+                let borrow = self.held(iterable)?;
+                self.through(&borrow, *span, &|this, place| {
+                    this.for_each_in(stmt, Some(place)).map(|()| None)
+                })
+                .map(drop)
+            }
+            _ => self.for_each_in(stmt, None),
+        }
+    }
+
+    /// [`Self::for_each`] over the sequence at `walked`, whose elements the body may write.
+    fn for_each_in(
+        &mut self,
+        stmt: &HirStmt,
+        walked: Option<&HirExpr>,
+    ) -> Result<(), LoweringError> {
         let HirStmt::ForEach {
             label,
             index,
@@ -664,14 +669,7 @@ impl<'f> Linearizer<'f> {
             return Err(self.malformed("a loop over a sequence that is not one"));
         };
         let span = *span;
-        let walked = match is_mutable_borrow(&iterable.ty) {
-            true => match self.lend(iterable)? {
-                Some(place) => Some(place),
-                None => return Err(self.refuse(UNKNOWN_BORROW, iterable.span)),
-            },
-            false => None,
-        };
-        let items = self.leaf(walked.as_ref().unwrap_or(iterable))?;
+        let items = self.leaf(walked.unwrap_or(iterable))?;
         let elements = match items.value_ty() {
             HirType::Array { .. } => true,
             HirType::Tensor { shape, .. } => shape.len() == 1,
@@ -696,7 +694,7 @@ impl<'f> Linearizer<'f> {
                 let Some((mut row, count)) = tensor_row(&held, &at) else {
                     return Err(self.refuse("a `for` loop over a tensor of dynamic shape", span));
                 };
-                if let Some(place) = &walked {
+                if let Some(place) = walked {
                     row = walked_element(row, place);
                 }
                 (vec![bind(iterator, row)], extent(count, span))
@@ -792,7 +790,7 @@ impl<'f> Linearizer<'f> {
                     index: Box::new(at),
                 };
                 let mut read = HirExpr::new(kind, element.clone(), span);
-                if let Some(place) = &walked {
+                if let Some(place) = walked {
                     read = walked_element(read, place);
                 }
                 let count = builtin_call(held.clone(), "len", Vec::new(), &HirType::U64, span);

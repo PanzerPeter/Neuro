@@ -13,6 +13,7 @@ use crate::autodiff::callee::{self, passed_type};
 use crate::autodiff::emit;
 use crate::autodiff::{RECEIVER, is_reverse_name};
 
+use super::borrows::{UNKNOWN_BORROW, is_borrow, is_mutable_borrow};
 use super::leaf::{clone_call, is_copied_field, is_place_type, place_of, receiver_path};
 use super::positions::{integer_leaf, is_float_valued, is_scalar};
 use super::sequences::values_of;
@@ -68,7 +69,7 @@ impl<'f> Linearizer<'f> {
             HirExprKind::Variable(name)
                 if FAILURES.contains(&name.as_str())
                     && self.functions.callee(name).is_none()
-                    && !self.aliases.contains_key(name)
+                    && self.local(name).is_none()
                     && !self.params.contains_key(name) =>
             {
                 return self.failure(name, args, expr);
@@ -99,7 +100,7 @@ impl<'f> Linearizer<'f> {
         else {
             // A local or a parameter of function type with no known target.
             let bound = matches!(&callee.kind, HirExprKind::Variable(name)
-                if self.aliases.contains_key(name) || self.params.contains_key(name));
+                if self.local(name).is_some() || self.params.contains_key(name));
             if bound {
                 return Err(self.refuse(RUN_TIME_TARGET, span));
             }
@@ -114,9 +115,7 @@ impl<'f> Linearizer<'f> {
         self.passed(&target, captures, &args, span)
     }
 
-    /// A call of `target` on `args`. One that may write an argument runs its body here, on the
-    /// value the argument borrows, and what it leaves there is written back, since the borrow is
-    /// exclusive for the call.
+    /// A call of `target` on `args`.
     fn passed(
         &mut self,
         target: &str,
@@ -129,16 +128,8 @@ impl<'f> Linearizer<'f> {
             .callee(target)
             .map(|callee| callee.params.iter().map(|param| param.ty.clone()).collect())
             .unwrap_or_default();
-        let (leaves, written) = self.arguments(&params, args)?;
-        if written.is_empty() {
-            return self.chain(target, captures, leaves, span);
-        }
-        let positions: Vec<usize> = written.iter().map(|(index, _)| *index).collect();
-        let (value, left) = self.inline_body(target, captures, leaves, &positions, span)?;
-        for ((_, place), left) in written.iter().zip(left) {
-            self.write(place, left, span)?;
-        }
-        Ok(value)
+        let leaves = self.arguments(&params, args)?;
+        self.chain(target, captures, leaves, span)
     }
 
     /// `object.method(args)` on a struct, enum or newtype receiver: the method of the
@@ -247,6 +238,14 @@ impl<'f> Linearizer<'f> {
         expr: &HirExpr,
     ) -> Result<Leaf, LoweringError> {
         let span = expr.span;
+        if self.is_borrowed(object)
+            && let Some(borrow) = self.lend(object)?
+        {
+            let value = self.through(&borrow, span, &|this, place| {
+                this.builtin_method(place, method, args, expr).map(Some)
+            })?;
+            return value.ok_or_else(|| self.malformed("a method call has no value"));
+        }
         let mut receiver = self.leaf(object)?;
         if let Leaf::Built { parts, .. } = &receiver
             && let Some((
@@ -257,11 +256,8 @@ impl<'f> Linearizer<'f> {
             )) = parts.iter().find(|(name, _)| name == method)
         {
             let (target, captures) = (target.clone(), captures.clone());
-            let mut leaves = Vec::with_capacity(args.len());
-            for arg in args {
-                leaves.push(self.leaf(arg)?);
-            }
-            return self.chain(&target, captures, leaves, span);
+            let args: Vec<&HirExpr> = args.iter().collect();
+            return self.passed(&target, captures, &args, span);
         }
         // Part of a sequence, string or map of the caller's, borrowed where it lives.
         let view = [SLICE_METHOD, KEY_AT, VALUE_AT].contains(&method)
@@ -378,6 +374,14 @@ impl<'f> Linearizer<'f> {
         if callee.params.len() != args.len() || callee.captures.len() != captures.len() {
             return Err(self.malformed("a call whose argument count is not its callee's"));
         }
+        // A generated function has no way to write a local of this one.
+        if callee
+            .params
+            .iter()
+            .any(|param| self.functions.holds_borrow(&param.ty))
+        {
+            return self.inline(target, captures, args, span);
+        }
         // A function value is not passed: the generated pair is specialized on its target,
         // and its captures are passed after the callee's own.
         let mut inputs = Vec::with_capacity(args.len() + captures.len());
@@ -488,7 +492,7 @@ impl<'f> Linearizer<'f> {
             let leaf = self.solid(&leaf, arg.span)?;
             if !is_rebuilt(&leaf) {
                 return Err(self.refuse(
-                    "an argument a `@no_grad` call takes that holds an enum or a function the body built",
+                    "an argument a `@no_grad` call takes that holds an enum or a function the body built, or a `&mut`",
                     arg.span,
                 ));
             }
@@ -536,8 +540,8 @@ impl<'f> Linearizer<'f> {
         Ok(self.push(function.return_type, span, Op::Constant(call)))
     }
 
-    /// The body of the function or closure `target` run at the call on `args`, under
-    /// empty aliases and scopes so nothing of the caller leaks in or out. A closure's
+    /// The body of the function or closure `target` run at the call on `args`. Its names are
+    /// its own; the caller's bindings stay in reach of the `&mut`s it was passed. A closure's
     /// `captures` are bound beside its parameters.
     // ponytail: every call site gets its own copy of the callee's tape and recursion is
     // refused; kept for a call `chain` cannot pass, until those are chained too.
@@ -548,20 +552,6 @@ impl<'f> Linearizer<'f> {
         args: Vec<Leaf>,
         span: Span,
     ) -> Result<Leaf, LoweringError> {
-        self.inline_body(target, captures, args, &[], span)
-            .map(|(value, _)| value)
-    }
-
-    /// [`Self::inline`]. The body may write the parameters at `writes`, and what it leaves in
-    /// them is given back beside the result.
-    fn inline_body(
-        &mut self,
-        target: &str,
-        captures: Vec<(String, Leaf)>,
-        args: Vec<Leaf>,
-        writes: &[usize],
-        span: Span,
-    ) -> Result<(Leaf, Vec<Leaf>), LoweringError> {
         let Some(callee) = self.functions.callee(target) else {
             return Err(self.malformed("a function value names no function"));
         };
@@ -576,7 +566,11 @@ impl<'f> Linearizer<'f> {
             return Err(self.refuse("a recursive call", span));
         }
         let valued = *callee.return_type != HirType::Void;
-        if !valued && writes.is_empty() {
+        let writes = callee
+            .params
+            .iter()
+            .any(|param| self.functions.holds_borrow(&param.ty));
+        if !valued && !writes {
             return Err(self.refuse("a call to a function that returns nothing", span));
         }
         if callee.params.len() != args.len() || callee.captures.len() != captures.len() {
@@ -584,20 +578,13 @@ impl<'f> Linearizer<'f> {
         }
         let mut params: HashMap<String, Leaf> = captures.into_iter().collect();
         for (param, arg) in callee.params.iter().zip(args) {
+            if is_mutable_borrow(&param.ty) && !is_borrow(&arg) {
+                return Err(self.refuse(UNKNOWN_BORROW, span));
+            }
             let _ = params.insert(param.name.clone(), arg);
         }
-        let mut written = HashMap::new();
-        let names: Vec<&String> = writes
-            .iter()
-            .filter_map(|index| callee.params.get(*index))
-            .map(|param| &param.name)
-            .collect();
-        for name in &names {
-            if let Some(value) = params.remove(*name) {
-                let _ = written.insert((*name).clone(), value);
-            }
-        }
-        let aliases = std::mem::replace(&mut self.aliases, written);
+        let before = self.aliases.clone();
+        let names = std::mem::take(&mut self.names);
         let params = std::mem::replace(&mut self.params, params);
         let scopes = std::mem::take(&mut self.scopes);
         self.inlining.push(callee.name);
@@ -605,26 +592,35 @@ impl<'f> Linearizer<'f> {
         let value = self.body_value(callee.body, valued);
         let nodes = std::mem::replace(&mut self.nodes, outer);
         let _ = self.inlining.pop();
-        let mut left = std::mem::replace(&mut self.aliases, aliases);
+        self.names = names;
         self.params = params;
         self.scopes = scopes;
         let value = value?;
         if valued && value.is_none() {
             return Err(self.malformed("a call whose callee returns no value"));
         }
-        let mut values = vec![value.unwrap_or(Leaf::Unset)];
-        values.extend(
-            names
-                .iter()
-                .map(|name| left.remove(*name).unwrap_or(Leaf::Unset)),
-        );
+        let value = value.unwrap_or(Leaf::Unset);
         if self.rerun == Rerun::Nothing || !self.functions.marks.checkpoint.contains(target) {
             self.nodes.extend(nodes);
-        } else {
-            values = self.checkpointed(nodes, values, span)?;
+            return Ok(value);
         }
+        // What the body wrote leaves the block that is run again as its result does.
+        let mut written: Vec<String> = before
+            .iter()
+            .filter(|(key, held)| self.aliases.get(*key) != Some(held))
+            .map(|(key, _)| key.clone())
+            .collect();
+        written.sort();
+        let mut values = vec![value];
+        values.extend(
+            written
+                .iter()
+                .filter_map(|key| self.aliases.get(key).cloned()),
+        );
+        let mut values = self.checkpointed(nodes, values, span)?;
         let value = values.remove(0);
-        Ok((value, values))
+        self.aliases.extend(written.into_iter().zip(values));
+        Ok(value)
     }
 
     /// A block: its statements in a scope of their own, then its tail when it is `valued`.
@@ -885,9 +881,12 @@ pub(super) fn slice_view(read: HirExpr, ty: &HirType) -> HirExpr {
 fn is_rebuilt(leaf: &Leaf) -> bool {
     match leaf {
         Leaf::Built { parts, ty } => {
-            !matches!(ty, HirType::Enum(_)) && parts.iter().all(|(_, part)| is_rebuilt(part))
+            !matches!(ty, HirType::Enum(_))
+                && !is_borrow(leaf)
+                && parts.iter().all(|(_, part)| is_rebuilt(part))
         }
         Leaf::Function { .. } | Leaf::Unset => false,
-        Leaf::Var { .. } | Leaf::Const(_) => true,
+        // A `&mut` is of a binding the derivative does not have.
+        Leaf::Var { .. } | Leaf::Const(_) => !is_borrow(leaf),
     }
 }

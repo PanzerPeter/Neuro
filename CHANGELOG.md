@@ -13,6 +13,23 @@ means.
 
 ---
 
+## [6.16.0] - 2027-01-02
+
+### Added
+
+- A `@grad` body may decide at run time which value a `&mut` borrows: `if c { &mut a } else { &mut b }`,
+  `r = &mut b` later or in a loop, or a function that returns one. A struct, a tuple, an array or an `Option`
+  may hold a `&mut`, and writes through it are differentiated.
+- A `&mut` still reaches its value after a later binding took that value's name.
+
+### Changed
+
+- The gradient of a loop that stores into a tensor under an `if` or a `match` takes time in proportion to the
+  number of stores. It copied the tensor on every iteration: 80,000 stores into one of two tensors took 12
+  seconds and now take 3 milliseconds.
+
+---
+
 ## [6.15.0] - 2027-01-01
 
 ### Added

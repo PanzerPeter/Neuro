@@ -402,7 +402,7 @@ impl<'f> Linearizer<'f> {
         span: Span,
     ) -> Result<Leaf, LoweringError> {
         match step {
-            HirPatternStep::Deref { .. } => Ok(value.clone()),
+            HirPatternStep::Deref { .. } => self.behind(value, span),
             HirPatternStep::EnumPayload { slot, ty } => {
                 let Some(tag) = tag.or_else(|| self.failure_tag(value.value_ty())) else {
                     return Err(self.malformed("a payload read of no known variant"));
