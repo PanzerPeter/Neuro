@@ -161,7 +161,7 @@ a reference is expected, with the holder walk counting each such borrow.
 ## BUG-177: some uses inside a self-nesting type's own methods still do not compile
 
 - **Status**: open, confirmed
-- **Area**: `hir-lowering` (`items/mono.rs`)
+- **Area**: `hir-lowering` (`items/mono.rs`, `items/mono/impls.rs`)
 - **Severity**: minor. A well-typed program of a rare shape fails to compile
 
 **Minimal repro**

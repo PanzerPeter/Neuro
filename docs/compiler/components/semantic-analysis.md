@@ -38,7 +38,7 @@ val c: i64 = a as i64  // ok
 
 ### Pass order
 
-`check_program`, in [`type_checkers/mod.rs`](../../../compiler/semantic-analysis/src/type_checkers/mod.rs), walks the item list several times. Each pass registers only what the next one needs, so declaration order does not matter. Letters mark a pass slotted between two existing ones when a later requirement arrived.
+`check_program`, in [`type_checkers/program.rs`](../../../compiler/semantic-analysis/src/type_checkers/program.rs), walks the item list several times. Each pass registers only what the next one needs, so declaration order does not matter. Letters mark a pass slotted between two existing ones when a later requirement arrived.
 
 | Pass | What it does | Why it sits here |
 |---|---|---|

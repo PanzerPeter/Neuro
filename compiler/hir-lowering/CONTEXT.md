@@ -253,9 +253,9 @@ Hessian-vector products are free functions taking `self` as their first paramete
 contain `__`, so generated ones never clash.
 
 **Pipeline.** `tape/` flattens a body into one-operation entries and marks activity. Every branch is a
-`Branch`, every loop a `Loop`, and nothing on the tape jumps. `sweep.rs` emits the reverse
-pass first, then a forward pass that stores what the reverse one turned out to read. `rules.rs` holds
-each adjoint. `emit.rs` binds every expression to a fresh `val`, so no nested owned temporary
+`Branch`, every loop a `Loop`, and nothing on the tape jumps. `sweep/reverse.rs` emits the reverse
+pass first, then `sweep/forward.rs` a forward pass that stores what the reverse one turned out to read.
+`rules.rs` holds each adjoint. `emit.rs` binds every expression to a fresh `val`, so no nested owned temporary
 exists. `callee.rs` handles calls.
 
 **Rules that keep it sound**

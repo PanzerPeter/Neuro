@@ -13,6 +13,17 @@ means.
 
 ---
 
+## [6.16.1] - 2027-01-02
+
+### Changed
+
+- The compiler's production files over 1000 lines are split into child modules by concern, and their inline
+  test modules moved to files beside them. Nothing a program does changes: every example and benchmark
+  compiles to the same LLVM IR, byte for byte. `semantic-analysis/src/errors.rs` stays whole, because it is
+  one enum.
+
+---
+
 ## [6.16.0] - 2027-01-02
 
 ### Added

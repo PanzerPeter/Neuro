@@ -8,18 +8,20 @@
 // alternative after the one that matched. The frontend guarantees exhaustiveness, so the
 // final fall-through is `unreachable`.
 
+mod bindings;
+mod remainder;
+
 use inkwell::IntPredicate;
 use inkwell::basic_block::BasicBlock;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
-use neuro_hir::{
-    HirExpr, HirExprKind, HirMatchArm, HirMatchBinding, HirMatchTest, HirPatternStep, HirType,
-};
+use neuro_hir::{HirExpr, HirExprKind, HirMatchArm, HirMatchTest, HirPatternStep, HirType};
 
 use crate::codegen::context::CodegenContext;
 use crate::codegen::drops::is_pure_place;
 use crate::errors::{CodegenError, CodegenResult};
 use crate::types::Type;
+use bindings::BindingSlot;
 
 /// A binding's saved prior state in the name maps, restored when the arm's blocks are
 /// done so bindings do not leak to sibling arms or shadow the outer scope. `constant` is
@@ -61,13 +63,6 @@ fn part_test(
         HirMatchTest::All(tests) => tests.iter().find_map(|t| part_test(t, is_step)),
         _ => None,
     }
-}
-
-/// The alloca one binding lives in, shared by the alternatives of its arm.
-struct BindingSlot<'ctx> {
-    alloca: PointerValue<'ctx>,
-    llvm_ty: BasicTypeEnum<'ctx>,
-    sem: Type,
 }
 
 /// Who releases what an arm's bindings take out of the scrutinee.
@@ -447,186 +442,6 @@ impl<'ctx> CodegenContext<'ctx> {
         })
     }
 
-    /// Release what the taken arm's bindings left of the matched value: under the
-    /// remainder's ownership, the alternative that matched (read from its slot when the
-    /// arm has several) walks its own test and binding paths.
-    fn release_arm_remainder(
-        &mut self,
-        arm: &HirMatchArm,
-        remainder: &ArmRemainder<'ctx>,
-    ) -> CodegenResult<()> {
-        let parent_fn = self
-            .current_function
-            .ok_or_else(|| CodegenError::InternalError("match outside function".to_string()))?;
-        let run_bb = self
-            .context
-            .append_basic_block(parent_fn, "match.rest.release");
-        let join_bb = self
-            .context
-            .append_basic_block(parent_fn, "match.rest.done");
-        self.builder
-            .build_conditional_branch(remainder.owned, run_bb, join_bb)?;
-        self.builder.position_at_end(run_bb);
-        let paths = |alternative: usize| -> Vec<&[HirPatternStep]> {
-            arm.bindings
-                .iter()
-                .filter_map(|binding| binding.paths.get(alternative).map(Vec::as_slice))
-                .collect()
-        };
-        match remainder.matched {
-            None => {
-                let test = arm.tests.first();
-                self.release_unbound_parts(
-                    remainder.scrut_alloca,
-                    &remainder.scrut_sem,
-                    test,
-                    &paths(0),
-                )?;
-            }
-            Some(matched) => {
-                let i32_ty = self.context.i32_type();
-                let index = self
-                    .builder
-                    .build_load(i32_ty, matched, "match.alt.taken")?
-                    .into_int_value();
-                let cases: Vec<_> = (0..arm.tests.len())
-                    .map(|alternative| {
-                        (
-                            i32_ty.const_int(alternative as u64, false),
-                            self.context.append_basic_block(parent_fn, "match.rest.alt"),
-                        )
-                    })
-                    .collect();
-                self.builder.build_switch(index, join_bb, &cases)?;
-                for (alternative, (_, case_bb)) in cases.iter().enumerate() {
-                    self.builder.position_at_end(*case_bb);
-                    self.release_unbound_parts(
-                        remainder.scrut_alloca,
-                        &remainder.scrut_sem,
-                        arm.tests.get(alternative),
-                        &paths(alternative),
-                    )?;
-                    self.builder.build_unconditional_branch(join_bb)?;
-                }
-                self.builder.position_at_end(join_bb);
-                return Ok(());
-            }
-        }
-        self.builder.build_unconditional_branch(join_bb)?;
-        self.builder.position_at_end(join_bb);
-        Ok(())
-    }
-
-    /// Release every owning part of the value at `place`, of type `sem`, that `test`
-    /// matched and no binding path in `bound` (each relative to `place`) takes. A path
-    /// ending here takes the whole part; a part no path enters is released whole. Only
-    /// an enum's payload slots, an array's elements and a tuple's or struct's fields are
-    /// walked into: any other shape a path enters is left as it is.
-    fn release_unbound_parts(
-        &mut self,
-        place: PointerValue<'ctx>,
-        sem: &Type,
-        test: Option<&HirMatchTest>,
-        bound: &[&[HirPatternStep]],
-    ) -> CodegenResult<()> {
-        if bound.iter().any(|path| path.is_empty()) {
-            return Ok(());
-        }
-        // The checker refuses a binding that takes an owner out of a struct or an enum with
-        // its own `Drop`, so a path into one only copied `Copy` fields into their slots: the whole
-        // value, destructor included, is still the remainder's to release.
-        let user_drop = self.runs_user_drop(sem);
-        if bound.is_empty() || user_drop {
-            if self.holds_owner(sem) {
-                self.emit_captured_drop(place, sem)?;
-            }
-            return Ok(());
-        }
-        match sem {
-            Type::Enum(name) => {
-                let Some(tag) = test.and_then(matched_tag) else {
-                    return Ok(());
-                };
-                let fields = self
-                    .type_mapper
-                    .enum_payload_types(name)
-                    .and_then(|variants| variants.get(tag as usize))
-                    .cloned()
-                    .unwrap_or_default();
-                for (slot, field_ty) in fields.iter().enumerate() {
-                    let below: Vec<&[HirPatternStep]> = bound
-                        .iter()
-                        .filter_map(|path| match path.split_first() {
-                            Some((HirPatternStep::EnumPayload { slot: s, .. }, rest))
-                                if *s == slot =>
-                            {
-                                Some(rest)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    let part_test = test.and_then(|t| {
-                        part_test(t, |step| {
-                            matches!(step, HirPatternStep::EnumPayload { slot: s, .. } if *s == slot)
-                        })
-                    });
-                    let slot_ptr = self.payload_slot(place, sem, slot)?;
-                    self.release_unbound_parts(slot_ptr, field_ty, part_test, &below)?;
-                }
-            }
-            Type::Array { element, size } => {
-                for index in 0..*size as u64 {
-                    let rest_covers = bound.iter().any(|path| {
-                        matches!(path.first(), Some(HirPatternStep::Rest { start, .. }) if *start <= index)
-                    });
-                    if rest_covers {
-                        continue;
-                    }
-                    let below: Vec<&[HirPatternStep]> = bound
-                        .iter()
-                        .filter_map(|path| match path.split_first() {
-                            Some((HirPatternStep::Element { index: i, .. }, rest))
-                                if *i == index =>
-                            {
-                                Some(rest)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    let part_test = test.and_then(|t| {
-                        part_test(t, |step| {
-                            matches!(step, HirPatternStep::Element { index: i, .. } if *i == index)
-                        })
-                    });
-                    let element_ptr = self.sequence_part(place, sem, index)?;
-                    self.release_unbound_parts(element_ptr, element, part_test, &below)?;
-                }
-            }
-            Type::Tuple(_) | Type::Struct(_) => {
-                for (index, (_, field_ty)) in self.held_positions(sem).iter().enumerate() {
-                    let below: Vec<&[HirPatternStep]> = bound
-                        .iter()
-                        .filter_map(|path| match path.split_first() {
-                            Some((HirPatternStep::Field { index: i, .. }, rest)) if *i == index => {
-                                Some(rest)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    let part_test = test.and_then(|t| {
-                        part_test(t, |step| {
-                            matches!(step, HirPatternStep::Field { index: i, .. } if *i == index)
-                        })
-                    });
-                    let field_ptr = self.field_part(place, sem, index)?;
-                    self.release_unbound_parts(field_ptr, field_ty, part_test, &below)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// The address of field `index` of the tuple or struct at `place`.
     fn field_part(
         &mut self,
@@ -638,39 +453,6 @@ impl<'ctx> CodegenContext<'ctx> {
         self.builder
             .build_struct_gep(llvm, place, index as u32, "match.field")
             .map_err(CodegenError::from)
-    }
-
-    /// Release what `bindings`, the bindings of the one alternative `test` decides, left of
-    /// the value at `place` when `owned` holds. A `val-else` that matched takes what it
-    /// binds and is the remainder's last owner.
-    pub(crate) fn release_remainder(
-        &mut self,
-        owned: IntValue<'ctx>,
-        place: PointerValue<'ctx>,
-        sem: &Type,
-        test: &HirMatchTest,
-        bindings: &[HirMatchBinding],
-    ) -> CodegenResult<()> {
-        let parent_fn = self
-            .current_function
-            .ok_or_else(|| CodegenError::InternalError("val-else outside function".to_string()))?;
-        let run_bb = self
-            .context
-            .append_basic_block(parent_fn, "valelse.rest.release");
-        let join_bb = self
-            .context
-            .append_basic_block(parent_fn, "valelse.rest.done");
-        self.builder
-            .build_conditional_branch(owned, run_bb, join_bb)?;
-        self.builder.position_at_end(run_bb);
-        let bound: Vec<&[HirPatternStep]> = bindings
-            .iter()
-            .filter_map(|binding| binding.paths.first().map(Vec::as_slice))
-            .collect();
-        self.release_unbound_parts(place, sem, Some(test), &bound)?;
-        self.builder.build_unconditional_branch(join_bb)?;
-        self.builder.position_at_end(join_bb);
-        Ok(())
     }
 
     /// The place `step` reaches from the value of type `sem` at `place`, and its type.
@@ -838,173 +620,6 @@ impl<'ctx> CodegenContext<'ctx> {
         self.pop_drop_scope();
         self.restore_bindings(saved);
         Ok(())
-    }
-
-    /// Create, fill and register a single alternative's bindings, returning the prior
-    /// entries in the name maps so they can be restored afterwards.
-    pub(crate) fn bind_arm(
-        &mut self,
-        bindings: &[HirMatchBinding],
-        scrut_alloca: PointerValue<'ctx>,
-        scrut_sem: &Type,
-        ownership: ArmOwnership,
-    ) -> CodegenResult<Vec<SavedBinding<'ctx>>> {
-        let binding_slots = self.binding_slots(bindings)?;
-        self.store_bindings(bindings, &binding_slots, 0, scrut_alloca, scrut_sem)?;
-        self.register_bindings(bindings, &binding_slots, ownership)
-    }
-
-    /// One alloca per binding, shared by the alternatives of its arm.
-    fn binding_slots(
-        &mut self,
-        bindings: &[HirMatchBinding],
-    ) -> CodegenResult<Vec<BindingSlot<'ctx>>> {
-        bindings
-            .iter()
-            .map(|binding| {
-                let sem = Type::from_hir(&binding.ty);
-                let llvm_ty = self.get_any_llvm_type(&sem)?;
-                let alloca = self.entry_alloca(llvm_ty, &binding.name)?;
-                Ok(BindingSlot {
-                    alloca,
-                    llvm_ty,
-                    sem,
-                })
-            })
-            .collect()
-    }
-
-    /// Read each binding out of the scrutinee along `alternative`'s path.
-    fn store_bindings(
-        &mut self,
-        bindings: &[HirMatchBinding],
-        binding_slots: &[BindingSlot<'ctx>],
-        alternative: usize,
-        scrut_alloca: PointerValue<'ctx>,
-        scrut_sem: &Type,
-    ) -> CodegenResult<()> {
-        for (binding, slot) in bindings.iter().zip(binding_slots) {
-            let path = binding.paths.get(alternative).ok_or_else(|| {
-                CodegenError::InternalError(format!("'{}' has no path here", binding.name))
-            })?;
-            let mut place = scrut_alloca;
-            let mut sem = scrut_sem.clone();
-            for step in path {
-                (place, sem) = self.pattern_part(place, &sem, step)?;
-            }
-            // A derivative borrows a payload it may not take.
-            let lent = match &slot.sem {
-                Type::Reference { inner, .. } if **inner == sem => Some(&**inner),
-                _ => None,
-            };
-            let value = match lent {
-                Some(Type::String) => {
-                    let fat = self.builder.build_load(slot.llvm_ty, place, "match.bind")?;
-                    self.string_view(fat.into_struct_value())?.into()
-                }
-                Some(_) => place.into(),
-                None => self.builder.build_load(slot.llvm_ty, place, "match.bind")?,
-            };
-            self.builder.build_store(slot.alloca, value)?;
-        }
-        Ok(())
-    }
-
-    /// Put stored bindings in the name maps and hand what they took to `ownership`,
-    /// returning what each name meant before.
-    /// Whether the arm takes the scrutinee over: some binding holds an owner. A binding
-    /// of only `Copy` parts reads them and leaves the scrutinee to its owner.
-    fn arm_takes_scrutinee(&self, arm: &HirMatchArm) -> bool {
-        arm.bindings
-            .iter()
-            .any(|binding| self.holds_owner(&Type::from_hir(&binding.ty)))
-    }
-
-    fn register_bindings(
-        &mut self,
-        bindings: &[HirMatchBinding],
-        binding_slots: &[BindingSlot<'ctx>],
-        ownership: ArmOwnership,
-    ) -> CodegenResult<Vec<SavedBinding<'ctx>>> {
-        let mut saved = Vec::with_capacity(bindings.len());
-        for (binding, slot) in bindings.iter().zip(binding_slots) {
-            let BindingSlot {
-                alloca,
-                llvm_ty,
-                sem,
-            } = slot;
-            let payload = binding.paths.iter().any(|path| !path.is_empty());
-            if let (ArmOwnership::Arm { shares }, true) = (ownership, payload) {
-                if shares && self.holds_function(sem) {
-                    self.retain_held_functions(*alloca, sem)?;
-                }
-                self.register_owned_binding(&binding.name, *alloca, sem)?;
-            }
-            saved.push(self.bind_name(&binding.name, *alloca, *llvm_ty, sem.clone()));
-        }
-        Ok(saved)
-    }
-
-    /// Register `name` in the three name maps, returning whatever the name meant
-    /// before so an enclosing scope can put it back.
-    ///
-    /// Every binding form goes through here, which is what keeps the three maps in
-    /// step: a name registered in one and missed in another resolves to a slot of the
-    /// wrong type later.
-    pub(crate) fn bind_name(
-        &mut self,
-        name: &str,
-        alloca: PointerValue<'ctx>,
-        llvm_ty: BasicTypeEnum<'ctx>,
-        sem: Type,
-    ) -> SavedBinding<'ctx> {
-        SavedBinding {
-            name: name.to_string(),
-            ptr: self.variables.insert(name.to_string(), alloca),
-            ty: self.variable_types.insert(name.to_string(), llvm_ty),
-            sem: self.type_env.insert(name.to_string(), sem),
-            constant: self.const_values.get(name).copied(),
-        }
-    }
-
-    /// Bind a body-level `const`, handing back what the name meant before. A local of
-    /// the same name is unbound for the constant's scope: identifiers resolve locals
-    /// first, so leaving it in place would let the outer local win over the newer const.
-    pub(crate) fn bind_const(
-        &mut self,
-        name: &str,
-        value: BasicValueEnum<'ctx>,
-        sem: Type,
-    ) -> SavedBinding<'ctx> {
-        SavedBinding {
-            name: name.to_string(),
-            ptr: self.variables.remove(name),
-            ty: self.variable_types.remove(name),
-            sem: self.type_env.insert(name.to_string(), sem),
-            constant: self.const_values.insert(name.to_string(), value),
-        }
-    }
-
-    /// Restore the name maps to their pre-arm state.
-    pub(crate) fn restore_bindings(&mut self, saved: Vec<SavedBinding<'ctx>>) {
-        for s in saved.into_iter().rev() {
-            match s.ptr {
-                Some(prev) => self.variables.insert(s.name.clone(), prev),
-                None => self.variables.remove(&s.name),
-            };
-            match s.ty {
-                Some(prev) => self.variable_types.insert(s.name.clone(), prev),
-                None => self.variable_types.remove(&s.name),
-            };
-            match s.sem {
-                Some(prev) => self.type_env.insert(s.name.clone(), prev),
-                None => self.type_env.remove(&s.name),
-            };
-            match s.constant {
-                Some(prev) => self.const_values.insert(s.name.clone(), prev),
-                None => self.const_values.remove(&s.name),
-            };
-        }
     }
 
     /// Load the discriminant tag (field 0) of the enum at `place`.

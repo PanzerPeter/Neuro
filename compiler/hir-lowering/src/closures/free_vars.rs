@@ -1,0 +1,446 @@
+//! The free variables of a closure body: every name it reads or writes that it does not bind.
+
+use std::collections::HashSet;
+
+use ast_types::{Expr, GenericArg, InterpPart, Place, Stmt, TensorExtent, TensorIndexArg, Type};
+use shared_types::Identifier;
+
+use super::peel_parens;
+
+/// A closure body's free-variable footprint: the identifiers it reads that no scope
+/// of the body binds at the point of the read, in first-seen order. The scopes follow
+/// the lowering's own, so a name the body binds hides an enclosing one only where the
+/// lowered body would resolve it to the inner binding: a read before the binding, in
+/// a sibling arm, or outside an inner closure binding it as a parameter is a capture.
+#[derive(Default)]
+pub(super) struct FreeVars {
+    /// Names bound inside the body, one set per open scope, innermost last.
+    scopes: Vec<HashSet<String>>,
+    pub(super) reads: Vec<String>,
+    /// Free names the body writes: an assignment's root, the operand of `&mut`.
+    writes: Vec<String>,
+    /// Free names a method is called on, with the method's name.
+    receivers: Vec<(String, String)>,
+}
+
+impl FreeVars {
+    fn is_free(&self, name: &str) -> bool {
+        !self.scopes.iter().any(|scope| scope.contains(name))
+    }
+
+    fn read(&mut self, name: &str) {
+        if self.is_free(name) {
+            self.reads.push(name.to_string());
+        }
+    }
+
+    fn write(&mut self, name: &str) {
+        if self.is_free(name) {
+            self.writes.push(name.to_string());
+        }
+    }
+
+    fn receive(&mut self, name: &str, method: &str) {
+        if self.is_free(name) {
+            self.receivers.push((name.to_string(), method.to_string()));
+        }
+    }
+
+    /// Whether the body writes the capture `name`, the checker's test: an assignment
+    /// rooted at it, a `&mut` of it, or a call of a `&mut self` method on it. The method
+    /// is matched by name alone, which can only borrow a capture the checker copies, never
+    /// the reverse.
+    pub(super) fn writes(&self, name: &str, mut_self_methods: &HashSet<String>) -> bool {
+        self.writes.iter().any(|written| written == name)
+            || self
+                .receivers
+                .iter()
+                .any(|(root, method)| root == name && mut_self_methods.contains(method))
+    }
+
+    pub(super) fn bind(&mut self, name: &str) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string());
+        }
+    }
+
+    /// Run `walk` inside a fresh scope, whose bindings end with it.
+    pub(super) fn scoped(&mut self, walk: impl FnOnce(&mut Self)) {
+        self.scopes.push(HashSet::new());
+        walk(self);
+        self.scopes.pop();
+    }
+}
+
+fn collect_stmt(stmt: &Stmt, fv: &mut FreeVars) {
+    match stmt {
+        Stmt::VarDecl { name, ty, init, .. } => {
+            if let Some(ty) = ty {
+                collect_type(ty, fv);
+            }
+            if let Some(init) = init {
+                collect_expr(init, fv);
+            }
+            fv.bind(&name.name);
+        }
+        Stmt::Assign { place, value, .. } => {
+            if let Some(root) = place.root() {
+                fv.write(&root.name);
+            }
+            collect_place(place, fv);
+            collect_expr(value, fv);
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(value) = value {
+                collect_expr(value, fv);
+            }
+        }
+        Stmt::If {
+            condition,
+            then_block,
+            else_if_blocks,
+            else_block,
+            ..
+        } => {
+            collect_expr(condition, fv);
+            collect_block(then_block, fv);
+            for (cond, block) in else_if_blocks {
+                collect_expr(cond, fv);
+                collect_block(block, fv);
+            }
+            if let Some(block) = else_block {
+                collect_block(block, fv);
+            }
+        }
+        Stmt::While {
+            condition, body, ..
+        } => {
+            collect_expr(condition, fv);
+            collect_block(body, fv);
+        }
+        Stmt::ForRange {
+            index,
+            iterator,
+            start,
+            end,
+            step,
+            adapters,
+            body,
+            ..
+        } => {
+            collect_expr(start, fv);
+            collect_expr(end, fv);
+            if let Some(step) = step {
+                collect_expr(step, fv);
+            }
+            for adapter in adapters {
+                collect_expr(&adapter.callee, fv);
+            }
+            collect_loop_body(index.as_ref(), iterator, body, fv);
+        }
+        Stmt::ForEach {
+            index,
+            iterator,
+            iterable,
+            adapters,
+            body,
+            ..
+        } => {
+            collect_expr(iterable, fv);
+            for adapter in adapters {
+                collect_expr(&adapter.callee, fv);
+            }
+            collect_loop_body(index.as_ref(), iterator, body, fv);
+        }
+        Stmt::Break { value, .. } => {
+            if let Some(value) = value {
+                collect_expr(value, fv);
+            }
+        }
+        Stmt::Continue { .. } => {}
+        Stmt::ValElse {
+            pattern,
+            value,
+            else_binding,
+            else_block,
+            ..
+        } => {
+            collect_expr(value, fv);
+            fv.scoped(|fv| {
+                if let Some(binding) = else_binding {
+                    fv.bind(&binding.name);
+                }
+                collect_block(else_block, fv);
+            });
+            // The pattern's bindings belong to the enclosing scope, after the `else`.
+            for name in pattern.binding_names() {
+                fv.bind(&name);
+            }
+        }
+        Stmt::Const { name, value, .. } => {
+            collect_expr(value, fv);
+            fv.bind(&name.name);
+        }
+        Stmt::Expr(expr) => collect_expr(expr, fv),
+    }
+}
+
+/// A block's statements, in a scope of their own.
+/// Whether `body` reads `name` where nothing in it binds that name.
+pub(crate) fn reads_free(body: &[Stmt], name: &str) -> bool {
+    let mut walk = FreeVars::default();
+    collect_block(body, &mut walk);
+    walk.reads.iter().any(|read| read == name)
+}
+
+fn collect_block(stmts: &[Stmt], fv: &mut FreeVars) {
+    fv.scoped(|fv| {
+        for stmt in stmts {
+            collect_stmt(stmt, fv);
+        }
+    });
+}
+
+/// A `for` body, with the loop's position and element bindings in scope.
+fn collect_loop_body(
+    index: Option<&Identifier>,
+    iterator: &Identifier,
+    body: &[Stmt],
+    fv: &mut FreeVars,
+) {
+    fv.scoped(|fv| {
+        if let Some(index) = index {
+            fv.bind(&index.name);
+        }
+        fv.bind(&iterator.name);
+        collect_block(body, fv);
+    });
+}
+
+/// The binding a method receiver is a place of, as the checker roots one: through
+/// parentheses, fields, elements and dereferences.
+fn place_root(expr: &Expr) -> Option<&Identifier> {
+    match expr {
+        Expr::Identifier(ident) => Some(ident),
+        Expr::Paren(inner, _) => place_root(inner),
+        Expr::FieldAccess { object, .. }
+        | Expr::Index { object, .. }
+        | Expr::TupleIndex { object, .. } => place_root(object),
+        Expr::Deref { operand, .. } => place_root(operand),
+        _ => None,
+    }
+}
+
+/// Every name an assignment target reads: its root and any index on the way to it.
+fn collect_place(place: &Place, fv: &mut FreeVars) {
+    match place {
+        Place::Var(ident) => fv.read(&ident.name),
+        Place::Field { object, .. } | Place::TupleIndex { object, .. } => collect_expr(object, fv),
+        Place::Index { object, index, .. } => {
+            collect_expr(object, fv);
+            collect_expr(index, fv);
+        }
+        Place::TensorIndex {
+            object, indices, ..
+        } => {
+            collect_expr(object, fv);
+            collect_tensor_indices(indices, fv);
+        }
+        Place::Deref { pointer, .. } => collect_expr(pointer, fv),
+    }
+}
+
+fn collect_tensor_indices(indices: &[TensorIndexArg], fv: &mut FreeVars) {
+    for index in indices {
+        match index {
+            TensorIndexArg::Position(expr) => collect_expr(expr, fv),
+            TensorIndexArg::Range {
+                start, end, step, ..
+            } => {
+                collect_expr(start, fv);
+                collect_expr(end, fv);
+                if let Some(step) = step {
+                    collect_expr(step, fv);
+                }
+            }
+            TensorIndexArg::FullAxis(_) => {}
+        }
+    }
+}
+
+/// A dynamic extent name a type spells (`Tensor::<f32, [?B]>::zeros()`) reads the name's
+/// value as surely as `B` written in an expression does.
+fn collect_type(ty: &Type, fv: &mut FreeVars) {
+    match ty {
+        Type::Tensor {
+            element_type,
+            shape,
+            ..
+        } => {
+            collect_type(element_type, fv);
+            for dim in shape {
+                if let TensorExtent::NamedDynamic(id) = &dim.extent {
+                    fv.read(&id.name);
+                }
+            }
+        }
+        Type::Reference { inner, .. } => collect_type(inner, fv),
+        Type::Generic { args, .. } => collect_generic_args(args, fv),
+        _ => {}
+    }
+}
+
+fn collect_generic_args(args: &[GenericArg], fv: &mut FreeVars) {
+    for arg in args {
+        match arg {
+            GenericArg::Type(ty) => collect_type(ty, fv),
+            GenericArg::Shape { dims, .. } => {
+                for dim in dims {
+                    if let TensorExtent::NamedDynamic(id) = &dim.extent {
+                        fv.read(&id.name);
+                    }
+                }
+            }
+            GenericArg::Const { .. } => {}
+        }
+    }
+}
+
+pub(super) fn collect_expr(expr: &Expr, fv: &mut FreeVars) {
+    match expr {
+        Expr::Literal(_, _) | Expr::Path { .. } => {}
+        Expr::Instance {
+            callee, type_args, ..
+        } => {
+            collect_expr(callee, fv);
+            collect_generic_args(type_args, fv);
+        }
+        Expr::Identifier(ident) => fv.read(&ident.name),
+        Expr::Binary { left, right, .. } => {
+            collect_expr(left, fv);
+            collect_expr(right, fv);
+        }
+        Expr::Call {
+            func,
+            type_args,
+            args,
+            ..
+        } => {
+            if let Expr::FieldAccess { object, field, .. } = func.as_ref()
+                && let Some(root) = place_root(object)
+            {
+                fv.receive(&root.name, &field.name);
+            }
+            collect_expr(func, fv);
+            collect_generic_args(type_args, fv);
+            for arg in args {
+                collect_expr(arg, fv);
+            }
+        }
+        Expr::Unary { operand, .. } => collect_expr(operand, fv),
+        Expr::Try { operand, .. } => collect_expr(operand, fv),
+        Expr::InterpString { parts, .. } => {
+            for part in parts {
+                if let InterpPart::Formatted { expr, .. } = part {
+                    collect_expr(expr, fv);
+                }
+            }
+        }
+        Expr::Paren(inner, _) => collect_expr(inner, fv),
+        Expr::StructLiteral { fields, base, .. } => {
+            for field in fields {
+                collect_expr(&field.value, fv);
+            }
+            if let Some(base) = base {
+                collect_expr(base, fv);
+            }
+        }
+        Expr::FieldAccess { object, .. } => collect_expr(object, fv),
+        Expr::EnumStructLiteral { fields, .. } => {
+            for field in fields {
+                collect_expr(&field.value, fv);
+            }
+        }
+        Expr::Cast {
+            expr, target_type, ..
+        } => {
+            collect_expr(expr, fv);
+            collect_type(target_type, fv);
+        }
+        Expr::If {
+            condition,
+            then_block,
+            else_if_blocks,
+            else_block,
+            ..
+        } => {
+            collect_expr(condition, fv);
+            collect_block(then_block, fv);
+            for (cond, block) in else_if_blocks {
+                collect_expr(cond, fv);
+                collect_block(block, fv);
+            }
+            if let Some(block) = else_block {
+                collect_block(block, fv);
+            }
+        }
+        Expr::Block { stmts, .. }
+        | Expr::Unsafe { stmts, .. }
+        | Expr::Pool { stmts, .. }
+        | Expr::Loop { body: stmts, .. } => collect_block(stmts, fv),
+        Expr::Reference {
+            operand, mutable, ..
+        } => {
+            if *mutable && let Expr::Identifier(ident) = peel_parens(operand) {
+                fv.write(&ident.name);
+            }
+            collect_expr(operand, fv)
+        }
+        Expr::Deref { operand, .. } => collect_expr(operand, fv),
+        Expr::Range { start, end, .. } => {
+            collect_expr(start, fv);
+            collect_expr(end, fv);
+        }
+        Expr::ArrayLiteral { elements, .. } | Expr::TupleLiteral { elements, .. } => {
+            for el in elements {
+                collect_expr(el, fv);
+            }
+        }
+        Expr::Index { object, index, .. } => {
+            collect_expr(object, fv);
+            collect_expr(index, fv);
+        }
+        Expr::TensorIndex {
+            object, indices, ..
+        } => {
+            collect_expr(object, fv);
+            collect_tensor_indices(indices, fv);
+        }
+        Expr::TupleIndex { object, .. } => collect_expr(object, fv),
+        Expr::ArrayRest { array, .. } => collect_expr(array, fv),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr(scrutinee, fv);
+            for arm in arms {
+                fv.scoped(|fv| {
+                    for pattern in &arm.patterns {
+                        for name in pattern.binding_names() {
+                            fv.bind(&name);
+                        }
+                    }
+                    if let Some(guard) = &arm.guard {
+                        collect_expr(guard, fv);
+                    }
+                    collect_expr(&arm.body, fv);
+                });
+            }
+        }
+        Expr::Closure { params, body, .. } => fv.scoped(|fv| {
+            for p in params {
+                fv.bind(&p.name.name);
+            }
+            collect_expr(body, fv);
+        }),
+    }
+}

@@ -13,12 +13,13 @@ use neuro_hir::{
 use shared_types::{Literal, Span};
 
 use crate::LoweringError;
+use crate::autodiff::METHOD_SEPARATOR;
 use crate::autodiff::emit::{self, Emitter};
 use crate::collections::OPTION_ENUM;
 
 use super::calls::{KEY_AT, SLOT_COUNT, SLOT_LIVE, VALUE_AT, builtin_call};
 use super::leaf::{clone_call, is_copied_field};
-use super::{CLONE_METHOD, Functions, Leaf, METHOD_SEPARATOR};
+use super::{CLONE_METHOD, Functions, Leaf};
 
 /// The parameter a generated copy function borrows the value through.
 const COPIED: &str = "__ad_copied";

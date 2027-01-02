@@ -9,6 +9,7 @@ use neuro_hir::{HirCapture, HirExpr, HirExprKind, HirParam, HirStmt, HirTensorAp
 use shared_types::Span;
 
 use crate::LoweringError;
+use crate::autodiff::METHOD_SEPARATOR;
 use crate::autodiff::callee::{self, passed_type};
 use crate::autodiff::emit;
 use crate::autodiff::{RECEIVER, is_reverse_name};
@@ -19,8 +20,8 @@ use super::positions::{integer_leaf, is_float_valued, is_scalar};
 use super::sequences::values_of;
 use super::views::slice_parts;
 use super::{
-    CLONE_METHOD, ChainedCall, GPU_CALL, Lambda, Leaf, Linearizer, METHOD_SEPARATOR, Op,
-    RUN_TIME_TARGET, Rerun, Traversal,
+    CLONE_METHOD, ChainedCall, GPU_CALL, Lambda, Leaf, Linearizer, Op, RUN_TIME_TARGET, Rerun,
+    Traversal,
 };
 
 /// What a recursive call passing a struct that holds a `wrt:` field is refused as. Such a

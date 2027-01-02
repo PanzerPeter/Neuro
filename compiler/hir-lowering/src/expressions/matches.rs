@@ -7,7 +7,7 @@ use ast_types::{ArrayPatternRest, EnumPatternPayload, Expr, Pattern};
 use neuro_hir::{HirExpr, HirExprKind, HirMatchBinding, HirMatchTest, HirPatternStep, HirType};
 use shared_types::Literal;
 
-use super::literal_scalar;
+use super::coercion::literal_scalar;
 use crate::{Lowerer, LoweringError};
 
 impl Lowerer {

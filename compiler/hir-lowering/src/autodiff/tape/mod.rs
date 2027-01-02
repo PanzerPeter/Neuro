@@ -18,23 +18,19 @@
 //! forward ops that, in the primal, might have consumed them), and only a construct this
 //! module rebuilds can be re-emitted that way.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ast_types::{BinaryOp, UnaryOp};
 use neuro_hir::{
-    HirCapture, HirClosure, HirCollectionKind, HirEnum, HirExpr, HirExprKind, HirFunction, HirImpl,
-    HirItem, HirMathOp, HirMethod, HirParam, HirReduceOp, HirSelfParam, HirStmt, HirStruct,
-    HirTensorApply, HirTensorAxis, HirType,
+    HirCollectionKind, HirExpr, HirExprKind, HirFunction, HirReduceOp, HirStmt, HirTensorAxis,
+    HirType,
 };
 use shared_types::Span;
 
 use crate::{LoweringError, is_numeric};
 
-use super::callee::{Calls, Signature};
 use super::emit::{self, tensor_parts};
-use super::regions::{Region, Regions};
-use super::{FieldPath, METHOD_SEPARATOR, Marks, RECEIVER, WrtField};
+use super::{FieldPath, WrtField};
 use exits::{Frame, FrameKind, Guard};
 use leaf::{Step, TAG_PART, clone_call, cloned_tensor, is_arithmetic, payload_part};
 use positions::{
@@ -46,9 +42,11 @@ mod calls;
 mod control;
 mod copies;
 mod exits;
+mod functions;
 mod leaf;
 mod matching;
 mod merge;
+mod nodes;
 mod positions;
 mod sequences;
 mod tensors;
@@ -57,7 +55,11 @@ mod views;
 use tensors::is_tensor;
 use views::Views;
 
+pub(super) use functions::Functions;
 pub(super) use leaf::is_place_type;
+pub(super) use nodes::{
+    Arm, Branch, Carried, ChainedCall, Entry, Lambda, Leaf, Loop, Node, Op, Slot, Spot, Traversal,
+};
 pub(super) use positions::is_float_valued;
 pub(super) use tensors::positions_of;
 
@@ -86,306 +88,6 @@ const GPU_CALL: &str = "a call to a `@gpu` function, whose body would run on the
 /// the device and returns nothing, so the tape has no value to differentiate.
 const KERNEL_CALL: &str = "a call to a `@kernel` function, which writes its result through `&mut` tensors on the GPU and has no derivative; call it outside the `@grad` body";
 
-/// A tape operand.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Leaf {
-    /// A tape entry, a slot, a parameter, or a module constant, at the type it is read
-    /// at: a parameter keeps its reference type.
-    Var { name: String, ty: HirType },
-    /// A value written in place wherever it is needed: a scalar literal, which is `Copy`,
-    /// or a struct or array place rooted at a binding of the derivative function, which the
-    /// body cannot assign to, so every read of it is the same value.
-    Const(HirExpr),
-    /// An aggregate the body built or changed, held part by part: a read of a part is the
-    /// part's leaf, so an active tensor in it is differentiated like any other tape value.
-    /// A struct's parts are named by field, a tuple's and an array's by position, and an
-    /// enum's are its tag and the payloads of the variants it was built as. It becomes a
-    /// value again only where a call needs one ([`emit::operand`]).
-    Built {
-        parts: Vec<(String, Leaf)>,
-        ty: HirType,
-    },
-    /// No value: what an arm that leaves the body gives in place of one, and what a returned
-    /// value, a `break` value or an uninitialized binding is before it is set. No path that
-    /// reads it can run.
-    Unset,
-    /// A function value whose target is known here: a function or a lifted closure by
-    /// name, each capture bound to the leaf it snapshots where the closure was written.
-    /// It is never an operand. A call through it calls the target, and a slot refuses
-    /// it, which is what refuses a target chosen at run time.
-    Function {
-        target: String,
-        captures: Vec<(String, Leaf)>,
-        ty: HirType,
-    },
-}
-
-impl Leaf {
-    pub(super) fn ty(&self) -> &HirType {
-        match self {
-            Leaf::Var { ty, .. } | Leaf::Function { ty, .. } | Leaf::Built { ty, .. } => ty,
-            Leaf::Unset => &HirType::Void,
-            Leaf::Const(expr) => &expr.ty,
-        }
-    }
-
-    /// The type of the value itself, looking through a borrowed parameter.
-    pub(super) fn value_ty(&self) -> &HirType {
-        self.ty().referent()
-    }
-
-    pub(super) fn var_name(&self) -> Option<&str> {
-        match self {
-            Leaf::Var { name, .. } => Some(name),
-            Leaf::Const(_) | Leaf::Function { .. } | Leaf::Built { .. } | Leaf::Unset => None,
-        }
-    }
-}
-
-/// Where an element of a tensor is, or a larger part of it.
-#[derive(Debug, Clone)]
-pub(super) enum Spot {
-    /// A position per axis, each of which may be known only at run time.
-    Axes(Vec<Leaf>),
-    /// The row-major offset in the whole tensor, in range by construction.
-    Flat(Leaf),
-    /// More than one element.
-    Region(Box<Region>),
-}
-
-impl Spot {
-    /// The index a read or a write of the element is written with. A region has none.
-    pub(super) fn axes(&self, span: Span) -> Vec<HirTensorAxis> {
-        match self {
-            Spot::Axes(positions) => positions
-                .iter()
-                .map(|leaf| HirTensorAxis::Position(emit::operand(leaf, span)))
-                .collect(),
-            Spot::Flat(at) => vec![HirTensorAxis::Flat(emit::operand(at, span))],
-            Spot::Region(_) => Vec::new(),
-        }
-    }
-}
-
-/// The one operation a tape entry performs.
-#[derive(Debug, Clone)]
-pub(super) enum Op {
-    Binary {
-        op: BinaryOp,
-        left: Leaf,
-        right: Leaf,
-    },
-    Unary {
-        op: UnaryOp,
-        operand: Leaf,
-    },
-    Reduce {
-        receiver: Leaf,
-        op: HirReduceOp,
-        axis: Option<usize>,
-    },
-    /// A tensor built from scalar elements, `Tensor::scalar(v)` among them.
-    Literal(Vec<Leaf>),
-    /// One element read.
-    Read {
-        object: Leaf,
-        at: Spot,
-    },
-    /// `object` with `value` stored at `at`, or added to the element there. One that
-    /// `replaces` is a store the body wrote, and starts from a copy of `object`, which a last
-    /// use turns into a move. Any other is of a loop over every element, into a tensor nothing
-    /// reads until the loop is done, so the replay moves `object` and writes its buffer in
-    /// place; it stores into an element still holding the zero the tensor was filled with.
-    Write {
-        object: Leaf,
-        at: Spot,
-        value: Box<Leaf>,
-        add: bool,
-        replaces: bool,
-    },
-    /// Elements picked out of `object`: a slice, a gather, an extreme, a sort. `value` reads
-    /// them, and `at` is where they were.
-    Taken {
-        value: Box<HirExpr>,
-        object: Leaf,
-        at: Spot,
-    },
-    /// `mask.select(on_true, on_false)`, the mask read but never differentiated.
-    Select {
-        mask: Box<Leaf>,
-        on_true: Leaf,
-        on_false: Leaf,
-    },
-    /// `Tensor::concat` or `Tensor::stack`, as the HIR node has them.
-    Join {
-        parts: Vec<Leaf>,
-        axis: usize,
-        new_axis: bool,
-    },
-    /// `.t()`, `.permute(...)`, `.reshape(...)` or `.flatten(...)`. The node consumes its
-    /// receiver, so the replay casts a copy.
-    ShapeCast {
-        receiver: Leaf,
-        permutation: Option<Vec<usize>>,
-    },
-    /// `value as T` between two integer or float types.
-    Convert(Leaf),
-    /// An elementwise math function of a scalar or a tensor. The exponent of a `Pow` and the
-    /// bounds of a `Clamp` are read but never differentiated.
-    Math {
-        op: HirMathOp,
-        operand: Leaf,
-        args: Vec<Leaf>,
-    },
-    /// An `einsum` contraction, with the HIR node's letter tables.
-    Einsum {
-        operands: Vec<Leaf>,
-        inputs: Vec<Vec<usize>>,
-        output: Vec<usize>,
-        extents: Vec<usize>,
-    },
-    /// A value with no operand at all (`zeros()`, `ones()`, `identity()`), replayed as
-    /// written.
-    Constant(HirExpr),
-    /// A call chained to its callee's generated functions, boxed for its size.
-    Call(Box<ChainedCall>),
-    /// Element `index` of the tuple a chained call returned, `of`.
-    Part {
-        of: Leaf,
-        index: usize,
-    },
-    /// `.map(f)` or `.zip(other, f)` as one traversal, boxed for its size.
-    Traverse(Box<Traversal>),
-}
-
-/// A call of the callee `signature` names on `inputs`: its arguments, then a closure's
-/// captures. `active` lists the inputs an adjoint goes back to, and is empty when nothing
-/// of the result has one.
-#[derive(Debug, Clone)]
-pub(super) struct ChainedCall {
-    pub(super) signature: Signature,
-    pub(super) inputs: Vec<Leaf>,
-    pub(super) active: Vec<usize>,
-}
-
-/// A `.map(f)` or `.zip(other, f)` as one traversal calling `forward`, a closure over the
-/// callee's generated forward function. The reverse pass calls the callee's joint function
-/// once per element, for the inputs at `active`: the element of the receiver, that of `other`,
-/// then `captures`, whose adjoints sum over every element.
-#[derive(Debug, Clone)]
-pub(super) struct Traversal {
-    pub(super) kind: HirTensorApply,
-    pub(super) receiver: Leaf,
-    pub(super) other: Option<Leaf>,
-    pub(super) forward: Lambda,
-    pub(super) signature: Signature,
-    pub(super) captures: Vec<Leaf>,
-    pub(super) active: Vec<usize>,
-}
-
-/// A closure the derivative generated: the lifted item's name, the tape values it captures,
-/// and the types of its parameters and result.
-#[derive(Debug, Clone)]
-pub(super) struct Lambda {
-    pub(super) name: String,
-    pub(super) captures: Vec<HirCapture>,
-    pub(super) params: Vec<HirType>,
-    pub(super) ret: HirType,
-}
-
-impl Lambda {
-    /// The closure value, as a traversal's function argument.
-    pub(super) fn value(&self, span: Span) -> HirExpr {
-        let kind = HirExprKind::Closure {
-            name: self.name.clone(),
-            captures: self.captures.clone(),
-        };
-        let ty = HirType::Function {
-            params: self.params.clone(),
-            ret: Box::new(self.ret.clone()),
-        };
-        HirExpr::new(kind, ty, span)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct Entry {
-    pub(super) name: String,
-    pub(super) ty: HirType,
-    pub(super) op: Op,
-    pub(super) span: Span,
-    /// Whether the value depends on a differentiated parameter, and so has an adjoint.
-    pub(super) active: bool,
-}
-
-/// A value a branch or a loop leaves behind: the value of an `if` expression, or a
-/// binding an arm or the loop body reassigns. It lives in a mutable binding of its own,
-/// declared before the construct, because its value is decided inside it.
-#[derive(Debug, Clone)]
-pub(super) struct Slot {
-    pub(super) name: String,
-    pub(super) ty: HirType,
-    pub(super) active: bool,
-}
-
-impl Slot {
-    fn is_float(&self) -> bool {
-        is_float_valued(&self.ty)
-    }
-}
-
-/// One arm of a [`Branch`]: its tape, and the value it gives each of the branch's merges.
-#[derive(Debug)]
-pub(super) struct Arm {
-    pub(super) nodes: Vec<Node>,
-    pub(super) outs: Vec<Leaf>,
-}
-
-/// An `if`. An `else if` chain is an `else` arm holding the next branch, and a missing
-/// `else` is an empty arm.
-#[derive(Debug)]
-pub(super) struct Branch {
-    pub(super) condition: Leaf,
-    pub(super) merges: Vec<Slot>,
-    pub(super) arms: [Arm; 2],
-    /// Names what the arm taken keeps for the reverse pass.
-    pub(super) record: String,
-    /// Whether this is code of a `@checkpoint` function, always the first arm, whose reverse
-    /// pass runs it again instead of reading what it kept.
-    pub(super) checkpoint: bool,
-    pub(super) span: Span,
-}
-
-/// A binding a loop body reassigns: its slot, and the value it held before the loop.
-#[derive(Debug)]
-pub(super) struct Carried {
-    pub(super) slot: Slot,
-    pub(super) entry: Leaf,
-}
-
-/// A `while`. The body reads each carried value through its slot and leaves the next
-/// iteration's value in `outs`; `count` names the iteration counter the forward pass
-/// keeps, which is how the reverse pass knows how many iterations to undo.
-#[derive(Debug)]
-pub(super) struct Loop {
-    pub(super) carried: Vec<Carried>,
-    pub(super) condition: Vec<Node>,
-    pub(super) test: Leaf,
-    pub(super) body: Vec<Node>,
-    pub(super) outs: Vec<Leaf>,
-    pub(super) count: String,
-    /// Names the stack each iteration pushes what it keeps onto.
-    pub(super) record: String,
-    pub(super) span: Span,
-}
-
-#[derive(Debug)]
-pub(super) enum Node {
-    Entry(Entry),
-    Branch(Branch),
-    Loop(Loop),
-}
-
 /// What of a tape the reverse pass runs again.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Rerun {
@@ -411,198 +113,6 @@ pub(super) struct Tape {
     pub(super) numbers: HashMap<String, String>,
     /// Whether the body stores into a tensor.
     pub(super) stores: bool,
-}
-
-/// Every lowered function, method and lifted closure of the program by name: what a call
-/// reaches.
-pub(super) struct Functions<'f> {
-    named: HashMap<&'f str, &'f HirFunction>,
-    closures: HashMap<&'f str, &'f HirClosure>,
-    /// Each method and associated function by its `Type__name` key, with its parameters as
-    /// a call passes them: the receiver first, as a parameter named `self`.
-    methods: HashMap<String, (Vec<HirParam>, &'f HirMethod)>,
-    /// Every struct by name, which a by-value copy walks.
-    pub(super) structs: HashMap<&'f str, &'f HirStruct>,
-    /// Every enum by name, which a by-value copy and a pattern read.
-    enums: HashMap<&'f str, &'f HirEnum>,
-    /// The types with a `Drop` impl, which no copy the derivative makes may duplicate.
-    pub(super) dropped: HashSet<&'f str>,
-    /// The `@no_grad` functions, which a call runs as written, and the `@checkpoint` ones,
-    /// whose body the reverse pass runs again.
-    pub(super) marks: &'f Marks,
-    /// The callee derivatives the tapes asked for, generated once each.
-    pub(super) calls: RefCell<Calls>,
-}
-
-impl<'f> Functions<'f> {
-    pub(super) fn of(items: &'f [HirItem], marks: &'f Marks, calls: Calls) -> Self {
-        let mut functions = Functions {
-            named: HashMap::new(),
-            closures: HashMap::new(),
-            methods: HashMap::new(),
-            structs: HashMap::new(),
-            enums: HashMap::new(),
-            dropped: HashSet::new(),
-            marks,
-            calls: RefCell::new(calls),
-        };
-        for item in items {
-            match item {
-                HirItem::Function(function) => {
-                    let _ = functions.named.insert(function.name.as_str(), function);
-                }
-                HirItem::Closure(closure) => {
-                    let _ = functions.closures.insert(closure.name.as_str(), closure);
-                }
-                HirItem::Struct(declared) => {
-                    let _ = functions.structs.insert(declared.name.as_str(), declared);
-                }
-                HirItem::Enum(declared) => {
-                    let _ = functions.enums.insert(declared.name.as_str(), declared);
-                }
-                HirItem::Impl(block) => functions.add_impl(block),
-                _ => {}
-            }
-        }
-        functions
-    }
-
-    fn add_impl(&mut self, block: &'f HirImpl) {
-        if block.trait_name.as_deref() == Some(DROP_TRAIT) {
-            let _ = self.dropped.insert(block.type_name.as_str());
-        }
-        for method in &block.methods {
-            let mut params = Vec::with_capacity(method.params.len() + 1);
-            let receiver = match method.self_param {
-                Some(HirSelfParam::Ref) => Some(reference(&block.self_type, false)),
-                Some(HirSelfParam::RefMut) => Some(reference(&block.self_type, true)),
-                Some(HirSelfParam::Owned) => Some(block.self_type.clone()),
-                None => None,
-            };
-            if let Some(ty) = receiver {
-                params.push(HirParam {
-                    name: RECEIVER.to_string(),
-                    ty,
-                    span: method.span,
-                });
-            }
-            params.extend(method.params.iter().cloned());
-            let key = format!("{}{METHOD_SEPARATOR}{}", block.type_name, method.name);
-            let _ = self.methods.insert(key, (params, method));
-        }
-    }
-
-    /// Whether a value of `ty` owns something, so reading it out of a place moves it.
-    fn owns(&self, ty: &HirType) -> bool {
-        match ty {
-            HirType::Struct(name) => {
-                self.dropped.contains(name.as_str())
-                    || self
-                        .structs
-                        .get(name.as_str())
-                        .is_none_or(|declared| declared.fields.iter().any(|f| self.owns(&f.ty)))
-            }
-            HirType::Enum(name) => {
-                self.dropped.contains(name.as_str())
-                    || self.enums.get(name.as_str()).is_none_or(|declared| {
-                        let mut fields = declared.variants.iter().flat_map(|v| &v.fields);
-                        fields.any(|field| self.owns(&field.ty))
-                    })
-            }
-            HirType::Tuple(elements) => elements.iter().any(|element| self.owns(element)),
-            HirType::Array { element, .. } => self.owns(element),
-            HirType::Newtype { inner, .. } => self.owns(inner),
-            HirType::Reference { mutable, .. } => *mutable,
-            _ => !is_scalar(ty),
-        }
-    }
-
-    /// The generated functions adding into a part of a tensor.
-    pub(super) fn regions(&self) -> Regions {
-        self.calls.borrow().regions.clone()
-    }
-
-    pub(super) fn function(&self, name: &str) -> Option<&'f HirFunction> {
-        self.named.get(name).copied()
-    }
-
-    /// The function a capture-free closure only forwards its parameters to, as a function
-    /// named as a value lowers (`apply(square, x)`), so every site passing it shares the
-    /// function's own derivative instead of one per lifted closure.
-    pub(super) fn forwarded(&self, name: &str) -> Option<String> {
-        let closure = self.closures.get(name)?;
-        let [HirStmt::Expr(body)] = closure.body.as_slice() else {
-            return None;
-        };
-        let HirExprKind::Call { callee, args } = &body.kind else {
-            return None;
-        };
-        let HirExprKind::Variable(target) = &callee.kind else {
-            return None;
-        };
-        let forwards = closure.captures.is_empty()
-            && args.len() == closure.params.len()
-            && args.iter().zip(&closure.params).all(|(arg, param)| {
-                arg.ty == param.ty
-                    && matches!(&arg.kind, HirExprKind::Variable(read) if *read == param.name)
-            });
-        (forwards && self.function(target).is_some()).then(|| target.clone())
-    }
-
-    pub(super) fn callee(&'f self, name: &str) -> Option<Callee<'f>> {
-        if let Some((key, (params, method))) = self.methods.get_key_value(name) {
-            return Some(Callee {
-                name: key,
-                captures: &[],
-                params,
-                return_type: &method.return_type,
-                body: &method.body,
-            });
-        }
-        if let Some(function) = self.function(name) {
-            return Some(Callee {
-                name: &function.name,
-                captures: &[],
-                params: visible_params(function),
-                return_type: &function.return_type,
-                body: &function.body,
-            });
-        }
-        let closure = self.closures.get(name)?;
-        Some(Callee {
-            name: &closure.name,
-            captures: &closure.captures,
-            params: &closure.params,
-            return_type: &closure.return_type,
-            body: &closure.body,
-        })
-    }
-}
-
-fn reference(ty: &HirType, mutable: bool) -> HirType {
-    HirType::Reference {
-        inner: Box::new(ty.clone()),
-        mutable,
-    }
-}
-
-/// `function`'s parameters a call writes: a `@track_caller` function's hidden location is
-/// left out, so an inlined body's panics name the line they are written on.
-pub(super) fn visible_params(function: &HirFunction) -> &[neuro_hir::HirParam] {
-    match function.params.split_last() {
-        Some((last, visible)) if last.name == neuro_hir::CALLER_LOCATION_PARAM => visible,
-        _ => &function.params,
-    }
-}
-
-/// What a call reads of a function or a closure: a closure's captures are parameters
-/// bound where the closure was written rather than where it is called.
-pub(super) struct Callee<'f> {
-    pub(super) name: &'f str,
-    pub(super) captures: &'f [HirCapture],
-    pub(super) params: &'f [HirParam],
-    pub(super) return_type: &'f HirType,
-    pub(super) body: &'f [HirStmt],
 }
 
 /// Linearize `primal`'s body. `differentiated` names the parameters the derivative is
